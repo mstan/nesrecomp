@@ -161,6 +161,12 @@ def main():
         if lines != base or not m or int(m[1]) < 30 or int(m[2]):
             raise AssertionError(f'observers {flavour}: {m and m.groups()}')
     print('return observers: actual and handled RTS, explicit isolated hook permission, full machine parity')
+    for flavour, extra in (('native', []), ('interp', ['--interp-only'])):
+        p, lines, _ = play(exe, fmods, out, f'view_{flavour}', ['--test-mode', 'view'] + extra)
+        m = re.search(r'view-test: ok=(\d+) bad=(\d+)', p.stdout)
+        if lines != base or not m or int(m[1]) < 30 or int(m[2]):
+            raise AssertionError(f'operand views {flavour}: {m and m.groups()}')
+    print('writable operand views: native/interpreter stores and RMW, physical RAM preserved, legacy read-only contract')
     ring = fmods / 'iso_ring.txt'
     run([exe, out / 'disk.fds', '--fds-bios', out / 'bios' / 'disksys.rom', '--frames', FRAMES, '--test-mode', 'iso',
          '--ring-out', ring], fmods, fmods / 'iso_ring.log')
