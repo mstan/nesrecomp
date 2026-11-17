@@ -836,7 +836,11 @@ void hw_bus_write(uint16_t addr, uint8_t value)
         cyc_ring_push(CYC_EV_PPU_WRITE, (uint16_t)((addr & 7) | hw.tick << 8),
                       (uint32_t)value | (uint32_t)ppu.dot << 8 | (uint32_t)ppu.scanline << 20);
     }
-    else if (addr <= 0x4017) apu_write(addr, value);
+    else if (addr <= 0x4017) {
+        if (hw_isolated && cyc_mod_apu_write_hook && addr != 0x4014 && addr != 0x4016)
+            cyc_mod_apu_write_hook(addr, value, hw_isolated_cycles);
+        apu_write(addr, value);
+    }
     else if (addr >= 0x4020) {
 #if NESRECOMP_PPU_FRAME
         frame_ppu_mapper_changed();
