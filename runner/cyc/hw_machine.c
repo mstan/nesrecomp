@@ -325,6 +325,24 @@ void hw_native_begin(void)
      * close in the mod adapter. Unwrapped external RTS observers fall back. */
 }
 
+/* Why hw_native_begin would leave native intervals off for this session, or
+ * NULL when they can run. Mirrors hw_native_begin's conditions; for the path
+ * report (cyc_path_report.c), never on a hot path. */
+const char *hw_native_interval_block_reason(void)
+{
+    static char text[64];
+    if (!NESRECOMP_NATIVE_INTERVALS) return "not built: the title build qualified this board as ineligible";
+    if (cyc_trace_enabled) return "trace mode (a traced session or netplay trace)";
+    if (hw_pal()) return "PAL timing";
+    if (hw_extra_timing.extra_scanlines) return "extra scanlines";
+    if (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66) {
+        snprintf(text, sizeof text, "mapper %u not qualified", (unsigned)hw_cart.mapper);
+        return text;
+    }
+    if (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer) return "unwrapped RTS observer";
+    return NULL;
+}
+
 #if NESRECOMP_NATIVE_PRG_GUARDS
 void hw_native_begin_checked_rom(void)
 {
@@ -1250,6 +1268,40 @@ void hr_dump(void)
             fclose(f);
         }
     }
+}
+
+/* Full-clock CPU cycles attributed for reports: the refusal recorded when a
+ * memory access could have been native, device register accesses (which run
+ * on the clock by nature), DMA, interpreter fetches. Descending; up to max. */
+unsigned hr_clock_reasons(HrClockReason *out, unsigned max, uint64_t *full_cycles, uint64_t *dma_cycles)
+{
+    uint64_t by[HR_R_N + 4] = {0};
+    static const unsigned sites[] = { HR_S_RAM_R, HR_S_RAM_W, HR_S_ROM_FOLD, HR_S_FETCH_ROM, HR_S_CODE_RAM };
+    for (unsigned k = 0; k < sizeof(sites) / sizeof(sites[0]); ++k)
+        for (unsigned r = 0; r < HR_R_N; ++r)
+            for (unsigned p = 0; p < 7; ++p) by[r] += hr_full_joint[sites[k]][r][p];
+    for (unsigned k = 0; k < 10; ++k) by[HR_R_N] += hr_io_r[k];
+    for (unsigned k = 0; k < 21; ++k) by[HR_R_N] += hr_io_w[k];
+    by[HR_R_N + 1] = hr_full_site[HR_S_WATCH_W];
+    by[HR_R_N + 2] = hr_full_site[HR_S_FETCH_INTERP];
+    by[HR_R_N + 3] = hr_full_site[HR_S_NONE];
+    static const char *const extra[4] = { "device_io", "code_watch_write", "interpreter_fetch", "unannotated" };
+    uint64_t full = 0;
+    for (unsigned i = 0; i < HR_R_N + 4; ++i) full += by[i];
+    if (full_cycles) *full_cycles = full;
+    if (dma_cycles) *dma_cycles = hr_dma_cycles;
+    unsigned n = 0;
+    while (n < max) {
+        unsigned best = HR_R_N + 4;
+        for (unsigned i = 0; i < HR_R_N + 4; ++i)
+            if (by[i] && (best == HR_R_N + 4 || by[i] > by[best])) best = i;
+        if (best == HR_R_N + 4) break;
+        out[n].name = best < HR_R_N ? hr_r_names[best] : extra[best - HR_R_N];
+        out[n].cycles = by[best];
+        by[best] = 0;
+        ++n;
+    }
+    return n;
 }
 
 void hr_int_enter(uint16_t vector)

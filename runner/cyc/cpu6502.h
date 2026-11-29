@@ -57,6 +57,13 @@ bool cpu_native_wait_poll(uint16_t pc, uint8_t zp, uint8_t tail);
 bool cpu_native_wait_zero_poll(uint16_t pc, uint8_t zp, uint8_t tail);
 bool cpu_native_wait_copy_poll(uint16_t pc, uint8_t zp);
 #endif
+/* Native wait totals for the path report; zeros when not built. attempts are
+ * candidate loops reached, entries the ones that ran as a native wait. */
+typedef struct {
+    bool built, active;
+    uint64_t cycles, iterations, spans, attempts, entries;
+} CycNativeWaitStats;
+void cyc_native_wait_stats(CycNativeWaitStats *out);
 /* Trusted host observation after a completed RTS, before its caller resumes.
  * No bus activity is replaced. NULL unless a game installs an observer. */
 extern void (*cyc_cpu_rts_observer)(void);

@@ -21,6 +21,8 @@ uint64_t  cyc_run_interp_rom_cycles;
 uint64_t  cyc_run_interp_ram_cycles;
 uint64_t  cyc_run_interp_prg_ram_cycles;
 uint64_t  cyc_run_interp_other_cycles;
+uint64_t  cyc_run_interp_rom_instructions;
+uint64_t  cyc_run_interp_ram_instructions;
 
 /* An instruction start from $6000 up that no compiled view covers:
  * cartridge RAM (the FDS PRG RAM, MMC5 RAM windows) or ROM mapped below
@@ -135,6 +137,8 @@ static bool dispatch(void) {
             if (ram) cyc_ramview_interp(pc);
             cpu_interp_step();
             uint64_t took = cyc_cycle_count() - before;
+            if (hw_prg_is_rom(pc)) ++cyc_run_interp_rom_instructions;
+            else if (ram) ++cyc_run_interp_ram_instructions;
             if (pc < 0x2000) cyc_run_interp_ram_cycles += took;
             else if (hw_prg_is_rom(pc)) cyc_run_interp_rom_cycles += took;
             else if (is_prg_ram(pc)) cyc_run_interp_prg_ram_cycles += took;

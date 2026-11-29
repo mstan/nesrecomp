@@ -51,6 +51,10 @@ extern uint64_t cyc_run_interp_ram_cycles;
 extern uint64_t cyc_run_interp_prg_ram_cycles; /* $6000 up, not ROM the compiler folds: cartridge
                                                   RAM (the FDS PRG RAM), or ROM below $8000 */
 extern uint64_t cyc_run_interp_other_cycles;   /* $2000-$5FFF: open bus, registers */
+/* Interpreted instruction starts: ROM dispatch misses (no compiled view of
+ * that bank/slot) and RAM code (CPU RAM or cartridge RAM). Always counted. */
+extern uint64_t cyc_run_interp_rom_instructions;
+extern uint64_t cyc_run_interp_ram_instructions;
 
 /* CPU power-on (after cyc_power_on). */
 void cyc_run_power_on(void);

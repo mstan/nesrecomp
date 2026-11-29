@@ -1541,6 +1541,31 @@ ordinary failures and Windows access violation/abort/stack-overflow dumps.
 Configure it with `RECOMP_UI_ROOT`, then build and run CTest. Deliberate crash
 switches exist only in that test executable.
 
+### Path report
+
+Every build (headless, windowed player, release) prints a path report on
+stdout at startup, after netplay has settled its profile and before frame 0,
+and again at exit. When the session log is active it captures stdout, so the
+report is in the log a player sends. Lines start with `[path] `:
+
+- `providers`: the picture, audio, clock and wait providers this exe resolved
+  to, and why: `engine default`, `build option; engine default X` (a title's
+  CMakeLists or the command line set it), the title build's board
+  qualification, or the reason the clock runs full (PAL, extra scanlines,
+  trace mode, an unqualified mapper, an unwrapped RTS observer).
+- `image`: mapper, region, whether recompiled code runs at all, and whether
+  the cartridge carries a code overlay, a data overlay or cheats.
+- exit only: `cpu` (recompiled vs interpreted share, ROM dispatch misses, RAM
+  instructions), `clock` (native-interval, full-clock and DMA share, with the
+  largest full-clock reasons from the always-on headroom counters) and `wait`
+  (native wait share, loops entered vs candidates).
+- `fallback`: each visible fallback (`cyc_path_report_fallback`), for example
+  an accepted alternate image that runs entirely on the interpreter.
+
+Formatting happens only when the report prints; there is no per-frame cost.
+Other subsystems add a line with `cyc_path_report_register(name, fn, ctx)`
+(`cyc_path_report.h`); it prints as `[path] <name> <text>` at startup and exit.
+
 ## Diagnostic replay (always-on, windowed builds)
 
 An owner playtest can be captured without doing anything and reproduced
