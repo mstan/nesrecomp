@@ -8,19 +8,20 @@ from prepare_project import native_interval_board
 
 
 def check_build_time_boards():
+    """Every board, medium and unreadable image builds the interval executor in."""
     with tempfile.TemporaryDirectory(prefix='nes-native-board-') as folder:
         image = Path(folder) / 'fixture.nes'
-        for mapper, expected in ((0, '1'), (1, '1'), (4, '1'), (66, '1'),
-                                 (48, '0'), (256, '0'), (257, '0'), (260, '0'), (322, '0')):
+        for mapper in (0, 1, 2, 4, 5, 19, 24, 48, 66, 69, 256, 257, 260, 322):
             header = bytearray(16)
             header[:4] = b'NES\x1a'
             header[6] = (mapper & 15) << 4
             header[7] = (mapper & 0xf0) | 0x08
             header[8] = mapper >> 8
             image.write_bytes(header)
-            assert native_interval_board(image, False) == expected, mapper
+            assert native_interval_board(image, False) == '1', mapper
+        assert native_interval_board(image, True) == '1'
         image.write_bytes(b'not an iNES image')
-        assert native_interval_board(image, False) == '0'
+        assert native_interval_board(image, False) == '1'
 
 
 def main():
@@ -46,7 +47,7 @@ def main():
                 if before != after:
                     raise AssertionError(f'{reference_probe} {modes}: first divergence at row {index}: {before!r} != {after!r}')
             assert len(outputs[0]) == len(outputs[1]), 'different checkpoint counts'
-    print('PASS: active NROM/MMC1/MMC3/GxROM intervals, four NTSC alignments, device/bus/memory/'
+    print('PASS: active NROM/MMC1/MMC3/GxROM (all cases) and UxROM/CNROM/AxROM/FME-7/VRC4/VRC6/VRC7/N163/H3001/Sunsoft-3/SS88006/FCG/40/VRC3 (board-deadline) intervals, four NTSC alignments, device/bus/memory/'
           'picture checkpoints and PCM match; DMA, IRQ, delayed-register edges, '
           'trace and PAL refusal, CPU RAM/folded-ROM cursor and snapshot replay, '
           'settled VBlank, held-high NMI and idle bus-decay deadlines exercised; '

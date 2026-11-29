@@ -51,6 +51,15 @@ const char *hw_cart_mapper_name(int mapper);
  * mapper's registers cleared. Called by cyc_power_on(). */
 void hw_cart_power_on(void);
 
+/* Native device intervals (hw_machine.c). A board either states how many CPU
+ * cycles from tick 1 it can be advanced with no CPU-visible event of its own
+ * (an IRQ it would assert; 0 = one is due now, 65535 = none ahead), or names
+ * why it cannot yet (decline != NULL): it then stays on the full clock and
+ * the run summary says which board and why. CPU-clocked boards are clocked
+ * cycle by cycle inside the interval, in order with the APU. */
+const char *hw_cart_native_decline(void);
+unsigned hw_cart_native_deadline(void);
+
 /* A CPU write to $4020-$FFFF: the mapper's registers and its work RAM. */
 void hw_cart_cpu_write(uint16_t addr, uint8_t value);
 void hw_cart_cpu_read_snoop(uint16_t addr, uint8_t value);

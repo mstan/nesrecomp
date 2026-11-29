@@ -63,21 +63,14 @@ def mod_identity(path):
 
 
 def native_interval_board(path, fds):
-    """Build-time eligibility only; runtime still proves each device deadline.
+    """Build native device intervals in for every board, region and medium.
 
-    Reading the complete NES2 mapper number prevents accidentally qualifying
-    an extended board whose low byte resembles a qualified board.
+    Eligibility is a runtime contract, not a board list: each board states its
+    next CPU-visible event (hw_cart_native_deadline) or names why it cannot
+    yet, and stays on the full clock, counted (HR_board, HR_full_reason).
     """
-    if fds:
-        return '0'
-    with path.open('rb') as stream:
-        head = stream.read(16)
-    if len(head) != 16 or head[:4] != b'NES\x1a':
-        return '0'
-    mapper = (head[6] >> 4) | (head[7] & 0xf0)
-    if head[7] & 0x0c == 0x08:
-        mapper |= (head[8] & 0x0f) << 8
-    return '1' if mapper in (0, 1, 4, 66) else '0'
+    del path, fds
+    return '1'
 
 
 def cmake_quote(value):

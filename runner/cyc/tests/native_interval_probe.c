@@ -40,8 +40,78 @@ static void access_bus(uint16_t addr, uint8_t value, bool write)
     hw_cycle_finish(false);
 }
 
+/* CPU-clocked IRQ counters: program each board's counter to fire within a
+ * few hundred cycles, and acknowledge it later so intervals resume. The
+ * board deadline (hw_cart_native_deadline) must stop every interval before
+ * the clock that asserts /IRQ; the coupled clock is the reference. */
+static unsigned board_irq_edges;
+static void board_irq_stimulus(unsigned i)
+{
+    unsigned phase = i % 257;
+    uint8_t lo = (uint8_t)(i >> 3), mode = (i & 2048) ? 1 : 0;
+    if (phase < 20 || phase > 26) return;
+    switch (hw_cart.mapper) {
+    case 69:   /* FME-7: $8000 command, $A000 parameter */
+        if (phase == 20) { access_bus(0x8000, 0x0e, true); access_bus(0xa000, lo, true); }
+        if (phase == 21) { access_bus(0x8000, 0x0f, true); access_bus(0xa000, 0, true); }
+        if (phase == 22 || phase == 26) { access_bus(0x8000, 0x0d, true); access_bus(0xa000, phase == 22 ? 0x81 : 0, true); }
+        break;
+    case 21:   /* VRC4a: latch $F000/$F002, control $F004, acknowledge $F006 */
+    case 24: case 85: {   /* VRC6 $F000-$F002; VRC7 $E008 latch, $F000 control, $F008 acknowledge */
+        uint16_t latch = hw_cart.mapper == 85 ? 0xe008 : 0xf000;
+        uint16_t control = hw_cart.mapper == 21 ? 0xf004 : hw_cart.mapper == 24 ? 0xf001 : 0xf000;
+        uint16_t ack = hw_cart.mapper == 21 ? 0xf006 : hw_cart.mapper == 24 ? 0xf002 : 0xf008;
+        if (phase == 20) access_bus(latch, (uint8_t)(0xf0 | (lo & 0x0f)), true);
+        if (phase == 20 && hw_cart.mapper == 21) access_bus(0xf002, 0x0f, true);
+        if (phase == 21) access_bus(control, (uint8_t)(0x03 | (mode ? 4 : 0)), true);
+        if (phase == 26) access_bus(ack, 0, true);
+        break;
+    }
+    case 19:   /* N163: $5000 low, $5800 high + enable */
+        if (phase == 20) access_bus(0x5000, (uint8_t)(0x80 | lo), true);
+        if (phase == 21) access_bus(0x5800, 0xff, true);
+        if (phase == 26) access_bus(0x5800, 0x7f, true);
+        break;
+    case 65:   /* Irem H3001: reload $9005/$9006, $9004 reload+acknowledge, $9003 enable */
+        if (phase == 20) { access_bus(0x9005, 0, true); access_bus(0x9006, lo, true); }
+        if (phase == 21) { access_bus(0x9004, 0, true); access_bus(0x9003, 0x80, true); }
+        if (phase == 26) access_bus(0x9004, 0, true);
+        break;
+    case 67:   /* Sunsoft-3: $C800 high then low, $D800 enable */
+        if (phase == 20) { access_bus(0xc800, 0, true); access_bus(0xc800, lo, true); }
+        if (phase == 21) access_bus(0xd800, 0x10, true);
+        if (phase == 26) { access_bus(0x8000, 0, true); access_bus(0xd800, 0, true); }
+        break;
+    case 18:   /* Jaleco SS88006: reload nibbles $E000-$E003, $F000 reload, $F001 control */
+        if (phase == 20) { access_bus(0xe000, lo, true); access_bus(0xe001, (uint8_t)(lo >> 4), true);
+                           access_bus(0xe002, 0, true); access_bus(0xe003, 0, true); }
+        if (phase == 21) { access_bus(0xf000, 0, true); access_bus(0xf001, (uint8_t)(mode ? 0x09 : 0x01), true); }
+        if (phase == 26) access_bus(0xf001, 0, true);
+        break;
+    case 16:   /* Bandai FCG: $800B/$800C counter, $800A enable/acknowledge */
+        if (phase == 20) { access_bus(0x800b, lo, true); access_bus(0x800c, 0, true); }
+        if (phase == 21) access_bus(0x800a, 1, true);
+        if (phase == 26) access_bus(0x800a, 0, true);
+        break;
+    case 40:   /* $8000 disable/acknowledge, $A000 enable */
+        if (phase == 21) access_bus(0xa000, 0, true);
+        if (phase == 26 && (i & 4096)) access_bus(0x8000, 0, true);
+        break;
+    case 73:   /* VRC3: latch nibbles $8000-$B000, $C000 control, $D000 acknowledge */
+        if (phase == 20) { access_bus(0x8000, lo, true); access_bus(0x9000, (uint8_t)(lo >> 4), true);
+                           access_bus(0xa000, 0x0f, true); access_bus(0xb000, 0x0f, true); }
+        if (phase == 21) access_bus(0xc000, (uint8_t)(0x02 | (mode ? 4 : 0)), true);
+        if (phase == 26) access_bus(0xd000, 0, true);
+        break;
+    case 2: case 3: case 7:
+        if (phase == 20) access_bus(0x8000, (uint8_t)(i >> 8), true);
+        break;
+    }
+}
+
 static void stimulus(unsigned i)
 {
+    board_irq_stimulus(i);
     if (hw_cart.mapper == 4) {
         switch (i % 257) {
         case 11: access_bus(0xc000, (uint8_t)(i >> 8), true); break;
@@ -354,16 +424,22 @@ int main(int argc, char **argv)
     cyc_set_audio_synthesis(argc > 1 && strstr(argv[1], "band") != NULL
         ? CYC_AUDIO_SYNTH_BAND_LIMITED : CYC_AUDIO_SYNTH_LEGACY);
     static uint8_t image[16 + 65536 + 16384];
-    static const unsigned mappers[] = { 0, 1, 4, 66 };
+    /* The first four run every case at every alignment; the rest (plain
+     * discrete boards and CPU-clocked IRQ counters/expansion audio) run the
+     * idle, OAM and stimulus cases at two alignments. */
+    static const unsigned mappers[] = { 0, 1, 4, 66, 2, 3, 7, 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73 };
     memcpy(image, "NES\032", 4);
     for (size_t i = 16; i < sizeof(image); ++i) image[i] = (uint8_t)(i * 37u + (i >> 3));
     for (unsigned board = 0; board < sizeof(mappers) / sizeof(mappers[0]); ++board) {
         unsigned mapper = mappers[board];
         image[4] = mapper >= 4 ? 4 : 2;
-        image[5] = mapper >= 4 ? 2 : 1;
+        image[5] = mapper == 73 ? 0 : mapper == 40 ? 1 : mapper >= 4 ? 2 : 1;
         image[6] = (uint8_t)(mapper << 4);
         image[7] = (uint8_t)(mapper & 0xf0);
+        bool core = board < 4;
+        board_irq_edges = 0;
         for (unsigned align = 0; align < 4; ++align) {
+            if (!core && (align == 1 || align == 2)) continue;
             check(cyc_load_ines(image, 16u + image[4] * 16384u + image[5] * 8192u), "load fixture");
             check(cyc_set_region(CYC_REGION_NTSC), "region");
             cyc_power_on((uint8_t)align);
@@ -387,9 +463,11 @@ int main(int argc, char **argv)
             cyc_mod_set_return_hook(cursor ? return_observer : NULL);
             unsigned spans = 0, cycles = 0;
             printf("case mapper=%u align=%u\n", mapper, align);
-            dmc_deadline_cases(reference);
-            sprite_output_cases(reference);
-            apu_five_step_cases(reference);
+            if (core) {
+                dmc_deadline_cases(reference);
+                sprite_output_cases(reference);
+                apu_five_step_cases(reference);
+            }
             if (cursor && !reference) hw_native_begin();
             for (unsigned i = 1; i <= 50000; ++i) {
                 if (cursor) {
@@ -406,7 +484,11 @@ int main(int argc, char **argv)
                 }
                 /* Normal accesses exercise eligibility invalidation and edges.
                  * Then vary run length, including the last admissible cycle. */
-                stimulus(i);
+                {
+                    uint8_t before = hw.irq_line;
+                    stimulus(i);
+                    if (!before && hw.irq_line) ++board_irq_edges;
+                }
                 unsigned n = hw_native_interval_limit();
                 if (n) {
 #if NESRECOMP_PPU_FRAME
@@ -447,10 +529,13 @@ int main(int argc, char **argv)
                         ppu.bg_table = saved_table; hw_cart.m.a12 = saved_a12;
 #endif
                     }
+                    /* Extra blank lines are a PPU-bounded region, not a
+                     * refusal: the limit is unchanged outside added lines. */
                     hw_extra_timing.extra_scanlines = 1;
-                    check(!hw_native_interval_limit(), "extra timing refusal");
+                    check(hw_native_interval_limit() == n, "extra lines keep the interval");
                     hw_extra_timing.extra_scanlines = 0;
                     n = (i % n) + 1;
+                    uint8_t line_before = hw.irq_line;
                     if (reference) {
                         for (unsigned j = 0; j < n; ++j) access_bus(0, 0, false);
                     } else {
@@ -458,6 +543,8 @@ int main(int argc, char **argv)
                         hw.data_driven = 1; hw.data_bus = hw.internal_bus = hw.ram[0];
                         hw_native_interval_run(n);
                     }
+                    /* The board deadline held on the coupled clock too. */
+                    check(hw.irq_line == line_before, "IRQ line constant across an admitted interval");
                     ++spans; cycles += n;
                 }
                 if (i % 127 == 0)
@@ -500,6 +587,22 @@ int main(int argc, char **argv)
             check(hw_pal(), "PAL active");
             check(!hw_native_interval_limit(), "PAL refusal");
         }
+        /* Every CPU-clocked counter actually fired inside the comparison. */
+        if (!cursor && board >= 7) {
+            if (!board_irq_edges) fprintf(stderr, "mapper %u: no IRQ edge\n", mapper);
+            check(board_irq_edges > 0, "board IRQ counter exercised");
+        }
+    }
+    /* Boards that cannot state a deadline yet stay on the full clock. */
+    check(cyc_set_region(CYC_REGION_NTSC), "region");
+    cyc_power_on(0);
+    static const unsigned declined[] = { 5, 20, 48, 64, 118, 119, 153, 158 };
+    for (unsigned k = 0; k < sizeof(declined) / sizeof(declined[0]); ++k) {
+        uint16_t saved = hw_cart.mapper;
+        hw_cart.mapper = (uint16_t)declined[k];
+        check(hw_cart_native_decline() != NULL, "declined board names a reason");
+        check(!hw_native_interval_limit(), "declined board refusal");
+        hw_cart.mapper = saved;
     }
     return 0;
 }

@@ -246,13 +246,13 @@ static void hr_interval_end(unsigned n, unsigned credit, unsigned site);
 static inline void hr_classify(uint16_t addr, unsigned site);
 static uint64_t hr_dma_cycles, hr_dma_oam_cycles;
 static uint64_t hr_owner_full_fetches, hr_owner_native_fetches;
-static unsigned hr_refusal;
+static unsigned hr_refusal, hr_disabled = 0;
 unsigned hr_ppu_reason(bool known_zero);
 unsigned hr_apu_block_reason(void);
-enum { HR_R_DISABLED, HR_R_INT_PENDING, HR_R_OBSERVER, HR_R_TICK, HR_R_BOARD, HR_R_IRQ_LINE, HR_R_MMC3_IRQ_OUT,
+enum { HR_R_DISABLED, HR_R_INT_PENDING, HR_R_OBSERVER, HR_R_TICK, HR_R_BOARD, HR_R_IRQ_LINE, HR_R_BOARD_DEADLINE,
        HR_R_NMI_EDGE, HR_R_NMI_INPUT, HR_R_APU_OAMDMA, HR_R_APU_DMC, HR_R_APU_FRAMEIRQ, HR_R_APU_OTHER,
        HR_R_PPU_BLANK, HR_R_PPU_GENERAL, HR_R_PPU_UNKNOWN, HR_R_PPU_IDLE_END, HR_R_PPU_MMC3_A12,
-       HR_R_PPU_LINE_249, HR_R_PPU_LIMIT_NONZERO, HR_R_N };
+       HR_R_PPU_LINE_249, HR_R_PPU_LIMIT_NONZERO, HR_R_REGION, HR_R_N };
 /* Why a sprite-DMA cycle ran on the coupled clock: the transfer's start, a
  * sample DMA, a source or held address with side effects, a board that sees
  * the $2004 store, OAM outside its store window, or a device-interval
@@ -272,9 +272,7 @@ static unsigned native_limit(bool transfer)
         /* Memory-only guest service: no device clock, DMA or interrupt is
          * sampled. Stop credit at the call budget; the next ordinary access
          * must publish budget exhaustion at exactly the original cycle. */
-        if (cyc_trace_enabled || cpu.nmi_edge || hw.irq_line ||
-            (hw_cart.mapper != 0 && hw_cart.mapper != 1 &&
-             hw_cart.mapper != 4 && hw_cart.mapper != 66) ||
+        if (cyc_trace_enabled || cpu.nmi_edge || hw.irq_line || hw_cart_native_decline() ||
             hw_isolated_cycles >= hw_isolated_budget) return 0;
         uint64_t remaining = hw_isolated_budget - hw_isolated_cycles;
         return remaining > 65535 ? 65535 : (unsigned)remaining;
@@ -282,12 +280,18 @@ static unsigned native_limit(bool transfer)
 #endif
 #define HR_REFUSE(reason) do { HR_COUNT(hr_refusal = reason); return 0; } while (0)
     if (hw.tick != 1) HR_REFUSE(HR_R_TICK);
-    if (hw_pal() || hw_isolated || cyc_trace_enabled ||
-        hw_extra_timing.extra_scanlines || hw_cart.watch_cpu || hw_cart.clock_late ||
-        (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66)) HR_REFUSE(HR_R_BOARD);
+    if (hw_isolated || cyc_trace_enabled) HR_REFUSE(HR_R_DISABLED);
+    /* The PPU's interval executors have no PAL dot schedule (3.2 dots per
+     * CPU cycle, hw_region_timing.phase); PAL stays on the full clock. */
+    if (hw_pal()) HR_REFUSE(HR_R_REGION);
+    /* Each board states its next CPU-visible event (hw_mapper.h). Extra
+     * blank lines need no refusal: the PPU bounds an interval inside one
+     * line, and hw_native_interval_run freezes the APU across added ones. */
+    if (hw_cart_native_decline()) HR_REFUSE(HR_R_BOARD);
     bool masked_irq = hw.irq_line && native_masked_irq_ready();
     if (hw.irq_line && !masked_irq) HR_REFUSE(HR_R_IRQ_LINE);
-    if (hw_cart.mapper == 4 && hw_cart.m.irq_out) HR_REFUSE(HR_R_MMC3_IRQ_OUT);
+    unsigned board = hw_cart_native_deadline();
+    if (!board) HR_REFUSE(HR_R_BOARD_DEADLINE);
     if (cpu.nmi_edge) HR_REFUSE(HR_R_NMI_EDGE);
     if (cpu.nmi_input != ppu_nmi_output()) HR_REFUSE(HR_R_NMI_INPUT);
     if (!masked_irq && !(transfer ? apu_native_transfer_ready() : apu_native_interval_ready())) {
@@ -296,10 +300,11 @@ static unsigned native_limit(bool transfer)
     }
     /* On extended SxROM, PPU A12 can also select CPU PRG/RAM signals. Such
      * boards need a bank-selection deadline before admitting CPU ROM reads. */
-    if (hw_cart.mapper == 1 && (hw_cart.m.ctrl & 0x10) &&
+    if ((hw_cart.mapper == 1 || hw_cart.mapper == 155) && (hw_cart.m.ctrl & 0x10) &&
         ((hw_cart.m.chr0 ^ hw_cart.m.chr1) & 0x1c)) HR_REFUSE(HR_R_BOARD);
     unsigned ppu_limit = ppu_native_interval_limit();
     unsigned limit = apu_native_interval_limit(ppu_limit);
+    if (limit > board) limit = board;
     /* The owner admission bound also makes its packed host tally exact. */
     assert(limit <= UINT16_MAX);
     if (!limit) HR_COUNT(hr_refusal = ppu_limit ? HR_R_APU_DMC : HR_R_PPU_BLANK + hr_ppu_reason(true));
@@ -317,19 +322,15 @@ void hw_native_begin(void)
     hw_native_interval.ram = hw.ram;
 #if NESRECOMP_ISOLATED_NATIVE
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
-        ((!hw_isolated && !hw_pal() && !hw_extra_timing.extra_scanlines)
-         || hw_isolated
-        ) &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-         hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+        (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
-        !hw_pal() && !hw_extra_timing.extra_scanlines &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-         hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+        !hw_pal() && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
+    HR_COUNT(hr_disabled = !NESRECOMP_NATIVE_INTERVALS ? HR_R_DISABLED : hw_isolated ? HR_R_DISABLED :
+             hw_pal() ? HR_R_REGION : hw_cart_native_decline() ? HR_R_BOARD : HR_R_DISABLED);
     /* Armed instruction hooks are safe: compiled code yields to dispatch,
      * which closes this cursor before the scheduler invokes any callback.
      * Operand observers close at cpu_ram_read_value; registered RTS observers
@@ -365,15 +366,11 @@ void hw_native_begin_checked_rom(void)
     hw_native_interval.checked_prg = true;
 #if NESRECOMP_ISOLATED_NATIVE
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
-        ((!hw_isolated && !hw_pal() && !hw_extra_timing.extra_scanlines)
-         || hw_isolated
-        ) &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+        (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
-        !hw_pal() && !hw_extra_timing.extra_scanlines &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+        !hw_pal() && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
     /* Unsupported mappers can encode RAM/open-bus flags in prg_off. Never
@@ -447,7 +444,18 @@ void hw_native_interval_run(unsigned cycles)
     }
 #endif
     ppu_native_interval_run(cycles, hw.align);
-    apu_native_interval_run(cycles);
+    if (hw_cart.watch_cpu) {
+        /* A CPU-clocked board (IRQ counter, expansion audio) keeps its clock
+         * at tick 0 of each cycle, in order with the APU's; its deadline
+         * proved that none of these clocks asserts /IRQ. */
+        uint64_t start = hw.cycles;
+        for (unsigned i = 0; i < cycles; ++i) {
+            ++hw.cycles;
+            hw_cart_cpu_clock();
+            if (!hw_extra_timing.active) apu_clock();
+        }
+        hw.cycles = start;
+    } else if (!hw_extra_timing.active) apu_native_interval_run(cycles);   /* added lines freeze it */
     /* Both sampled inputs are proven constant throughout this interval. */
     cpu_nmi_input(ppu_nmi_output());
     apu_sample_irq();
@@ -1171,8 +1179,8 @@ void cyc_hw_state_dump(void *file)
 
 #if NESRECOMP_HEADROOM_COUNTERS
 static const char *const hr_r_names[HR_R_N] = { "disabled", "int_pending", "observer", "tick_not_1", "board",
-    "irq_line", "mmc3_irq_out", "nmi_edge", "nmi_input", "apu_oamdma", "apu_dmc", "apu_frameirq", "apu_other",
-    "ppu_blank", "ppu_general", "ppu_unknown", "ppu_idle_end", "ppu_mmc3_a12", "ppu_line_249", "ppu_limit_nonzero" };
+    "irq_line", "board_deadline", "nmi_edge", "nmi_input", "apu_oamdma", "apu_dmc", "apu_frameirq", "apu_other",
+    "ppu_blank", "ppu_general", "ppu_unknown", "ppu_idle_end", "ppu_mmc3_a12", "ppu_line_249", "ppu_limit_nonzero", "region" };
 static const char *const hr_s_names[HR_S_N] = { "none", "ram_r", "ram_w", "rom_fold", "fetch_rom", "code_ram",
     "io_r", "io_w", "watch_w", "fetch_interp" };
 static const char *const hr_ior_names[10] = { "2002", "2007", "ppu_other", "4015", "4016_7", "apu_io_other",
@@ -1225,7 +1233,7 @@ static inline void hr_classify(uint16_t addr, unsigned s)
 {
     switch (s) {
     case HR_S_RAM_R: case HR_S_RAM_W: case HR_S_ROM_FOLD: case HR_S_FETCH_ROM: case HR_S_CODE_RAM:
-        { unsigned r = hw_native_interval.enabled ? hr_refusal : HR_R_DISABLED;
+        { unsigned r = hw_native_interval.enabled ? hr_refusal : hr_disabled;
           ++hr_full_joint[s][r][hr_ppu_reason(false)]; }
         break;
     case HR_S_IO_R: {
@@ -1338,6 +1346,12 @@ void hr_dump(void)
         if (hr_oam_full[HR_OAM_N + i])
             hr_print(" full_refused_%s=%llu", hr_r_names[i], (unsigned long long)hr_oam_full[HR_OAM_N + i]);
     hr_print("\n");
+    { const char *decline = hw_cart_native_decline();
+      hr_print("HR_board mapper=%u name=%s intervals=%s decline=%s region=%s extra_lines=%u\n",
+               (unsigned)hw_cart.mapper, hw_cart_mapper_name(hw_cart.mapper),
+               !NESRECOMP_NATIVE_INTERVALS ? "not_built" : hw_pal() || decline ? "full_clock" : "deadline",
+               decline ? decline : "none", hw_pal() ? "pal_no_ppu_dot_schedule" : "ntsc",
+               (unsigned)hw_extra_timing.extra_scanlines); }
     hr_print("HR_full_site");
     for (unsigned i = 0; i < HR_S_N; ++i) hr_print(" %s=%llu", hr_s_names[i], (unsigned long long)hr_full_site[i]);
     hr_print("\nHR_full_reason");

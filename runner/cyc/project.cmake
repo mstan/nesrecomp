@@ -131,10 +131,9 @@ function(nesrecomp_add_cycle_game target)
         ${CYC_PROJECT_DEPENDS} "${root}/tools/cyc/prepare_project.py")
     include("${cyc_dir}/cyc.cmake")
     add_executable(${target} ${NESRECOMP_CYC_SOURCES} ${CYC_PROJECT_SOURCES})
-    # An unsupported immutable board pays no failed fast-path checks on each
-    # generated CPU access. Standalone multi-board hosts qualify at runtime.
-    target_compile_definitions(${target} PRIVATE NESRECOMP_NATIVE_INTERVALS=${CYC_PROJECT_NATIVE_INTERVALS}
-        NESRECOMP_PATH_INTERVALS_FROM_BOARD=1)
+    # Every board builds the interval executor in; each board states its
+    # deadlines or declines at runtime (hw_cart_native_deadline/_decline).
+    target_compile_definitions(${target} PRIVATE NESRECOMP_NATIVE_INTERVALS=${CYC_PROJECT_NATIVE_INTERVALS})
     if(NOT CYC_HOST_EXTRAS)
         target_compile_definitions(${target} PRIVATE CYC_HOST_EXTRAS_STRONG=1)
     endif()
