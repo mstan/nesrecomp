@@ -20,8 +20,9 @@ void cpu_power_on(void) {
  * the level of the (inverted) /NMI pin. A change from released to asserted
  * between two samples latches a pending NMI, which the next poll sees even if
  * the line has been released again by then. */
+void hw_ring_nmi_edge(void);   /* hw_machine.c: the event ring's NMI_EDGE */
 void cpu_nmi_input(bool asserted) {
-    if (asserted && !cpu.nmi_input) cpu.nmi_edge = 1;
+    if (asserted && !cpu.nmi_input) { cpu.nmi_edge = 1; hw_ring_nmi_edge(); }
     cpu.nmi_input = asserted;
 }
 

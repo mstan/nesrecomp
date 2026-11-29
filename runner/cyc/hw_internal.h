@@ -439,6 +439,14 @@ typedef struct {
         uint16_t extra;           /* scanlines added after 240 this frame (0-262) */
         uint8_t  vblank_done, vblank_suppress;
         uint8_t  a12;             /* the A12 level last offered to the cartridge */
+        /* A background fetch puts the low address byte out one dot before
+         * the read (the octal latch) and the rest on the read dot. The value
+         * of v before the last $2006 copy (and the clock it landed on), and
+         * of the pattern table before the last $2000 write, give the earlier
+         * dot's half when a change lands on a read dot. */
+        uint64_t vprev_at, tableprev_at;
+        uint16_t vprev;
+        uint8_t  tableprev;
         /* Objects for the line being displayed (cur) and the next (next):
          * attributes, X and the pattern row fetched at dots 257-320. */
         uint8_t  cur_n, next_n, cur_s0, next_s0;

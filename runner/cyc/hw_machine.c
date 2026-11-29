@@ -63,6 +63,11 @@ static void clock_cpu_devices(void)
 /* ------------------------------------------------------------------------- */
 
 /* Tick 4: the CPU samples /NMI (the PPU's output) into its edge detector. */
+void hw_ring_nmi_edge(void)
+{
+    cyc_ring_push(CYC_EV_NMI_EDGE, hw.tick, (uint32_t)ppu.scanline << 16 | ppu.dot);
+}
+
 static inline void sample_nmi(void)
 {
     cpu_nmi_input(ppu_nmi_output());
@@ -732,6 +737,18 @@ void hw_cycle_finish(bool instruction_done)
     } else {
         run_tick(hw.tick++);
     }
+#if NESRECOMP_PPU_NATIVE
+    /* An instruction can end here, and the scheduler then looks at
+     * hw_frame_done and hw_observe_hit. The dot machine has run every dot
+     * that starts on or before the tick just run (a register access ends
+     * past tick 0: $2000 writes at tick 2, reads at tick 7); the samples of
+     * run_tick_at only see dots before theirs. Bring a deadline on this tick
+     * in, so the frame ends at the same instruction boundary. */
+    if (ppu_native_on) {
+        uint64_t at = hw.cycles * (hw_pal() ? 16u : 12u) + hw.tick;
+        if (at >= ppu_native_deadline) ppu_native_service(at);
+    }
+#endif
 }
 
 bool hw_irq_line(void) { return hw.irq_line != 0; }
@@ -807,7 +824,11 @@ void hw_bus_write(uint16_t addr, uint8_t value)
     if (cyc_trace_enabled) cyc_trace_access(addr, value, true);
     if (hw_cart.mapper==5 && addr<0x4020) hw_cart_cpu_write(addr,value);
     if (addr < 0x2000) hw_code_store(&hw.ram[addr & 0x7FF], addr & 0x7FF, value);
-    else if (addr < 0x4000) ppu_write(addr, value);
+    else if (addr < 0x4000) {
+        ppu_write(addr, value);
+        cyc_ring_push(CYC_EV_PPU_WRITE, (uint16_t)((addr & 7) | hw.tick << 8),
+                      (uint32_t)value | (uint32_t)ppu.dot << 8 | (uint32_t)ppu.scanline << 20);
+    }
     else if (addr <= 0x4017) apu_write(addr, value);
     else if (addr >= 0x4020) {
 #if NESRECOMP_PPU_FRAME
@@ -1166,6 +1187,11 @@ bool cyc_set_extra_scanlines(unsigned lines)
 {
     if (lines > 262 || (lines && !cyc_extra_scanlines_supported())) return false;
     hw_extra_timing.extra_scanlines = (uint16_t)lines;
+#if NESRECOMP_PPU_NATIVE
+    /* The native picture service's deadlines include the added lines' APU
+     * pause edges, computed from the setting: recompute them. */
+    ppu_native_deadline = 0;
+#endif
     return true;
 }
 

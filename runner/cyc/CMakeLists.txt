@@ -632,6 +632,30 @@ add_test(NAME cyc_masked_irq COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_masked_irq.py
     --probe $<TARGET_FILE:cyc_masked_irq_probe>)
 
+# The native picture service against the LLE dot machine on the same
+# stimulus, whatever this tree is configured with: each executable fixes its
+# own selection (the -U/-D options follow the directory's definitions on the
+# command line). tests/native_picture_probe.c lists what is compared.
+foreach(kind candidate reference)
+    add_executable(cyc_native_picture_${kind} tests/native_picture_probe.c cpu6502.c cpu6502_interp.c
+        hw_machine.c hw_ppu.c hw_apu.c ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
+        ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
+    target_include_directories(cyc_native_picture_${kind} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+    target_link_libraries(cyc_native_picture_${kind} PRIVATE ${NESRECOMP_CYC_LIBRARIES})
+    target_compile_options(cyc_native_picture_${kind} PRIVATE
+        -UNESRECOMP_PPU_HLE -UNESRECOMP_PPU_FRAME -UNESRECOMP_PPU_NATIVE)
+    if(MSVC)
+        target_compile_definitions(cyc_native_picture_${kind} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+endforeach()
+target_compile_options(cyc_native_picture_candidate PRIVATE -DNESRECOMP_PPU_HLE=1 -DNESRECOMP_PPU_NATIVE=1)
+target_compile_options(cyc_native_picture_reference PRIVATE -DNESRECOMP_PPU_HLE=0 -DNESRECOMP_PPU_NATIVE=0)
+add_test(NAME cyc_native_picture COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_native_picture.py
+    --candidate $<TARGET_FILE:cyc_native_picture_candidate>
+    --reference $<TARGET_FILE:cyc_native_picture_reference>)
+set_tests_properties(cyc_native_picture PROPERTIES TIMEOUT 300)
+
 if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
     add_executable(cyc_frame_ppu_state_test tests/frame_ppu_state_test.c hw_ppu.c hw_apu.c
         $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
