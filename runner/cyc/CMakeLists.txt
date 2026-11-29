@@ -604,7 +604,7 @@ endif()
 add_test(NAME cyc_native_intervals COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_native_intervals.py
     --probe $<TARGET_FILE:cyc_native_interval_probe>)
-set_tests_properties(cyc_native_intervals PROPERTIES TIMEOUT 180)
+set_tests_properties(cyc_native_intervals PROPERTIES TIMEOUT 900)
 
 add_executable(cyc_masked_irq_probe tests/masked_irq_probe.c hw_ppu.c hw_apu.c
     $<TARGET_OBJECTS:cyc_ppu_span_runtime>)

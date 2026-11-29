@@ -244,9 +244,12 @@ dirs, sram-sync/; executables pruned).
 ## Cycle APU operation profile
 
 `NESRECOMP_APU_OPERATION` remains experimental and OFF by default. Its NTSC
-mapper0/1/4/66 producer is eligible only with binary32/binary64, direct double
-evaluation and round-to-nearest at power-on. Other boards, regions, floating
-point environments and builds retain the portable cycle executor.
+producer is eligible on every board that is not clocked per CPU cycle (no
+expansion audio or CPU-cycle counter: `watch_cpu`/`clock_late`), only with
+binary32/binary64, direct double evaluation and round-to-nearest at power-on.
+Those boards, PAL, other floating point environments and builds retain the
+portable cycle executor. Eligibility is fixed by the ROM's board, so same-build
+peers always agree on it.
 
 The bootstrap offers the build's base PPU profile plus its eligible APU variant.
 Bits16 and32 identify `cycle-lle-apu1-c2` and `cycle-hle-apu1-c2`. Bit8 is the

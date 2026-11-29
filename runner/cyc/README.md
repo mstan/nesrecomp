@@ -725,6 +725,20 @@ ticks themselves (a `$2002` read samples VBlank, runs 7 ticks, then samples
 the sprite flags), which is how the 2C02 sees them. The 11 ticks between
 accesses are unrolled per alignment.
 
+Native device intervals (`hw_native_interval_limit`) admit every board,
+region and medium through one contract instead of a board list: each board
+states how many CPU cycles it can run before its next CPU-visible event
+(`hw_cart_native_deadline`: an IRQ its CPU-cycle counter would assert, for
+VRC3/4/6/7, FME-7, N163, H3001, Sunsoft-3, SS88006, Bandai FCG and board 40;
+MMC3's A12 deadline stays in the PPU limit) or names why it cannot yet
+(`hw_cart_native_decline`: the FDS drive/timer and BIOS fetch snoop, MMC5,
+TC0690, RAMBO-1, the MMC3 variants 118/119, Bandai 153/157). CPU-clocked
+boards keep their clock and expansion audio cycle by cycle, in order with the
+APU, inside the interval. Added blank lines freeze the APU across them; PAL
+stays on the full clock because the PPU's interval executors have no PAL dot
+schedule. The run summary's `HR_board` line names the board and any decline;
+`HR_full_reason` counts `board`, `board_deadline` and `region`.
+
 ### PPU (`hw_ppu.c`)
 
 Modeled at the level of the VRAM bus: addresses go out on AD0-7 and are held by

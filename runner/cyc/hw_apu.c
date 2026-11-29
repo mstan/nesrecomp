@@ -1328,10 +1328,10 @@ void apu_native_interval_run(unsigned cycles)
     uint64_t hr_skipped = apu_native_event_cycles;
 #endif
 #if !NESRECOMP_APU_LEVEL_REFERENCE
-    /* The machine proved no DMA/IRQ deadline and no expansion device on these
-     * boards. Dense audible timers and short runs keep the simpler executor. */
-    if (cycles >= 8 && audio.on && !apu.strobe &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+    /* The machine proved no DMA/IRQ deadline; a board clocked per CPU cycle
+     * (expansion audio) never reaches here (hw_native_interval_run). Dense
+     * audible timers and short runs keep the simpler executor. */
+    if (cycles >= 8 && audio.on && !apu.strobe && !hw_cart.watch_cpu && !hw_cart.clock_late &&
         !(apu.len[CH_TRIANGLE].count && apu.tri_linear && apu.tri_period >= 2 && apu.tri_period < 8) &&
         !(apu.len[CH_NOISE].count && apu.noise_period < 8)) {
         while (cycles >= 4) {
@@ -1490,8 +1490,7 @@ void apu_power_on(void)
     operation_eligible = false;
 #if FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && FLT_EVAL_METHOD == 0
     operation_eligible = !NESRECOMP_APU_LEVEL_REFERENCE && fegetround() == FE_TONEAREST &&
-        !hw_pal() && (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-        hw_cart.mapper == 4 || hw_cart.mapper == 66);
+        !hw_pal() && !hw_cart.watch_cpu && !hw_cart.clock_late;
 #endif
     apu_operation_active = operation_eligible;
 #endif
