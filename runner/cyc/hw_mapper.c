@@ -462,11 +462,19 @@ static void mmc3_ppu_addr_at(uint16_t vbus,uint64_t cycle)
 }
 
 static void mmc3_ppu_addr(uint16_t vbus) { mmc3_ppu_addr_at(vbus,hw.cycles); }
-#if NESRECOMP_PPU_FRAME
+#if NESRECOMP_PPU_FRAME || NESRECOMP_PPU_NATIVE
+/* An A12 transition timestamped by the native picture service, which
+ * offers it at catch-up time rather than on the dot. */
 void hw_cart_picture_addr(uint16_t address,uint64_t cycle)
 {
-    if(hw_cart.mapper==4) mmc3_ppu_addr_at(address,cycle);
-    else hw_cart_ppu_addr(address);
+    if(hw_cart.mapper==4 || hw_cart.mapper==118 || hw_cart.mapper==119 || hw_cart.mapper==48) mmc3_ppu_addr_at(address,cycle);
+    else {
+        /* Other watchers stamp edges with the machine's cycle counter. */
+        uint64_t now=hw.cycles;
+        hw.cycles=cycle;
+        hw_cart_ppu_addr(address);
+        hw.cycles=now;
+    }
 }
 #endif
 

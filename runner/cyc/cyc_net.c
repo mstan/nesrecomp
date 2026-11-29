@@ -63,6 +63,7 @@ static void publish(const NesNetplayInput *rows,int slots,int replay) {
     memset(s_rows,0,sizeof s_rows);if(slots>4)slots=4;if(slots>0)memcpy(s_rows,rows,(size_t)slots*sizeof *rows);
     s_replay=replay!=0;
     cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_REPLAY,s_replay&&!cyc_session_audio_consumers());
+    cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_REPLAY,s_replay);
 }
 static void resim(int begin){(void)begin;/* each admitted frame carries its replay flag */}
 void cyc_net_prepare(NesNetplayConfig *cfg) {
@@ -159,6 +160,7 @@ void cyc_net_shutdown(void) {
     }
     nes_netplay_shutdown();s_replay=false;
     cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_REPLAY,false);
+    cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_REPLAY,false);
     /* Return to the build's offline policy only after the match has ended. */
     cyc_apu_operation_select(cyc_apu_operation_available());
     cyc_native_wait_select(cyc_native_wait_available());

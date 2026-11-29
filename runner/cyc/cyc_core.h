@@ -191,6 +191,14 @@ bool cyc_set_extra_scanlines(unsigned lines);
  * (color | emphasis << 6), as far as the PPU has drawn it. */
 const uint32_t *cyc_frame_argb(void);
 const uint16_t *cyc_frame_index(void);
+/* Pictures nobody will see (rollback resimulation, fast-forward frames that
+ * will not be presented). Each source is one bit; while any is set at the
+ * start of a frame the native picture service (NESRECOMP_PPU_IMPL=NATIVE)
+ * computes only the CPU-visible PPU events of that frame and leaves the
+ * picture buffers as they were. A Zapper keeps every picture drawn (its
+ * light sensor reads pixels). The dot-machine PPUs ignore it. */
+enum { CYC_PICTURE_UNOBSERVED_HOST = 1u, CYC_PICTURE_UNOBSERVED_REPLAY = 2u };
+void cyc_picture_unobserved(unsigned source, bool unobserved);
 /* What the PPU used to draw each visible line of that picture, for a game's
  * own compositor (cyc_render.h). Recorded at dot 1 of the line: v is the VRAM
  * address then (the line's first two background tiles already fetched, so

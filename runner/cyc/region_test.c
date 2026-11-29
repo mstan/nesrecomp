@@ -27,6 +27,9 @@ static void cycles(unsigned count)
         hw_read(0);
         hw_cycle_finish(false);
     }
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe(); /* derived position and dot count, read below */
+#endif
 }
 
 static unsigned apu_field(const char *name)

@@ -772,6 +772,13 @@ advanced as quiet spans and as event clocks and the zero deadlines by cause
 
 ### PPU (`hw_ppu.c`)
 
+The engine's default build (`NESRECOMP_PPU_IMPL=NATIVE`) does not step this
+model at all: the native picture service (`hw_ppu_native.inc`, described in
+`docs/NES_ENGINE_HLE.md`) resolves CPU-visible PPU behavior from timestamps and
+draws the picture in spans at catch-up points. What follows is the dot machine
+of the `LLE`, `HLE` and `FRAME` selections, which is also the native build's
+counted fallback for MMC5, Oeka Kids, the Bandai PPU-line boards and HD packs.
+
 Modeled at the level of the VRAM bus: addresses go out on AD0-7 and are held by
 the octal latch while ALE is high, the value read comes back on the same pins,
 and the pattern address register is shared between background tiles and

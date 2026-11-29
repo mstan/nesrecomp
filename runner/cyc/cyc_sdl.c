@@ -2073,7 +2073,11 @@ int cyc_sdl_main(const char *title_in, int scale)
             cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_HOST,
                 (fast || open || inactive || s_review_paused || !s_set.audio_enabled) &&
                 !cyc_session_audio_consumers());
+            /* Fast-forward presents about one frame per display period: frames
+             * run well before the next present is due are not drawn. */
             s_pace_frame_start = SDL_GetPerformanceCounter();
+            cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_HOST, fast && !s_uncapped &&
+                s_pace_frame_start - shown < frame_ticks / 2);
             cyc_session_frame_begin();
             /* The last picture's remaining in-between pictures while this
              * frame runs on the emulation thread (see ib_present). */

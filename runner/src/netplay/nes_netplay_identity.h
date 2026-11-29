@@ -34,7 +34,8 @@ void nes_netplay_session_reference(const char *text,char out[64]);
 enum {NES_NET_PROFILE_CYCLE_LLE=1, NES_NET_PROFILE_LEGACY_C=2, NES_NET_PROFILE_CYCLE_HLE=4,
       NES_NET_PROFILE_CYCLE_FRAME=8,
       NES_NET_PROFILE_CYCLE_LLE_APU1=16, NES_NET_PROFILE_CYCLE_HLE_APU1=32,
-      NES_NET_PROFILE_CYCLE_FRAME_APU1=64};
+      NES_NET_PROFILE_CYCLE_FRAME_APU1=64,
+      NES_NET_PROFILE_CYCLE_NATIVE=256, NES_NET_PROFILE_CYCLE_NATIVE_APU1=512};
 /* Orthogonal qualified operation capability; a selected profile includes it
  * only when every occupied seat supports the operation. */
 enum {NES_NET_CAP_NATIVE_WAIT=128};

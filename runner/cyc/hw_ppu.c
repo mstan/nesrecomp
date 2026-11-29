@@ -19,7 +19,7 @@
  */
 
 #include "ppu_implementation.h"
-#if NESRECOMP_PPU_FRAME
+#if NESRECOMP_PPU_FRAME || NESRECOMP_PPU_NATIVE
 #define ppu_dot reference_ppu_dot
 #define ppu_half_dot reference_ppu_half_dot
 #define ppu_clock_cpu_tail reference_ppu_clock_cpu_tail
@@ -67,6 +67,14 @@ void cyc_mod_set_ppu_write_hook(CycModPpuWriteHook hook) { content_write_hook = 
 uint16_t hw_frame_index[256 * 240];
 CycLine  hw_frame_lines[240];
 uint8_t  hw_frame_bg[256 * 240];
+
+/* cyc_core.h: only the native picture service acts on it. */
+static unsigned picture_unobserved;
+void cyc_picture_unobserved(unsigned source, bool unobserved)
+{
+    if (unobserved) picture_unobserved |= source;
+    else picture_unobserved &= ~source;
+}
 
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
 const uint8_t *cyc_frame_bg_opaque(void) { return hw_frame_bg; }
@@ -2156,10 +2164,16 @@ static const struct {
 #if NESRECOMP_PPU_FRAME
     PPU_FIELD(frame_sprites), PPU_FIELD(frame_sprite_line),
 #endif
+#if NESRECOMP_PPU_NATIVE
+    PPU_FIELD(nat),
+#endif
 };
 
 uint64_t ppu_state_hash(uint64_t h)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();
+#endif
 #if NESRECOMP_PPU_HLE
     /* Test-only observation: normalize private packed rows for the established
      * differential trace schema. No second implementation executes. */
@@ -2182,6 +2196,9 @@ uint64_t ppu_state_hash(uint64_t h)
 
 void ppu_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();
+#endif
 #if NESRECOMP_PPU_HLE
     HwPpu observed = ppu;
     observed.bg_lo = ppu_hle_plane(ppu.bg_pixels, 0);
@@ -2260,10 +2277,27 @@ void ppu_oam_store_commit(const uint8_t *values, unsigned count, unsigned first,
 #endif
 }
 
+#if NESRECOMP_PPU_NATIVE
+#undef ppu_dot
+#undef ppu_half_dot
+#undef ppu_clock_cpu_tail
+#undef ppu_native_interval_limit
+#undef ppu_native_interval_run
+#undef ppu_read
+#undef ppu_write
+#undef ppu_state_reloaded
+#undef ppu_power_on
+#undef cyc_ppu_implementation
+#include "hw_ppu_native.inc"
+#endif
+
 #if NESRECOMP_HEADROOM_COUNTERS
 unsigned hr_ppu_reason(bool known_zero)
 {
     (void)known_zero;
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) return pn_hr_reason();
+#endif
 #if NESRECOMP_PPU_FRAME
     if (fp.enabled) {
         if (!known_zero && fp_interval_ready()) return 6;
@@ -2292,5 +2326,8 @@ void hr_ppu_print(void)
            (unsigned long long)hr_iv_ppu_calls, (unsigned long long)hr_idle_bulk_dots, (unsigned long long)hr_raster_span_dots,
            (unsigned long long)ppu_native_raster_tiles, (unsigned long long)hr_sprite_span_dots,
            (unsigned long long)hr_short_iv_dots, (unsigned long long)ppu_native_sprite_dots);
+#if NESRECOMP_PPU_NATIVE
+    pn_hr_print();
+#endif
 }
 #endif

@@ -25,9 +25,9 @@ static void reference(const uint8_t *img, size_t len, NesRbDigest *out) {
     while (end - at >= 8) {
         uint32_t n; memcpy(&n, img + at + 4, 4);
         if (n > end - at - 8) break;
-        if (!memcmp(img+at, "AOUT", 4)) { at += 8+n; continue; }
+        if (!memcmp(img+at, "AOUT", 4) || !memcmp(img+at, "PIC", 3)) { at += 8+n; continue; }
         out->master = reference_hash(img+at, 8+n, out->master);
-        int part = !memcmp(img+at, "PPU ", 4) || !memcmp(img+at, "PIC", 3) || !memcmp(img+at, "CHRR", 4) ? 1 :
+        int part = !memcmp(img+at, "PPU ", 4) || !memcmp(img+at, "CHRR", 4) ? 1 :
                    !memcmp(img+at, "CPU ", 4) || !memcmp(img+at, "HW  ", 4) || !memcmp(img+at, "CART", 4) ||
                    !memcmp(img+at, "TIME", 4) || !memcmp(img+at, "REGN", 4) ? 0 : 2;
         out->part[part] = reference_hash(img+at, 8+n, out->part[part]); at += 8+n;
@@ -45,6 +45,15 @@ static uint32_t random32(void) { rng ^= rng<<13; rng ^= rng>>17; rng ^= rng<<5; 
 static void capability_contract(void) {
     assert(nes_netplay_cycle_profile("LLE")==1);assert(nes_netplay_cycle_profile("HLE")==4);
     assert(nes_netplay_cycle_profile("FRAME")==8);
+    assert(nes_netplay_cycle_profile("NATIVE")==256);
+    assert(!strcmp(nes_netplay_cycle_contract("NATIVE"),"cycle-native-c1"));
+    assert(nes_netplay_apu_profile(256)==512);
+    assert(!strcmp(nes_netplay_profile_contract(512|NES_NET_CAP_NATIVE_WAIT),"cycle-native-apu1-wait1-c1"));
+    assert(nes_netplay_profile_compatible(256,256|512,256));
+    assert(!nes_netplay_profile_compatible(256,256,4));
+    assert(!nes_netplay_profile_compatible(256|4,260,260));
+    assert(nes_netplay_profile_choose(256,256|512|NES_NET_CAP_NATIVE_WAIT)==(512|NES_NET_CAP_NATIVE_WAIT));
+    assert(nes_netplay_profile_choose(256,256)==256);
     assert(!nes_netplay_cycle_profile(NULL));assert(!nes_netplay_cycle_profile("unknown"));
     assert(!strcmp(nes_netplay_cycle_contract("LLE"),"cycle-lle-c2"));
     assert(!strcmp(nes_netplay_cycle_contract("HLE"),"cycle-hle-c2"));
@@ -155,12 +164,32 @@ static void audio_presentation(void) {
     }
     check(image,sizeof image);
 }
+static void picture_presentation(void) {
+    /* A picture drawn or skipped (an unobserved frame) never desynchronizes
+     * peers; the CPU-visible PPU chunk still does. */
+    uint8_t image[32+8+24+8+24+8+32+16]={0};
+    uint32_t n=24;memcpy(image+32,"PICI",4);memcpy(image+36,&n,4);
+    memcpy(image+64,"PICR",4);memcpy(image+68,&n,4);
+    n=32;memcpy(image+96,"PPU ",4);memcpy(image+100,&n,4);
+    NesRbDigest before,after;nes_rb_digest_image(image,sizeof image,&before);
+    for(size_t i=40;i<96;i++) {
+        if(i>=64&&i<72)continue;
+        image[i]^=0x5a;nes_rb_digest_image(image,sizeof image,&after);
+        assert(!memcmp(&before,&after,sizeof before));image[i]^=0x5a;
+    }
+    for(size_t i=104;i<136;i++) {
+        image[i]^=1;nes_rb_digest_image(image,sizeof image,&after);
+        assert(before.master!=after.master && before.part[1]!=after.part[1]);
+        assert(before.part[0]==after.part[0] && before.part[2]==after.part[2]);image[i]^=1;
+    }
+    check(image,sizeof image);
+}
 int main(void) {
-    input_snapshot();config_reference();capability_contract();audio_presentation();
+    input_snapshot();config_reference();capability_contract();audio_presentation();picture_presentation();
     uint8_t *image = malloc(1024 * 1024); assert(image);
     check(NULL, 0); check(NULL, 100);
     for (size_t n = 0; n < 80; ++n) { memset(image, 0xff, 80); check(image, n); }
-    const char tags[][5] = { "CPU ", "HW  ", "CART", "TIME", "REGN", "PPU ", "PICI", "PICL", "PICB", "CHRR", "APU ", "AOUT", "MOD ", "END ", "????" };
+    const char tags[][5] = { "CPU ", "HW  ", "CART", "TIME", "REGN", "PPU ", "PICI", "PICL", "PICB", "PICR", "CHRR", "APU ", "AOUT", "MOD ", "END ", "????" };
     for (unsigned test = 0; test < 500; ++test) {
         size_t n = 32;
         for (size_t i = 0; i < 32; ++i) image[i] = (uint8_t)random32();
