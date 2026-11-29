@@ -32,16 +32,24 @@ How:
   PPU to its own timestamp in one step, then applies its effect; `$2001`,
   `$2005` and `$2006` keep their per-alignment land delays as absolute land
   times (the fetch side sees `$2001` one dot after the pixels, as on the
-  reference).
+  reference). A `$2000` write gives t's nametable bits the bus's previous
+  value for its first two master ticks, placed one clock earlier because the
+  reference makes its scroll copies at the end of a dot.
 - Deadlines. VBlank start (NMI, frame end), the pre-render clear, observation
   lines, the extra-scanline APU pause edges, pending register landings and the
   predicted IRQ-asserting A12 edge are the only times the machine services the
-  PPU. Native intervals and native waits run straight up to them; the full
-  clock checks one deadline at its tick 0/4/7 samples.
+  PPU. While the added lines of the current frame are undecided, both the
+  setting and none are deadline candidates, so the APU's pause starts on the
+  dot machine's clock. Native intervals and native waits run up to them
+  without covering a service point (the interval's closing tick 0 included);
+  the full clock checks one deadline at its tick 0/4/7 samples and again at
+  the end of every CPU access, so the scheduler sees the frame end at the
+  same instruction boundary as on the dot machine.
 - Picture. Every span between two state changes is processed in one step with
   constant state: background slots are read from nametable, attribute and
   pattern data through the current mapping at their fetch times (step latches
-  kept across spans), objects are selected per line from OAM (overflow with
+  kept across spans; each address in two halves as on the reference, the low
+  byte from the dot before, so a `$2006` copy landing on a read dot splits it), objects are selected per line from OAM (overflow with
   the hardware's diagonal scan) and their rows fetched at dots 257-320, and
   whole pixel runs are composed. When rendering stops mid-line and restarts
   late, the frozen 16-pixel shifter window fills the next line's unloaded
@@ -78,7 +86,12 @@ dump, WAV and every checkpoint screenshot; CPU time per headless frame fell
 about 70% (SMB3 1.03 -> 0.32 ms, Kirby 1.86 -> 0.54 ms, Mega Man 2.48 ->
 0.79 ms, Mega Man PAL 3.05 -> 0.95 ms, single pairs on a shared host).
 `cyc_native_intervals` checks interval vs coupled-clock identity and that
-unobserved frames leave identical CPU-visible state.
+unobserved frames leave identical CPU-visible state. `cyc_native_picture`
+runs one stimulus on this service and on the LLE dot machine (NTSC alignments
+and PAL, 0/1/128 added lines, rendering on and off, native intervals, NMI
+enabled inside VBlank, `$2002` reads around the flag edge, `$2000` writes over
+dot 257, mid-line `$2006` copies) and requires identical NMI edges, frame-end
+boundaries, `$2002` values, sprite-DMA phases and pictures.
 
 ## Earlier dot-machine experiments
 Central issue: `beads-o777`. This experiment starts at the current cycle-engine
