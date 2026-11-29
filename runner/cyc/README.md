@@ -753,6 +753,18 @@ checked against NES_MiSTer's APU. Audio is 16-bit mono at the host's rate
 (`cyc_audio_enable`/`cyc_audio_read`) through a console output stage; the SDL
 host plays it and `--wav-out FILE` records it.
 
+A sprite DMA runs as one operation once it is in its steady get/put
+alternation (`native_oam_transfer`, `hw_machine.c`): the bytes go straight
+from CPU RAM to OAM and the devices advance across the same cycles in one
+native interval, so the cycle cost (513/514 plus any sample-DMA steal), OAM,
+the data bus, the PPU's I/O latch and its decay are what the cycle-by-cycle
+transfer leaves. The first cycles of a transfer, every sample-DMA collision,
+a non-RAM source page, a CPU holding $4000-$401F, MMC5, OAM outside its store
+window (post-render to pre-render line) and any device-interval refusal stay
+on `dma_cycle`; `HR_oam_dma` counts native cycles and each coupled cycle by
+reason. `cyc_native_intervals` compares it with a build that has it compiled
+out (`NESRECOMP_NATIVE_OAM_DMA=0`).
+
 The output stage has two models (`cyc_set_console`, `--console`, game.toml
 `[game] console = "nes" | "famicom"`):
 

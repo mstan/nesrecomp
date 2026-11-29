@@ -601,9 +601,25 @@ target_link_libraries(cyc_native_interval_probe PRIVATE ${NESRECOMP_CYC_LIBRARIE
 if(MSVC)
     target_compile_definitions(cyc_native_interval_probe PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+# The same probe with every sprite-DMA cycle on the coupled clock.
+add_library(cyc_oam_reference_runtime OBJECT cpu6502.c cpu6502_interp.c hw_machine.c
+    ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
+    ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
+target_include_directories(cyc_oam_reference_runtime PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+target_compile_definitions(cyc_oam_reference_runtime PRIVATE NESRECOMP_NATIVE_OAM_DMA=0)
+add_executable(cyc_native_interval_oam_reference tests/native_interval_probe.c hw_ppu.c hw_apu.c
+    $<TARGET_OBJECTS:cyc_oam_reference_runtime>)
+target_include_directories(cyc_native_interval_oam_reference PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+target_link_libraries(cyc_native_interval_oam_reference PRIVATE ${NESRECOMP_CYC_LIBRARIES})
+target_compile_definitions(cyc_native_interval_oam_reference PRIVATE NESRECOMP_NATIVE_OAM_DMA=0)
+if(MSVC)
+    target_compile_definitions(cyc_oam_reference_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(cyc_native_interval_oam_reference PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 add_test(NAME cyc_native_intervals COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_native_intervals.py
-    --probe $<TARGET_FILE:cyc_native_interval_probe>)
+    --probe $<TARGET_FILE:cyc_native_interval_probe>
+    --oam-reference $<TARGET_FILE:cyc_native_interval_oam_reference>)
 set_tests_properties(cyc_native_intervals PROPERTIES TIMEOUT 180)
 
 add_executable(cyc_masked_irq_probe tests/masked_irq_probe.c hw_ppu.c hw_apu.c

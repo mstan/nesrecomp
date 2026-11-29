@@ -26,26 +26,32 @@ def check_build_time_boards():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe', required=True)
+    parser.add_argument('--oam-reference', help='the probe built without the native sprite-DMA transfer')
     args = parser.parse_args()
     check_build_time_boards()
     modes_to_check = (('--reference', ''), ('--cpu-reference', '--cpu'),
                       ('--reference-band', '--band'), ('--cpu-reference-band', '--cpu-band'))
-    for modes in modes_to_check:
-        outputs = []
-        for mode in modes:
-            result = subprocess.run([args.probe, *([mode] if mode else [])], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            if result.returncode:
-                raise AssertionError((mode, result.returncode, result.stderr.decode(errors='replace')))
-            outputs.append(result.stdout.splitlines())
-        for index, (before, after) in enumerate(zip(*outputs)):
-            if before != after:
-                raise AssertionError(f'{modes}: first divergence at row {index}: {before!r} != {after!r}')
-        assert len(outputs[0]) == len(outputs[1]), 'different checkpoint counts'
+    runs = [(args.probe, args.probe)]
+    if args.oam_reference:
+        runs.append((args.oam_reference, args.probe))
+    for reference_probe, candidate_probe in runs:
+        for modes in modes_to_check:
+            outputs = []
+            for probe, mode in zip((reference_probe, candidate_probe), modes):
+                result = subprocess.run([probe, *([mode] if mode else [])], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                if result.returncode:
+                    raise AssertionError((probe, mode, result.returncode, result.stderr.decode(errors='replace')))
+                outputs.append(result.stdout.splitlines())
+            for index, (before, after) in enumerate(zip(*outputs)):
+                if before != after:
+                    raise AssertionError(f'{reference_probe} {modes}: first divergence at row {index}: {before!r} != {after!r}')
+            assert len(outputs[0]) == len(outputs[1]), 'different checkpoint counts'
     print('PASS: active NROM/MMC1/MMC3/GxROM intervals, four NTSC alignments, device/bus/memory/'
           'picture checkpoints and PCM match; DMA, IRQ, delayed-register edges, '
           'trace and PAL refusal, CPU RAM/folded-ROM cursor and snapshot replay, '
           'settled VBlank, held-high NMI and idle bus-decay deadlines exercised; '
-          'legacy and band-limited audio both match')
+          'legacy and band-limited audio both match; native sprite-DMA transfers match the coupled '
+          'clock (VBlank, store-window edges, held I/O, ROM source, sample-DMA collisions)')
 
 
 if __name__ == '__main__':

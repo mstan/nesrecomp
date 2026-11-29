@@ -39,6 +39,7 @@ uint8_t    hw_code_watch[HW_CODE_BYTES];
 bool       hw_isolated;
 HwNativeInterval hw_native_interval;
 uint64_t hw_native_interval_cycles, hw_native_interval_spans;
+uint64_t hw_native_oam_cycles, hw_native_oam_spans;
 #if NESRECOMP_ISOLATED_NATIVE
 uint64_t hw_native_isolated_cycles, hw_native_isolated_spans;
 #endif
@@ -252,12 +253,22 @@ enum { HR_R_DISABLED, HR_R_INT_PENDING, HR_R_OBSERVER, HR_R_TICK, HR_R_BOARD, HR
        HR_R_NMI_EDGE, HR_R_NMI_INPUT, HR_R_APU_OAMDMA, HR_R_APU_DMC, HR_R_APU_FRAMEIRQ, HR_R_APU_OTHER,
        HR_R_PPU_BLANK, HR_R_PPU_GENERAL, HR_R_PPU_UNKNOWN, HR_R_PPU_IDLE_END, HR_R_PPU_MMC3_A12,
        HR_R_PPU_LINE_249, HR_R_PPU_LIMIT_NONZERO, HR_R_N };
+/* Why a sprite-DMA cycle ran on the coupled clock: the transfer's start, a
+ * sample DMA, a source or held address with side effects, a board that sees
+ * the $2004 store, OAM outside its store window, or a device-interval
+ * refusal (by the interval's own reason, HR_OAM_N + HR_R_*). */
+enum { HR_OAM_START, HR_OAM_DMC, HR_OAM_SOURCE, HR_OAM_HELD_IO, HR_OAM_BOARD_SNOOP,
+       HR_OAM_WINDOW, HR_OAM_NOT_BUILT, HR_OAM_N };
+static const char *const hr_oam_names[HR_OAM_N] = { "start", "dmc", "source", "held_io", "board_snoop",
+       "window", "not_built" };
+static uint64_t hr_oam_native_cycles, hr_oam_native_spans, hr_oam_full[HR_OAM_N + HR_R_N];
+static unsigned hr_oam_next;
 #endif
 
-unsigned hw_native_interval_limit(void)
+static unsigned native_limit(bool transfer)
 {
 #if NESRECOMP_ISOLATED_NATIVE
-    if (hw_isolated) {
+    if (hw_isolated && !transfer) {
         /* Memory-only guest service: no device clock, DMA or interrupt is
          * sampled. Stop credit at the call budget; the next ordinary access
          * must publish budget exhaustion at exactly the original cycle. */
@@ -279,7 +290,7 @@ unsigned hw_native_interval_limit(void)
     if (hw_cart.mapper == 4 && hw_cart.m.irq_out) HR_REFUSE(HR_R_MMC3_IRQ_OUT);
     if (cpu.nmi_edge) HR_REFUSE(HR_R_NMI_EDGE);
     if (cpu.nmi_input != ppu_nmi_output()) HR_REFUSE(HR_R_NMI_INPUT);
-    if (!masked_irq && !apu_native_interval_ready()) {
+    if (!masked_irq && !(transfer ? apu_native_transfer_ready() : apu_native_interval_ready())) {
         HR_COUNT(hr_refusal = HR_R_APU_OAMDMA + hr_apu_block_reason() - 1);
         return 0;
     }
@@ -295,6 +306,8 @@ unsigned hw_native_interval_limit(void)
     return limit;
 #undef HR_REFUSE
 }
+
+unsigned hw_native_interval_limit(void) { return native_limit(false); }
 
 void hw_native_begin(void)
 {
@@ -430,6 +443,66 @@ void hw_native_interval_run(unsigned cycles)
     hw_dma_stalls = 0;
 }
 
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+/* At tick 1 after a sprite-DMA cycle: run the transfer's steady stretches as
+ * one operation each. The bytes go straight from CPU RAM to OAM and the
+ * devices advance across the same cycles in one interval, under the interval
+ * contract (no observer, IRQ/NMI input or sample-DMA request inside it). The
+ * cycle cost, OAM contents, the CPU's data bus, the PPU's I/O latch and the
+ * stall count are what dma_cycle would leave. A cycle left to dma_cycle is
+ * counted by reason (HR_oam_dma). */
+static void native_oam_transfer(void)
+{
+#define OAM_DECLINE(reason) do { HR_COUNT(hr_oam_next = (reason)); return; } while (0)
+    for (;;) {
+        uint8_t page;
+        switch (apu_oam_transfer_status(&page)) {
+        case APU_OAM_NONE: return;
+        case APU_OAM_START: OAM_DECLINE(HR_OAM_START);
+        case APU_OAM_DMC: OAM_DECLINE(HR_OAM_DMC);
+        default: break;
+        }
+        /* A RAM page has no read side effects. A CPU holding $4000-$401F
+         * would see the 2A03's register decode on each get (hw_bus_read). */
+        if (page >= 0x20) OAM_DECLINE(HR_OAM_SOURCE);
+        if (hw.cpu_addr >= 0x4000 && hw.cpu_addr <= 0x401F) OAM_DECLINE(HR_OAM_HELD_IO);
+        if (hw_cart.mapper == 5) OAM_DECLINE(HR_OAM_BOARD_SNOOP);  /* MMC5 sees $2000-$4017 writes */
+        unsigned window = ppu_oam_store_window();
+        if (!window) OAM_DECLINE(HR_OAM_WINDOW);
+#if NESRECOMP_HEADROOM_COUNTERS
+        unsigned saved = hr_refusal;
+#endif
+        unsigned limit = native_limit(true);
+#if NESRECOMP_HEADROOM_COUNTERS
+        unsigned refusal = hr_refusal;
+        hr_refusal = saved;
+        if (!limit) { hr_oam_next = HR_OAM_N + refusal; return; }
+#else
+        if (!limit) return;
+#endif
+        if (limit > window) limit = window;
+        uint8_t stores[256], bus = 0;
+        unsigned count, first;
+        bool read = false;
+        int stalls = hw_dma_stalls;
+        unsigned n = apu_oam_transfer_run(limit, hw.ram, stores, &count, &first, &bus, &read);
+        /* Full dots before the first store: ticks 1-11 of its cycle run
+         * first (two at alignment 0, three otherwise), tick 0 after it. */
+        unsigned before = first ? 3u * (first - 1u) + (hw.align ? 3u : 2u) : 0;
+        ppu_oam_store_begin();
+        hw_native_interval_run(n);
+        ppu_oam_store_commit(stores, count, before, 3u * n);
+        if (read) hw.data_driven = 1;
+        hw.data_bus = hw.internal_bus = bus;
+        hw_dma_stalls = stalls + (int)n;
+        hw_native_oam_cycles += n;
+        ++hw_native_oam_spans;
+        HR_COUNT(hr_oam_native_cycles += n; ++hr_oam_native_spans);
+    }
+#undef OAM_DECLINE
+}
+#endif
+
 void hw_cycle_start(uint16_t addr, HwCycleKind kind)
 {
     unsigned site = HR_S_NONE;
@@ -466,13 +539,22 @@ void hw_cycle_start(uint16_t addr, HwCycleKind kind)
         hw.tick = 0;
         if ((hw_pal() && !cpu_opcode_fetch) || !dma_wants_cycle()) return;
         /* RDY: a DMA takes this read cycle; the CPU holds its address. */
-        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) ++hr_dma_oam_cycles);
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) { ++hr_dma_oam_cycles;
+                 ++hr_oam_full[hr_oam_next]; hr_oam_next = HR_OAM_START; });
+#else
+        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) { ++hr_dma_oam_cycles;
+                 ++hr_oam_full[HR_OAM_NOT_BUILT]; });
+#endif
         dma_cycle();
         dma_end_of_cycle();
         if (cyc_trace_enabled) cyc_trace_cycle_end(false, hw.data_bus);
         hw.cycles++;
         if (hw_pal()) run_pal_tick(hw.tick++); else run_tick(hw.tick++);
         hw_dma_stalls++;
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+        if (hw_oam_dma_active()) native_oam_transfer();
+#endif
     }
 }
 
@@ -786,6 +868,7 @@ void cyc_power_on(uint8_t ppu_alignment)
     }
     memset(&hw_native_interval, 0, sizeof(hw_native_interval));
     hw_native_interval_cycles = hw_native_interval_spans = 0;
+    hw_native_oam_cycles = hw_native_oam_spans = 0;
     memset(&hw, 0, sizeof(hw));
     memset(&hw_extra_timing, 0, sizeof(hw_extra_timing));
     memset(&hw_region_timing, 0, sizeof(hw_region_timing));
@@ -1107,10 +1190,10 @@ static void hr_context_sync(void)
     uint64_t interval = hw_native_interval_cycles + (hw_isolated ? 0 : hw_native_pending_cycles());
     if (now >= hr_ctx_time) hr_cyc_ctx[hr_ctx] += now - hr_ctx_time;
     if (interval >= hr_ctx_interval) hr_iv_ctx[hr_ctx] += interval - hr_ctx_interval;
-    hr_dma_ctx[hr_ctx] += hr_dma_cycles - hr_ctx_dma;
+    hr_dma_ctx[hr_ctx] += hr_dma_cycles + hr_oam_native_cycles - hr_ctx_dma;
     hr_ins_ctx[hr_ctx] += hr_ins - hr_ctx_ins;
     hr_ctx_time = now; hr_ctx_ins = hr_ins;
-    hr_ctx_interval = interval; hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_interval = interval; hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
 }
 static inline void hr_classify(uint16_t addr, unsigned s)
 {
@@ -1220,6 +1303,15 @@ void hr_dump(void)
     hr_print("HR_full cycles=%llu ctx_main=%llu ctx_nmi=%llu ctx_irq=%llu dma=%llu dma_oam=%llu\n",
            (unsigned long long)hr_full_cycles, (unsigned long long)hr_full_ctx[0], (unsigned long long)hr_full_ctx[1],
            (unsigned long long)hr_full_ctx[2], (unsigned long long)hr_dma_cycles, (unsigned long long)hr_dma_oam_cycles);
+    hr_print("HR_oam_dma native_cycles=%llu native_spans=%llu full_cycles=%llu",
+           (unsigned long long)hr_oam_native_cycles, (unsigned long long)hr_oam_native_spans,
+           (unsigned long long)hr_dma_oam_cycles);
+    for (unsigned i = 0; i < HR_OAM_N; ++i)
+        hr_print(" full_%s=%llu", hr_oam_names[i], (unsigned long long)hr_oam_full[i]);
+    for (unsigned i = 0; i < HR_R_N; ++i)
+        if (hr_oam_full[HR_OAM_N + i])
+            hr_print(" full_refused_%s=%llu", hr_r_names[i], (unsigned long long)hr_oam_full[HR_OAM_N + i]);
+    hr_print("\n");
     hr_print("HR_full_site");
     for (unsigned i = 0; i < HR_S_N; ++i) hr_print(" %s=%llu", hr_s_names[i], (unsigned long long)hr_full_site[i]);
     hr_print("\nHR_full_reason");
@@ -1284,7 +1376,7 @@ void hr_clock_resume(void)
     hr_ctx_time = hw.cycles + hw_native_pending_cycles();
     hr_ctx_ins = hr_ins;
     hr_ctx_interval = hw_native_interval_cycles;
-    hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
     hr_last_valid = 0;
 }
 void hr_start(void)
@@ -1304,6 +1396,6 @@ void hr_start(void)
     hr_ctx_time = hw.cycles + hw_native_pending_cycles();
     hr_ctx_ins = hr_ins;
     hr_ctx_interval = hw_native_interval_cycles;
-    hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
 }
 #endif

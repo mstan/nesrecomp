@@ -453,6 +453,18 @@ void    frame_ppu_mapper_changed(void);
 #endif
 unsigned hw_native_interval_limit(void);
 void    hw_native_interval_run(unsigned cycles);
+/* Native OAM DMA (hw_machine.c): a $4014 transfer's steady get/put stretches
+ * run as one store operation across a device interval. OAM stores are plain
+ * writes only between the post-render and pre-render lines; the window is in
+ * CPU cycles from tick 1. Begin snapshots the CPU I/O latch; commit stores the
+ * bytes and replays the latch exactly as $2004 writes 6 dots apart would leave
+ * it (first store `first` dots into the `dots`-long interval). */
+#ifndef NESRECOMP_NATIVE_OAM_DMA
+#define NESRECOMP_NATIVE_OAM_DMA 1
+#endif
+unsigned ppu_oam_store_window(void);
+void    ppu_oam_store_begin(void);
+void    ppu_oam_store_commit(const uint8_t *values, unsigned count, unsigned first, unsigned dots);
 uint8_t ppu_read(uint16_t addr);
 void    ppu_write(uint16_t addr, uint8_t value);
 /* /NMI as the PPU drives it (active high here). */
@@ -482,6 +494,8 @@ HW_ALWAYS_INLINE void apu_clock(void)
 HW_ALWAYS_INLINE void apu_clock(void) { apu_cycle(); }
 #endif
 bool    apu_native_interval_ready(void);
+/* The same readiness for a device interval inside a sprite DMA. */
+bool    apu_native_transfer_ready(void);
 bool    apu_native_masked_irq_ready(void);
 unsigned apu_native_interval_limit(unsigned cycles);
 void    apu_native_interval_run(unsigned cycles);
@@ -495,6 +509,18 @@ void    apu_write(uint16_t addr, uint8_t value);
 uint8_t apu_read_status(void);
 uint8_t apu_read_controller(int port);
 bool    hw_oam_dma_active(void);
+/* Sprite DMA phase for the native transfer: none, start/alignment (halt
+ * cycles before the first get), a sample DMA pending or realigning after one,
+ * or steady get/put alternation (hw_machine.c runs that natively). */
+enum { APU_OAM_NONE, APU_OAM_START, APU_OAM_DMC, APU_OAM_STEADY };
+unsigned apu_oam_transfer_status(uint8_t *page);
+/* Plan up to `cycles` steady transfer cycles from `ram` (internal RAM, the
+ * page below $2000): updates the transfer's index/value/end, never apu.put.
+ * Returns the cycles consumed; stores[] receives the $2004 values in order,
+ * *first the cycle (1-based) of the first store, *bus the last bus value and
+ * *read whether the last cycle was a get. */
+unsigned apu_oam_transfer_run(unsigned cycles, const uint8_t *ram, uint8_t *stores, unsigned *count,
+                              unsigned *first, uint8_t *bus, bool *read);
 
 /* DMAs, in CPU cycle order. */
 bool    dma_wants_cycle(void);
