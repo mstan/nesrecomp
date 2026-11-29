@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
     --region) REGION="$2"; shift 2;;
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
     --ppu-impl) PPU_IMPL="$2"; shift 2;;
-    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME'; exit 0;;
+    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE'; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -56,7 +56,7 @@ SDL2_CFG_DIR="$( { find /usr/lib /usr/lib64 /usr/local/lib -type d -path '*cmake
 if [ -n "${PYTHON3_EXECUTABLE:-}" ]; then
   FLAGS+=( -DPython3_EXECUTABLE="$PYTHON3_EXECUTABLE" )
 fi
-case "$PPU_IMPL" in ""|LLE|HLE|FRAME) ;; *) echo "--ppu-impl must be LLE, HLE or FRAME (got '$PPU_IMPL')" >&2; exit 2;; esac
+case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
 FLAGS+=( -DNESRECOMP_BACKEND=cycle )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier

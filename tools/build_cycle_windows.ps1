@@ -9,7 +9,7 @@ param(
     [int]$Jobs = 4,
     [string]$Generator,
     # Empty: the title's own selection, else the engine default (HLE).
-    [ValidateSet('', 'LLE', 'HLE', 'FRAME')][string]$PpuImplementation = ''
+    [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
