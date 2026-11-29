@@ -74,8 +74,12 @@ static inline void run_tick_at(unsigned k, uint64_t base)
     /* The native picture service has no PPU clock: the PPU is brought up to
      * a sample tick only when one of its deadlines has come. */
     if (ppu_native_on) {
-        if ((k == 0 || k == 4 || k == 7) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
-        if (k == 0 && hw_cart.watch_cpu) hw_cart_cpu_clock();
+        /* Tick 0 runs after the cartridge clock and includes a PPU dot that
+         * starts on it; the NMI/IRQ samples see only earlier dots. */
+        if (k == 0) {
+            if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+            if (base + 1 >= ppu_native_deadline) ppu_native_service(base + 1);
+        } else if ((k == 4 || k == 7) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
         if (k == 4) sample_nmi();
         else if (k == 7) apu_sample_irq();
         if (k == 0) clock_cpu_devices();
@@ -115,8 +119,23 @@ static inline void pal_ppu_edge(unsigned half_phase)
     else if (half_phase == 5) ppu_half_dot();
 }
 
-HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase)
+HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase, uint64_t base)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        if (k == 0) {
+            if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+            if (base + 1 >= ppu_native_deadline) ppu_native_service(base + 1);
+        } else if ((k == 6 || k == 9) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
+        if (k == 6) sample_nmi();
+        else if (k == 9) apu_sample_irq();
+        if (k == 0) clock_cpu_devices();
+        if (k == 15 && hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#else
+    (void)base;
+#endif
     if (k == 0 && hw_cart.watch_cpu) hw_cart_cpu_clock();
     /* 2A07 M2 is low for 6.5 clocks (2A03: 4.5); the CPU's sample
      * positions move two master clocks later relative to M2's falling edge. */
@@ -131,7 +150,7 @@ HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase)
 
 static inline void run_pal_tick(unsigned k)
 {
-    run_pal_tick_at(k, hw_region_timing.phase);
+    run_pal_tick_at(k, hw_region_timing.phase, hw.cycles * 16);
 }
 
 #ifndef NESRECOMP_PAL_CLOCK_REFERENCE
@@ -145,7 +164,8 @@ static inline void run_pal_tick(unsigned k)
  * This is host dispatch removal, not native guest-cycle batching. */
 static void run_pal_ticks_1_to_15(void)
 {
-#define PAL_STEP(k, phase) do { hw.tick = (k) + 1; run_pal_tick_at(k, phase); } while (0)
+    uint64_t base = hw.cycles * 16;
+#define PAL_STEP(k, phase) do { hw.tick = (k) + 1; run_pal_tick_at(k, phase, base); } while (0)
 #define PAL_TAIL(phase) do { \
     PAL_STEP(1, phase); PAL_STEP(2, phase); PAL_STEP(3, phase); \
     PAL_STEP(4, phase); PAL_STEP(5, phase); PAL_STEP(6, phase); \
@@ -172,7 +192,8 @@ void hw_clock_run_ticks(int n)
         /* PPU register reads finish at the CPU's data sample. The $2000
          * latch delay (2 master clocks) belongs to the PPU and stays 2. */
         if (n == 7) n = 9;
-        while (n-- > 0) run_pal_tick(hw.tick++);
+        uint64_t base = (hw.cycles + 1) * 16;
+        while (n-- > 0) { unsigned k = hw.tick++; run_pal_tick_at(k, hw_region_timing.phase, base); }
     } else {
         /* Inside a CPU access the cycle counter still holds the previous
          * cycle; its ticks belong to the next one. */
@@ -248,9 +269,9 @@ static inline void run_tick_0(void)
 {
 #if NESRECOMP_PPU_NATIVE
     if (ppu_native_on) {
-        uint64_t at = hw.cycles * 12;
-        if (at >= ppu_native_deadline) ppu_native_service(at);
+        uint64_t at = hw.cycles * 12 + 1;   /* through a dot on tick 0 */
         if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+        if (at >= ppu_native_deadline) ppu_native_service(at);
         clock_cpu_devices();
         return;
     }

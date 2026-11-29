@@ -51,28 +51,42 @@ static struct {
     uint8_t  row[256];              /* composed object row of the displayed line */
     uint8_t  row_valid;
     uint8_t  plain_nt, plain_chr;   /* no cartridge nametables / read side effects */
+    uint8_t  fetch_always;          /* background fetches change mapper state */
     uint8_t  irq_valid;
     uint64_t irq_at, irq_horizon;   /* predicted IRQ edge (clock index) */
+    uint64_t zbase;                 /* Zapper dot count minus clock index */
     const char *fallback;           /* why this power-on uses the reference */
 } pn;
 
 static uint64_t pn_hr_syncs, pn_hr_spans, pn_hr_services, pn_hr_lines_drawn, pn_hr_frames_drawn,
     pn_hr_frames_undrawn, pn_hr_a12_offers, pn_hr_predictions, pn_hr_lands, pn_hr_oam_read_approx,
     pn_hr_fallback_powerons, pn_hr_hdpack_frames, pn_hr_interval_cycles, pn_hr_reads, pn_hr_writes,
-    pn_hr_cart_syncs, pn_hr_pipe_approx;
+    pn_hr_cart_syncs, pn_hr_pipe_approx, pn_hr_a12_prg_edges;
 
 /* ---- time ---- */
 
-static inline uint64_t pn_target(uint64_t master) { return (master + hw.align + 3) >> 2; }
-static inline uint64_t pn_clock_tick(uint64_t clock) { return 4 * clock - hw.align; }
-static inline uint64_t pn_clock_cycle(uint64_t clock) { return pn_clock_tick(clock) / 12; }
+/* NTSC: 12 master ticks per CPU cycle, a PPU clock every 4, the first on
+ * tick 4 - align. PAL: 16 per CPU cycle, a clock every 5 on the ticks where
+ * (tick + power-on divider phase) is a multiple of 5 (hw_machine.c
+ * run_pal_tick_at: the phase advances once per CPU cycle and 16 = 1 mod 5). */
+static inline unsigned pn_tpc(void) { return hw_pal() ? 16u : 12u; }
+static inline unsigned pn_step(void) { return hw_pal() ? 5u : 4u; }
+static inline unsigned pn_m0(void) { return hw_pal() ? 5u - ppu.nat.phase0 : 4u - hw.align; }
+static inline uint64_t pn_target(uint64_t master)
+{
+    unsigned m0 = pn_m0();
+    return master > m0 ? (master - m0 - 1) / pn_step() + 2 : 1;
+}
+static inline uint64_t pn_clock_tick(uint64_t clock) { return pn_m0() + pn_step() * (clock - 1); }
+static inline uint64_t pn_clock_cycle(uint64_t clock) { return pn_clock_tick(clock) / pn_tpc(); }
 /* Master tick of a CPU access: run inside hw_cycle_start/finish, where the
  * cycle counter still holds the previous cycle (see hw_machine.c). */
-static inline uint64_t pn_access_master(void) { return (hw.cycles + 1) * 12 + hw.tick; }
-static inline uint64_t pn_now_master(void) { return hw.cycles * 12 + hw.tick; }
+static inline uint64_t pn_access_master(void) { return (hw.cycles + 1) * pn_tpc() + hw.tick; }
+static inline uint64_t pn_now_master(void) { return hw.cycles * pn_tpc() + hw.tick; }
 
 static inline unsigned pn_extra(void) { return ppu.nat.extra; }
-static inline uint64_t pn_frame_len(unsigned extra) { return (uint64_t)(262u + extra) * PN_LINE; }
+static inline unsigned pn_lines(void) { return (unsigned)hw_prerender_line() + 1u; }
+static inline uint64_t pn_frame_len(unsigned extra) { return (uint64_t)(pn_lines() + extra) * PN_LINE; }
 /* Logical line r of a frame -> the scanline the 2C02 is on. Extra lines
  * repeat scanline 240 before VBlank (hw_internal.h, HwExtraTiming). */
 static inline unsigned pn_phys(unsigned r, unsigned extra)
@@ -299,12 +313,22 @@ static inline void pn_a12_offer(unsigned level, uint64_t clock)
     if (level == ppu.nat.a12) return;
     ppu.nat.a12 = (uint8_t)level;
     HR_COUNT(++pn_hr_a12_offers);
+    /* SxROM boards whose PRG/RAM lines follow A12 see it per fetch on the
+     * reference; here only at these edges (counted). */
+    HR_COUNT(if ((hw_cart.mapper == 1 || hw_cart.mapper == 155) && (hw_cart.m.ctrl & 0x10) &&
+                 ((hw_cart.m.chr0 ^ hw_cart.m.chr1) & 0x1c)) ++pn_hr_a12_prg_edges);
     hw_cart_picture_addr(level ? 0x1000 : 0, pn_clock_cycle(clock));
 }
 
 static inline bool pn_mmc3_family(void)
 {
-    return hw_cart.mapper == 4 || hw_cart.mapper == 118 || hw_cart.mapper == 119;
+    return hw_cart.mapper == 4 || hw_cart.mapper == 118 || hw_cart.mapper == 119 || hw_cart.mapper == 48;
+}
+/* RAMBO-1 in A12 mode: every filtered rise is a deadline (its counter and
+ * CPU-cycle IRQ delay run in the mapper). */
+static inline bool pn_rise_deadlines(void)
+{
+    return (hw_cart.mapper == 64 || hw_cart.mapper == 158) && !hw_cart.m.rambo.cycle_mode;
 }
 
 /* ---- presentation ---- */
@@ -348,7 +372,7 @@ static void pn_draw(unsigned line, unsigned xa, unsigned xb, uint64_t ls)
             hw_frame_index[off + x] = (uint16_t)((c & mask) | high);
             hw_frame_bg[off + x] = 0;
             if (cyc_background_enabled) { cyc_background_pipe[3] = c; cyc_render_background_output(off + x, emphasis, grey); }
-            if (hw_zapper.port) { hw_zapper.dots = ls + x + 4; hw_zapper_pixel((int)x, (int)line, hw_frame_index[off + x]); }
+            if (hw_zapper.port) { hw_zapper.dots = pn.zbase + ls + x + 4; hw_zapper_pixel((int)x, (int)line, hw_frame_index[off + x]); }
         }
         return;
     }
@@ -376,7 +400,7 @@ static void pn_draw(unsigned line, unsigned xa, unsigned xb, uint64_t ls)
             cyc_background_pipe[3] = ppu.palette[bgi] & 0x3f;
             cyc_render_background_output(off + x, emphasis, grey);
         }
-        if (hw_zapper.port) { hw_zapper.dots = ls + x + 4; hw_zapper_pixel((int)x, (int)line, out); }
+        if (hw_zapper.port) { hw_zapper.dots = pn.zbase + ls + x + 4; hw_zapper_pixel((int)x, (int)line, out); }
     }
 }
 
@@ -443,7 +467,10 @@ static void pn_bg_slot(unsigned k, bool next, unsigned b, unsigned d0, unsigned 
     HwPpuRaster *R = &hw_ppu_raster;
     uint16_t v = ppu.v;
     unsigned fine = (v >> 12) & 7, table = (unsigned)ppu.bg_table << 12;
-    if (draw) {
+    /* Boards that react to fetched addresses see every step whether or not
+     * the frame is drawn; their sprite-0 tiles come from the same reads. */
+    bool steps = draw || pn.fetch_always;
+    if (steps) {
         if (b + 2 >= d0 && b + 2 < d1) R->nt = pn_nt((uint16_t)(0x2000 | (v & 0x0fff)));
         if (b + 4 >= d0 && b + 4 < d1) {
             uint8_t at = pn_nt((uint16_t)(0x23c0 | (v & 0x0c00) | ((v >> 4) & 0x38) | ((v >> 2) & 7)));
@@ -452,12 +479,18 @@ static void pn_bg_slot(unsigned k, bool next, unsigned b, unsigned d0, unsigned 
         if (b + 6 >= d0 && b + 6 < d1) R->lo = pn_chr((uint16_t)(table | R->nt << 4 | fine));
     }
     if (b + 8 < d0 || b + 8 >= d1) return;
+    uint8_t hi = steps ? pn_chr((uint16_t)(table | R->nt << 4 | fine | 8)) : 0;
     uint8_t s0k = next ? ppu.nat.next_s0k : ppu.nat.cur_s0k;
     if ((next ? ppu.nat.next_s0 : ppu.nat.cur_s0) && k >= s0k && k < s0k + 3u) {
-        uint16_t a = (uint16_t)(table | pn_nt((uint16_t)(0x2000 | (v & 0x0fff))) << 4 | fine);
-        (next ? ppu.nat.next_s0m : ppu.nat.cur_s0m)[k - s0k] = pn_chr(a) | pn_chr((uint16_t)(a | 8));
+        uint8_t mask;
+        if (pn.fetch_always) mask = R->lo | hi;
+        else {
+            uint16_t a = (uint16_t)(table | pn_nt((uint16_t)(0x2000 | (v & 0x0fff))) << 4 | fine);
+            mask = pn_chr(a) | pn_chr((uint16_t)(a | 8));
+        }
+        (next ? ppu.nat.next_s0m : ppu.nat.cur_s0m)[k - s0k] = mask;
     }
-    if (draw) pn_store_tile(R->cur ^ (next ? 1u : 0u), k, R->lo, pn_chr((uint16_t)(table | R->nt << 4 | fine | 8)), R->at);
+    if (draw) pn_store_tile(R->cur ^ (next ? 1u : 0u), k, R->lo, hi, R->at);
 }
 /* Sprite-0 hit over pixels [xa, xb) of the displayed line. Visible to a
  * $2002 read from the clock two dots after the pixel's (the two half-dot
@@ -573,6 +606,12 @@ static void pn_span(unsigned r, unsigned d0, unsigned d1, uint64_t ls)
 
 static void pn_line_end(unsigned r)
 {
+    /* The added lines follow scanline 240 (the reference consults the
+     * setting there too), so a change takes effect from the next one. */
+    if (r == 240) {
+        unsigned setting = hw_extra_timing.extra_scanlines;
+        ppu.nat.extra = (uint16_t)setting;
+    }
     unsigned extra = pn_extra(), phys = pn_phys(r, extra), pre = (unsigned)hw_prerender_line();
     if (phys < 240 || phys == pre) {
         ppu.nat.cur_n = ppu.nat.next_n; ppu.nat.cur_s0 = ppu.nat.next_s0; ppu.nat.cur_s0k = ppu.nat.next_s0k;
@@ -612,13 +651,13 @@ static void pn_new_frame(void)
     bool skip = !hw_pal() && ppu.odd_frame && pn_fetching();
     ppu.nat.frame_base = boundary - (skip ? 1 : 0);
     ppu.skipped_dot = skip;
-    unsigned extra = hw_extra_timing.extra_scanlines;
-    ppu.nat.extra = (uint8_t)(extra > 255 ? 255 : extra);
     ppu.nat.vblank_done = ppu.nat.vblank_suppress = 0;
 }
 
 static void pn_advance(uint64_t target)
 {
+    /* The Zapper counts PPU clocks since it was attached. */
+    pn.zbase = hw_zapper.dots - ppu.nat.synced;
     while (ppu.nat.synced < target) {
         uint64_t rel = ppu.nat.synced - ppu.nat.frame_base;
         if (rel >= pn_frame_len(pn_extra())) { pn_new_frame(); continue; }
@@ -632,11 +671,11 @@ static void pn_advance(uint64_t target)
     if (hw_ppu_raster.on) hw_ppu_raster.synced = ppu.nat.synced;
     uint64_t rel = ppu.nat.synced - ppu.nat.frame_base;
     unsigned r = (unsigned)(rel / PN_LINE);
-    ppu.scanline = (uint16_t)(r >= 262u + pn_extra() ? 0 : pn_phys(r, pn_extra()));
+    ppu.scanline = (uint16_t)(r >= pn_lines() + pn_extra() ? 0 : pn_phys(r, pn_extra()));
     ppu.dot = (uint16_t)(rel % PN_LINE);
     if (ppu.nat.s0_at <= ppu.nat.synced) ppu.s0hit = ppu.s0hit_late = 1;
     if (ppu.nat.ovf_at <= ppu.nat.synced) ppu.overflow = ppu.overflow_late = 1;
-    if (hw_zapper.port) hw_zapper.dots = ppu.nat.synced;
+    if (hw_zapper.port) hw_zapper.dots = pn.zbase + ppu.nat.synced;
 }
 
 /* A delayed register effect reaching its land time. */
@@ -704,7 +743,8 @@ static void pn_predict_irq(void)
 {
     pn.irq_valid = 1;
     pn.irq_at = pn.irq_horizon = PN_NEVER;
-    if (!hw_cart.watch_ppu_addr || !pn_mmc3_family() || !hw_cart.m.irq_enable || !pn_fetching()) return;
+    bool rises = pn_rise_deadlines();
+    if (!hw_cart.watch_ppu_addr || !pn_fetching() || !(rises || (pn_mmc3_family() && hw_cart.m.irq_enable))) return;
     HR_COUNT(++pn_hr_predictions);
     unsigned counter = hw_cart.m.irq_counter, reload = hw_cart.m.irq_reload, a12 = ppu.nat.a12;
     uint64_t low = hw_cart.m.a12_low_cycle, base = ppu.nat.frame_base, from = ppu.nat.synced;
@@ -715,7 +755,7 @@ static void pn_predict_irq(void)
     for (;;) {
         uint64_t len = pn_frame_len(extra);
         uint64_t rel = from > base ? from - base : 0;
-        for (unsigned r = (unsigned)(rel / PN_LINE); r < 262u + extra; ++r) {
+        for (unsigned r = (unsigned)(rel / PN_LINE); r < pn_lines() + extra; ++r) {
             uint64_t ls = base + (uint64_t)r * PN_LINE;
             if (ls >= limit) return;
             unsigned phys = pn_phys(r, extra);
@@ -738,6 +778,7 @@ static void pn_predict_irq(void)
                 uint64_t cycle = pn_clock_cycle(clock);
                 if (!a12) { low = cycle; continue; }
                 if (cycle - low < 3) continue;
+                if (rises) { pn.irq_at = clock; return; }
                 if (!counter || reload) counter = hw_cart.m.irq_latch; else --counter;
                 reload = 0;
                 if (!counter) { pn.irq_at = clock; return; }
@@ -747,7 +788,7 @@ static void pn_predict_irq(void)
         odd = !odd;
         skipped = !hw_pal() && odd;
         if (skipped) --base;
-        extra = hw_extra_timing.extra_scanlines > 255 ? 255 : hw_extra_timing.extra_scanlines;
+        extra = hw_extra_timing.extra_scanlines;
     }
 }
 
@@ -759,19 +800,21 @@ static inline void pn_min(uint64_t *best, uint64_t clock, uint64_t from)
 static uint64_t pn_next_event(void)
 {
     uint64_t from = ppu.nat.synced, best = PN_NEVER;
-    unsigned extra = pn_extra(), next_extra = hw_extra_timing.extra_scanlines;
-    if (next_extra > 255) next_extra = 255;
+    unsigned next_extra = hw_extra_timing.extra_scanlines;
+    /* Before scanline 240 ends this frame's added lines are not decided:
+     * assume none (an early deadline only costs a service). */
+    unsigned extra = from - ppu.nat.frame_base >= 241u * PN_LINE ? pn_extra() : 0;
     uint64_t bases[2] = { ppu.nat.frame_base, ppu.nat.frame_base + pn_frame_len(extra) - 1 };
     for (unsigned f = 0; f < 2; ++f) {
         uint64_t b = bases[f];
         unsigned x = f ? next_extra : extra;
         pn_min(&best, b + (241u + x) * PN_LINE + 1, from);      /* VBlank */
-        pn_min(&best, b + (261u + x) * PN_LINE + 1, from);      /* pre-render clear */
+        pn_min(&best, b + (pn_lines() - 1u + x) * PN_LINE + 1, from);   /* pre-render clear */
         if (x) {
             pn_min(&best, b + 241u * PN_LINE, from);
             pn_min(&best, b + (241u + x) * PN_LINE, from);
         }
-        if (hw_observe_line >= 0 && hw_observe_line <= 261) {
+        if (hw_observe_line >= 0 && hw_observe_line < (int)pn_lines()) {
             unsigned line = (unsigned)hw_observe_line;
             pn_min(&best, b + (uint64_t)(line <= 240 ? line : line + x) * PN_LINE, from);
         }
@@ -820,7 +863,7 @@ void ppu_native_cart_write(uint16_t addr, bool after)
         if (!hw_isolated) pn_sync(pn_target(pn_access_master()));
         return;
     }
-    if (pn_mmc3_family() && addr >= 0xc000) {
+    if ((pn_mmc3_family() && addr >= 0xc000) || pn_rise_deadlines() || hw_cart.mapper == 64 || hw_cart.mapper == 158) {
         pn.irq_valid = 0;
         ppu_native_deadline = 0;
     }
@@ -849,9 +892,12 @@ unsigned ppu_native_interval_limit(void)
 {
     if (!ppu_native_on) return reference_ppu_native_interval_limit();
     if (ppu_native_deadline == 0) pn_refresh_deadline();
-    uint64_t deadline = ppu_native_deadline, base = hw.cycles * 12;
-    if (deadline < base + 8) return 0;
-    uint64_t n = (deadline - base - 8) / 12 + 1;
+    /* The last sample an n-cycle interval covers is the IRQ tick (7, PAL 9)
+     * of its final cycle. */
+    unsigned tpc = pn_tpc(), irq = hw_pal() ? 9u : 7u;
+    uint64_t deadline = ppu_native_deadline, base = hw.cycles * tpc;
+    if (deadline < base + irq + 1) return 0;
+    uint64_t n = (deadline - base - irq - 1) / tpc + 1;
     return n > UINT16_MAX ? UINT16_MAX : (unsigned)n;
 }
 
@@ -908,13 +954,15 @@ uint8_t ppu_read(uint16_t addr)
          * the flag (and NMI) from rising this frame. */
         uint64_t vbl = ppu.nat.frame_base + (241u + pn_extra()) * PN_LINE + 1;
         if (!vblank && !ppu.nat.vblank_done && vbl == pn_target(start)) ppu.nat.vblank_suppress = 1;
+        /* The flag clears on the read's first dot, before the cycle's NMI
+         * sample: a VBlank that rose after the previous sample raises no NMI. */
+        ppu.vblank = 0;
         hw_clock_run_ticks(7);
         uint64_t end = pn_access_master();
         if (!hw_isolated) pn_sync(pn_target(end));
         bool s0 = ppu.nat.s0_at != PN_NEVER && pn_target(end - 2) > ppu.nat.s0_at;
         bool ovf = ppu.nat.ovf_at != PN_NEVER && pn_target(end) > ppu.nat.ovf_at;
         value = (uint8_t)((vblank ? 0x80 : 0) | (s0 ? 0x40 : 0) | (ovf ? 0x20 : 0) | (ppu.io_bus & 0x1f));
-        if (vblank) ppu.vblank = 0;
         ppu.addr_latch = 0;
         ppu.io_bus = value;
         pn_io_refresh(0xe0);
@@ -1038,10 +1086,19 @@ void ppu_write(uint16_t addr, uint8_t value)
 
 /* ---- power-on and restore ---- */
 
+/* What this service cannot take over, and why. MMC5 observes every PPU read
+ * (in-frame detection, ExRAM attributes, split screen, separate 8x16 sets);
+ * Oeka Kids switches CHR on nametable-fetch addresses; the Bandai Datach and
+ * BA-JUMP2 select PRG/EEPROM lines from PPU A10-A13 per fetch. HD packs
+ * record per-fetch tile data. */
 static const char *pn_unsupported(void)
 {
-    if (hw_pal()) return "pal";
-    if (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66) return "board";
+    switch (hw_cart.mapper) {
+    case 5: return "mmc5_ppu_reads";
+    case 96: return "nametable_fetch_latch";
+    case 153: case 157: return "ppu_address_prg_lines";
+    default: break;
+    }
 #ifdef NESRECOMP_CYCLE_HDPACK
     if (hdpack_recording()) return "hdpack";
 #endif
@@ -1053,6 +1110,9 @@ static void pn_classify(void)
     unsigned m = hw_cart.mapper;
     pn.plain_nt = !(m == 5 || m == 68 || m == 19 || m == 24 || m == 26);
     pn.plain_chr = !(m == 185 || m == 93 || m == 5 || m == 9 || m == 10);
+    /* MMC2/MMC4 switch CHR on the fetched pattern addresses: every background
+     * fetch happens, drawn or not. */
+    pn.fetch_always = m == 9 || m == 10;
     pn.table_valid = pn.row_valid = pn.irq_valid = 0;
 }
 
@@ -1062,11 +1122,11 @@ void ppu_power_on(void)
     memset(&ppu.nat, 0, sizeof(ppu.nat));
     memset(&hw_ppu_raster, 0, sizeof(hw_ppu_raster));
     ppu.nat.synced = 1;
+    ppu.nat.phase0 = hw_region_timing.phase;
     ppu.nat.s0_at = ppu.nat.ovf_at = PN_NEVER;
     for (unsigned i = 0; i < PN_LANDS; ++i) ppu.nat.land_at[i] = PN_NEVER;
     for (unsigned i = 0; i < 8; ++i) ppu.io_decay_deadline[i] = 0;
-    unsigned extra = hw_extra_timing.extra_scanlines;
-    ppu.nat.extra = (uint8_t)(extra > 255 ? 255 : extra);
+    ppu.nat.extra = hw_extra_timing.extra_scanlines;
     pn.fallback = pn_unsupported();
     ppu_native_on = pn.fallback == NULL;
     ppu.nat.mode = ppu_native_on;
@@ -1100,7 +1160,7 @@ static void pn_hr_print(void)
 {
     hr_print("HR_ppu_native on=%d fallback=%s fallback_powerons=%llu syncs=%llu spans=%llu services=%llu reads=%llu writes=%llu "
              "cart_syncs=%llu lands=%llu frames_drawn=%llu frames_undrawn=%llu lines_drawn=%llu a12_offers=%llu "
-             "irq_predictions=%llu interval_cycles=%llu oam_read_approx=%llu hdpack_frames_unserved=%llu pipe_approx=%llu\n",
+             "irq_predictions=%llu interval_cycles=%llu oam_read_approx=%llu hdpack_frames_unserved=%llu pipe_approx=%llu a12_prg_edges=%llu\n",
              ppu_native_on ? 1 : 0, pn.fallback ? pn.fallback : "none", (unsigned long long)pn_hr_fallback_powerons,
              (unsigned long long)pn_hr_syncs, (unsigned long long)pn_hr_spans, (unsigned long long)pn_hr_services,
              (unsigned long long)pn_hr_reads, (unsigned long long)pn_hr_writes, (unsigned long long)pn_hr_cart_syncs,
@@ -1108,6 +1168,6 @@ static void pn_hr_print(void)
              (unsigned long long)pn_hr_frames_undrawn, (unsigned long long)pn_hr_lines_drawn,
              (unsigned long long)pn_hr_a12_offers, (unsigned long long)pn_hr_predictions,
              (unsigned long long)pn_hr_interval_cycles, (unsigned long long)pn_hr_oam_read_approx,
-             (unsigned long long)pn_hr_hdpack_frames, (unsigned long long)pn_hr_pipe_approx);
+             (unsigned long long)pn_hr_hdpack_frames, (unsigned long long)pn_hr_pipe_approx, (unsigned long long)pn_hr_a12_prg_edges);
 }
 #endif

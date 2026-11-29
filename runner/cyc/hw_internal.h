@@ -436,7 +436,8 @@ typedef struct {
         uint64_t land_at[5];      /* pending $2001 mask, emphasis, $2005, $2006, $2001 fetch */
         uint16_t land_value[5];
         uint8_t  land_half;       /* $2005: the write was the second (Y) half */
-        uint8_t  vblank_done, vblank_suppress, extra;  /* extra: scanlines added this frame */
+        uint16_t extra;           /* scanlines added after 240 this frame (0-262) */
+        uint8_t  vblank_done, vblank_suppress;
         uint8_t  a12;             /* the A12 level last offered to the cartridge */
         /* Objects for the line being displayed (cur) and the next (next):
          * attributes, X and the pattern row fetched at dots 257-320. */
@@ -446,7 +447,7 @@ typedef struct {
         /* Opacity of the (up to three) background tiles under sprite 0. */
         uint8_t  cur_s0k, next_s0k, cur_s0m[3], next_s0m[3];
         uint8_t  mode;            /* 1: this power-on runs the native service */
-        uint8_t  pad;
+        uint8_t  phase0;          /* PAL: the PPU divider phase at power-on */
     } nat;
 #endif
 } HwPpu;
