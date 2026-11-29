@@ -2,8 +2,9 @@
 
 Central issue: `beads-o777`. This experiment starts at the current cycle-engine
 pin plus the reviewed attribution tooling (`53448f9`). It does not change a
-guest routine or enable a title-specific shortcut. The existing LLE remains
-the default. Available-host qualification is Windows x64; no mobile, ARM,
+guest routine or enable a title-specific shortcut. (Historical: LLE was the
+default when this experiment ran; see "Current qualification" for today's
+default.) Available-host qualification is Windows x64; no mobile, ARM,
 32-bit Windows, or original-Xbox performance claim follows from it.
 
 ## Current qualification
@@ -24,9 +25,14 @@ earlier measurement is retained as exploratory evidence only; it is not a
 pending playtest or a default-promotion candidate. Foreign compiler activity
 limits the precision of these single-pair percentages.
 
-The shared framework retains `NESRECOMP_PPU_IMPL=LLE`. Qualified Windows x64
-titles can select `HLE` by default while preserving an explicit
-`-DNESRECOMP_PPU_IMPL=LLE` build opt-out. Integration preserves the current
+The shared framework default is `NESRECOMP_PPU_IMPL=HLE` on every platform
+(`runner/cyc/ppu_implementation.cmake`; `ppu_implementation.h` also defaults
+`NESRECOMP_PPU_HLE` to 1 for builds that bypass CMake). A title may select
+another implementation in its own CMakeLists (SMB3 selects `FRAME` on
+Windows x64); the shared build scripts no longer override that selection and
+pass an implementation only when the caller asks (`-PpuImplementation`,
+`--ppu-impl`). `-DNESRECOMP_PPU_IMPL=LLE` is the deliberate reference build.
+Integration preserves the current
 master Zapper/crosshair mapping fix alongside the measured renderer code.
 
 ## Shared engine opportunities
@@ -48,9 +54,10 @@ interpreter runs match all 3,200 per-frame diagnostic records on that route.
 
 ## Selected boundary and build choice
 
-Configure `NESRECOMP_PPU_IMPL=LLE` (default) or `HLE` in distinct build trees.
-`runner/cyc/ppu_implementation.cmake` resolves the definition for all consumers.
-Standalone builds default to LLE; `NESRECOMP_PPU_HLE=1` selects the HLE kernels.
+Configure `NESRECOMP_PPU_IMPL=HLE` (default), `LLE` (reference) or `FRAME` in
+distinct build trees. `runner/cyc/ppu_implementation.cmake` resolves the
+definition for all consumers. Builds that bypass CMake default to HLE
+(`ppu_implementation.h`); `NESRECOMP_PPU_HLE=0` selects the LLE reference.
 The current helper uses SSE2 on its qualified x86-64 path and retains a scalar
 implementation elsewhere. The earlier SSE2-only build restriction was removed
 and Win32 IA32 scalar behavior was qualified in the October 27 package.
@@ -291,7 +298,7 @@ control checks. It retains real fetches and mapper /RD/A12 observations, OAM
 processing, pixel publication and sprite-zero status stages. Register access
 invalidates the span classification; pending writes/data-port work and scanline
 edges use the maintained event adapter. This replaces broader render/event
-work rather than only the packed arithmetic leaf. LLE remains the default.
+work rather than only the packed arithmetic leaf. LLE was the default at the time.
 
 Focused machine fixtures pass 20 cases: the existing 16 and four alignments
 of a missing mid-render register-interruption case (mask disable/re-enable,
@@ -341,8 +348,8 @@ The single basic HLE image inspection at SMB3 frame 2,451 was coherent and
 not garbled. It showed the World 1 map, exposing a useful-work gap in the
 inherited route: this SMB3 screen does not establish active-level performance.
 A corrected bounded active-level route is needed before claiming that scope.
-No owner feel acceptance has occurred for these new NES builds. LLE remains
-the default, and promotion remains subject to the completion gate above.
+No owner feel acceptance had occurred for these builds at the time; LLE was
+then the default. HLE has since become the engine default (see above).
 
 Raw evidence is `F:/Projects/nesrecomp/_hle-o777-20261006/span-window-pairs/`
 (`runs.json`, six per-arm logs, `smb3-hle-current.png`, glance log). The exact

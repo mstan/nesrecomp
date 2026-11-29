@@ -7,7 +7,9 @@ param(
     [string]$RecompUi,
     [string[]]$CMakeArgs = @(),
     [int]$Jobs = 4,
-    [string]$Generator
+    [string]$Generator,
+    # Empty: the title's own selection, else the engine default (HLE).
+    [ValidateSet('', 'LLE', 'HLE', 'FRAME')][string]$PpuImplementation = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
@@ -49,7 +51,12 @@ if (-not $Generator -and (Test-Path -LiteralPath $cacheFile)) {
 if (-not $Generator) { $Generator='Visual Studio 17 2022' }
 if ($Jobs -lt 1) { throw 'Jobs must be positive.' }
 $configure = @('-S',$ProjectRoot,'-B',$build,'-G',$Generator,
-    "-DNESRECOMP_ROOT=$EngineRoot",'-DNESRECOMP_BACKEND=cycle','-DNESRECOMP_PPU_IMPL=HLE',"-DNESRECOMP_ROM=$Rom",'-DNESRECOMP_ENABLE_TRACE:BOOL=OFF')
+    "-DNESRECOMP_ROOT=$EngineRoot",'-DNESRECOMP_BACKEND=cycle',"-DNESRECOMP_ROM=$Rom",'-DNESRECOMP_ENABLE_TRACE:BOOL=OFF')
+# Never force a PPU implementation the caller did not ask for. Without a
+# request, clear any cached value (earlier versions of this script forced HLE
+# into the cache) so the title's CMakeLists or the engine default resolves it.
+if ($PpuImplementation) { $configure += "-DNESRECOMP_PPU_IMPL=$PpuImplementation" }
+elseif (-not ($CMakeArgs | Where-Object { $_ -match '^-DNESRECOMP_PPU_IMPL[:=]' })) { $configure += '-UNESRECOMP_PPU_IMPL' }
 if ($RecompUi) { $configure += "-DNESRECOMP_RECOMP_UI=$RecompUi" }
 if ($Generator -like 'Visual Studio*') { $configure += @('-A','x64') }
 else { $configure += '-DCMAKE_BUILD_TYPE=Release' }
