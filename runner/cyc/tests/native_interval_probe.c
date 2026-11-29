@@ -627,10 +627,13 @@ int main(int argc, char **argv)
             check(cyc_zapper_attach(2), "idle Zapper");
             cyc_set_zapper(120, 100, true);
             idle_output_cases(reference);
-            oam_transfer_cases();
 #if NESRECOMP_PPU_NATIVE
-            unobserved_cases();
+            /* The picture comparison needs a fixture that draws something:
+             * the four core boards carry pattern data, the CHR-RAM and disk
+             * fixtures render a blank picture either way. */
+            if (core) unobserved_cases();
 #endif
+            oam_transfer_cases();
             cyc_power_on((uint8_t)align);
             check(cyc_audio_enable(align & 1 ? 48000 : 44100), "audio");
             check(cyc_zapper_attach(2), "Zapper");
