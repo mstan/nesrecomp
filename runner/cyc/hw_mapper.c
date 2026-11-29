@@ -654,15 +654,11 @@ static uint16_t txsrom_ciram_a10(uint16_t addr)
  * same tag MMC5's RAM windows use); $E000-$FFFF is the 8 KiB BIOS, the whole
  * of hw_cart.prg, fixed like an NROM bank. $6000-$7FFF is the first 8 KiB of
  * the same RAM, read through hw_cart_cpu_read. */
-static void fds_reset(void)
-{
-    for (unsigned slot = 0; slot < 6; ++slot)
-        hw_cart.prg_off[slot] = MMC5_PRG_RAM | (0x2000u + slot * 0x1000u);
-    map_prg4(6, 0);
-    map_prg4(7, 1);
-    map_chr8(0);
-    fds_power_on();
-}
+#ifdef NESRECOMP_HAS_FDS
+#include <fds_mapper.inc>
+#else
+static void fds_reset(void) { /* unavailable without the disk provider */ }
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* Dispatch                                                                  */
@@ -788,7 +784,9 @@ static const struct {
     uint8_t     watch_ppu_addr;
     uint8_t     wram;            /* boards for this mapper carry work RAM */
 } MAPPERS[] = {
+#ifdef NESRECOMP_HAS_FDS
     { 20, "FDS RAM Adapter", 0, 1 },
+#endif
     { 5, "MMC5", 0, 1 },
     { 69, "Sunsoft FME-7 / 5B", 0, 1 },
     { 19, "Namco 163", 0, 0 },

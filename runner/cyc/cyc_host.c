@@ -1062,7 +1062,11 @@ static bool add_state_save(const char *spec)
 
 #include "cyc_save.inc"
 #ifndef CYC_ORACLE
-#include "cyc_fds_save.inc"
+#ifdef NESRECOMP_HAS_FDS
+#include <cyc_fds_save.inc>
+#else
+#include "cyc_disk_none.inc"
+#endif
 #endif
 
 /* Shared with game-owned password saves and the launcher's password editor. */

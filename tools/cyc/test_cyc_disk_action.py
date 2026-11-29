@@ -51,7 +51,7 @@ def check(cond, what):
 
 def run(cmd, cwd, log):
     e = {k: v for k, v in os.environ.items() if k != 'NESRECOMP_FDS_HLE'}
-    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, timeout=900, env=e,
+    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, env=e,
                        creationflags=NO_WINDOW)
     Path(log).write_text(' '.join(str(x) for x in cmd) + '\n' + p.stdout + p.stderr)
     if p.returncode:

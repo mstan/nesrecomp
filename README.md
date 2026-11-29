@@ -31,7 +31,7 @@ contexts use the portable CPU path at pack resolution. Zelda Remastered's
 16x path is [qualified on the owner PC](docs/validation/2026-10-31-resident-gpu-results.md);
 higher density samples the existing artwork without adding detail.
 
-**[Play a game](#game-projects)** · **[Start a new port without AI](docs/GETTING_STARTED.md)**
+**[Play a game](#game-projects)** Â· **[Start a new port without AI](docs/GETTING_STARTED.md)**
 
 ## Super Mario Bros.: four players, one adventure
 
@@ -42,7 +42,7 @@ boot. Team lives, scarce pickups and a shared camera keep it one adventure.
 
 <p align="center">
   <img src="docs/assets/games/super-mario-bros-four-player.png" alt="Mario, Luigi, Wario and Waluigi together in World 1-1" width="640">
-  <br><sub><b>Super Mario Bros. — four-player co-op.</b> Local capture of the same game mode available over netplay.</sub>
+  <br><sub><b>Super Mario Bros. â€” four-player co-op.</b> Local capture of the same game mode available over netplay.</sub>
 </p>
 
 Co-op uses a shared **4:3** camera and excludes widescreen, voxel display and
@@ -58,8 +58,8 @@ Metroid has its own adaptive renderer, showing adjacent room scenery and
 optional viewport actors. These views preserve the original pixel artwork.
 
 <table>
-  <tr><td><img src="docs/assets/games/super-mario-bros-ultrawide.png" alt="Super Mario Bros. World 1-1 in 32:9, revealing pipes, terrain and enemies beyond the original viewport" width="100%"><br><sub><b>Super Mario Bros.</b> — 32:9 single-player view, separate from co-op.</sub></td></tr>
-  <tr><td><img src="docs/assets/games/metroid-widescreen.png" alt="Metroid in 32:9 with Samus, enemies and an item visible across the expanded room" width="100%"><br><sub><b>Metroid</b> — experimental 32:9 room view.</sub></td></tr>
+  <tr><td><img src="docs/assets/games/super-mario-bros-ultrawide.png" alt="Super Mario Bros. World 1-1 in 32:9, revealing pipes, terrain and enemies beyond the original viewport" width="100%"><br><sub><b>Super Mario Bros.</b> â€” 32:9 single-player view, separate from co-op.</sub></td></tr>
+  <tr><td><img src="docs/assets/games/metroid-widescreen.png" alt="Metroid in 32:9 with Samus, enemies and an item visible across the expanded room" width="100%"><br><sub><b>Metroid</b> â€” experimental 32:9 room view.</sub></td></tr>
 </table>
 
 Screenshot provenance and feature qualifications are recorded in
@@ -118,16 +118,16 @@ NESRecomp does not include game ROMs.
 | Platform | Status |
 |----------|--------|
 | Windows (x64, MSVC) | Primary / mature |
-| macOS (Apple Silicon + Intel) | **Experimental — newly added** |
+| macOS (Apple Silicon + Intel) | **Experimental â€” newly added** |
 | Other UNIX (Linux) | Likely works via the same POSIX path; less tested |
 
 macOS support is recent and should be considered experimental. The toolchain
-(recompiler + runner) builds cleanly with Apple Clang and games run natively —
+(recompiler + runner) builds cleanly with Apple Clang and games run natively â€”
 The Legend of Zelda, for example, plays well. Individual titles may show minor
 behavioral quirks that don't appear on Windows (Super Mario Bros. has some known
 timing/demo differences); please file an issue if you hit one. The macOS/POSIX
 port was contributed by [**Nat Budin (@nbudin)**](https://github.com/nbudin) in
-[#10](https://github.com/mstan/nesrecomp/pull/10) — thank you! 🙏
+[#10](https://github.com/mstan/nesrecomp/pull/10) â€” thank you! ðŸ™
 
 ## Game Projects
 
@@ -144,7 +144,7 @@ build; a title/menu check does not establish a complete playthrough.
 | *Metroid* | [MetroidNESRecomp](https://github.com/mstan/MetroidNESRecomp) | USA/Europe builds, password saves, adaptive/32:9 room renderer and optional viewport actors/voxel view. |
 | *Faxanadu* | [FaxanaduRecomp](https://github.com/mstan/FaxanaduRecomp) | Action-RPG port and runtime text/localization override showcase. |
 | *Yoshi* | [YoshiNESRecomp](https://github.com/mstan/YoshiNESRecomp) | Native puzzle port; see its release notes for current testing scope. |
-| *Yoshi’s Cookie* | [YoshisCookieRecomp](https://github.com/mstan/YoshisCookieRecomp) | MMC3 puzzle port with desktop controls and saves. |
+| *Yoshiâ€™s Cookie* | [YoshisCookieRecomp](https://github.com/mstan/YoshisCookieRecomp) | MMC3 puzzle port with desktop controls and saves. |
 | *Mega Man 3* | [Megaman3NESRecomp](https://github.com/mstan/Megaman3NESRecomp) | Development preview with title/menu and early-stage gameplay. |
 | *Gumshoe* | [GumshoeNESRecomp](https://github.com/mstan/GumshoeNESRecomp) | Mouse-as-Zapper action; end-to-end play reported, with title-specific cosmetic limits. |
 | *Super Mario Bros. 2 (Japan / The Lost Levels)* | [SuperMarioBros2JapanFDSRecomp](https://github.com/mstan/SuperMarioBros2JapanFDSRecomp) | Famicom Disk System development preview; exact disk and BIOS required. |
@@ -167,7 +167,7 @@ selected port's ROM and region requirements.
 
 <p align="center">
   <img src="docs/assets/games/zelda-voxel.webp" alt="The Legend of Zelda overworld rendered as an optional voxel diorama" width="720">
-  <br><sub><b>The Legend of Zelda</b> — optional voxel presentation.</sub>
+  <br><sub><b>The Legend of Zelda</b> â€” optional voxel presentation.</sub>
 </p>
 
 NESRecomp includes an opt-in, presentation-only Voxel 3D renderer for game
@@ -196,7 +196,7 @@ text without editing the ROM. The runner exposes writable PRG ROM bank accessors
 exercise this feature, implementing a JSON-driven override system with:
 - Multiple encoding registries (ASCII, tile-based dialogue fonts)
 - PRG ROM patching for all rendering paths (direct PPU writes, DMA queues)
-- Hot-reload — edit `text_overrides.json` while the game is running and changes
+- Hot-reload â€” edit `text_overrides.json` while the game is running and changes
   apply within ~1 second
 
 This enables localization, retranslation, and accessibility improvements without
@@ -240,7 +240,7 @@ Game executable (linked with runner library + SDL2)
 ### Configuration Format
 
 Game configuration is **TOML** (`game.toml`). The legacy plain-text `.cfg` format
-has been removed — passing a `.cfg` path now prints a migration message and
+has been removed â€” passing a `.cfg` path now prints a migration message and
 exits. All in-tree game projects already use `game.toml`; see Dr. Mario's
 `game.toml` or Faxanadu's for working examples.
 
@@ -248,12 +248,12 @@ exits. All in-tree game projects already use `game.toml`; see Dr. Mario's
 
 A `keybinds.ini` file is auto-generated next to the game executable on first run. Player 1 keyboard bindings and both players' gamepad bindings are configurable. Edit the INI file and restart the game to apply changes.
 
-**Keyboard** — the `[player1]` section maps each NES button to an SDL key name. Player 2 uses an explicitly assigned gamepad or netplay peer rather than sharing Player 1's keyboard. The default Player 1 Select key is `\`; Tab and F1–F12 are reserved runtime hotkeys.
+**Keyboard** â€” the `[player1]` section maps each NES button to an SDL key name. Player 2 uses an explicitly assigned gamepad or netplay peer rather than sharing Player 1's keyboard. The default Player 1 Select key is `\`; Tab and F1â€“F12 are reserved runtime hotkeys.
 
-**Gamepad** — game controllers are supported cross-platform via SDL's
+**Gamepad** â€” game controllers are supported cross-platform via SDL's
 `SDL_GameController` API (Xbox, PlayStation/DualSense, Switch Pro, and generic
 pads; on Windows this uses XInput under the hood). The first connected pad is
-NES port 1, the second is port 2, and hotplug is handled — plug in or unplug at
+NES port 1, the second is port 2, and hotplug is handled â€” plug in or unplug at
 any time. Keyboard and gamepad input are merged, so both work simultaneously and
 no configuration is required to start playing.
 
@@ -283,8 +283,8 @@ leftstick rightstick dpup dpdown dpleft dpright` (use `none` to unbind).
 | Hotkey | Action |
 |--------|--------|
 | `Tab` | Toggle turbo (fast-forward) |
-| `F1`–`F12` | Load state slot 1–12 |
-| `Shift+F1`–`Shift+F12` | Save state slot 1–12 |
+| `F1`â€“`F12` | Load state slot 1â€“12 |
+| `Shift+F1`â€“`Shift+F12` | Save state slot 1â€“12 |
 | `Alt+Enter` | Toggle fullscreen (borderless desktop) |
 
 State slots are stored in the `savestates` directory next to the game executable.
@@ -383,13 +383,13 @@ The table-run scanner finds pointer tables by looking for runs of 4+ consecutive
 
 It scans both:
 - **Switchable banks** (tables embedded in the same bank as handlers)
-- **Fixed bank → switchable** (dispatch tables in the fixed bank pointing to switchable bank handlers)
+- **Fixed bank â†’ switchable** (dispatch tables in the fixed bank pointing to switchable bank handlers)
 
 This catches dispatch patterns that use indirect addressing (`(ZP),Y`, stack-based) where no direct `abs,X`/`abs,Y` code reference to the table exists.
 
 Set `NESRECOMP_LEGACY_FUNCTION_FINDER=1` to disable the newer heuristic discovery passes and fall back to the older BFS-first finder behavior for comparison runs.
 
-**Harmful vs harmless false positives**: The deep-decode check eliminates "harmful" false positives (data misidentified as code, which would generate invalid C). "Harmless" false positives (valid code in another bank's context) are accepted — they generate unused but compilable functions. Adding `data_region` entries for known data areas eliminates remaining edge cases where structured data happens to decode as 7+ valid instructions.
+**Harmful vs harmless false positives**: The deep-decode check eliminates "harmful" false positives (data misidentified as code, which would generate invalid C). "Harmless" false positives (valid code in another bank's context) are accepted â€” they generate unused but compilable functions. Adding `data_region` entries for known data areas eliminates remaining edge cases where structured data happens to decode as 7+ valid instructions.
 
 **Expected results** (validated against Zelda with exhaustive disassembly ground truth):
 - ~80-93% recall of dispatch table targets, 0 harmful false positives
@@ -419,7 +419,7 @@ The NMOS 6502 has 256 possible opcodes but only 151 are officially documented. T
 DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, AXS, KIL, plus the rarely-seen
 SHX/SHY/SHA/TAS/LAS family. A game that depends on, for example, `DCP zp` to
 decrement-and-compare in one step will misbehave. None of the games currently
-in this project rely on these — when one does, fill in the missing emit logic
+in this project rely on these â€” when one does, fill in the missing emit logic
 in `code_generator.c` alongside LAX/SAX (the decoder already provides the
 addressing mode and operand size).
 
@@ -468,7 +468,7 @@ cmake --build build/recompiler
 build/recompiler/NESRecomp <rom.nes> --game <path/to/game.toml>
 ```
 
-Game projects build the same way on macOS/Linux — from the game directory, run
+Game projects build the same way on macOS/Linux â€” from the game directory, run
 its `setup.sh` to fetch the pinned nesrecomp, then:
 
 ```bash
@@ -524,11 +524,11 @@ up as a test in `runner/cyc/tests/accuracycoin`.
 
 ## Acknowledgements
 
-- [**TriCNES**](https://github.com/100thCoin/TriCNES) by Chris Siebert (MIT) —
+- [**TriCNES**](https://github.com/100thCoin/TriCNES) by Chris Siebert (MIT) â€”
   the PPU/APU model behind cycle-accurate mode and its reference oracle
   (`runner/cyc/tric_core.cpp`).
 
-- [**Nat Budin (@nbudin)**](https://github.com/nbudin) — macOS / POSIX build
+- [**Nat Budin (@nbudin)**](https://github.com/nbudin) â€” macOS / POSIX build
   support ([#10](https://github.com/mstan/nesrecomp/pull/10)): POSIX `ucontext`
   coroutine backend, cross-platform directory creation, and the compiler-flag
   groundwork that made native macOS builds possible.
@@ -536,7 +536,7 @@ up as a test in `runner/cyc/tests/accuracycoin`.
 ---
 
 <p align="center">
-  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+  <sub><b>R.A.I.D. â€” Retro AI Development</b> Â· a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
 </p>
 
 <p align="center">
@@ -554,3 +554,11 @@ built with it, or their updates, features, or game content, including early acce
 Matthew Stanley has authority from the relevant copyright holders to grant
 these permissions for the project's PolyForm-covered code. Third-party
 components and code explicitly licensed under other terms retain those terms.
+
+## Famicom Disk System
+
+Famicom Disk System games now use [fdsrecomp](https://github.com/mstan/fdsrecomp),
+which pins this repository for shared NES hardware, compilation and host code.
+Cartridge games continue to use nesrecomp directly. FDS consumers should include
+`fdsrecomp/cmake/project.cmake` and call `fdsrecomp_add_game`; disk compilation,
+drive/audio implementations and disk-specific tests belong to that engine.

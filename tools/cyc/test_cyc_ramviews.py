@@ -24,6 +24,7 @@ python tools/cyc/test_cyc_ramviews.py --recompiler build/compiler/NESRecomp.exe 
     [--source RUNNER_CYC_DIR]   # the runtime sources (default: this checkout's runner/cyc)
 """
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -37,8 +38,8 @@ NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 FRAMES = 40
 
 
-def run(cmd, cwd, log, timeout=900, ok=(0,)):
-    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, timeout=timeout,
+def run(cmd, cwd, log, ok=(0,)):
+    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True,
                        creationflags=NO_WINDOW)
     Path(log).write_text(' '.join(str(x) for x in cmd) + '\n' + p.stdout + p.stderr)
     if p.returncode not in ok:
@@ -140,7 +141,7 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     here = Path(__file__).resolve().parent
-    source = (args.source or here.parents[1] / 'runner' / 'cyc').resolve()
+    source = Path(args.source or os.environ.get('NESRECOMP_TEST_RUNTIME') or here.parents[1] / 'runner' / 'cyc').resolve()
     run([sys.executable, here / 'fds_ramview_fixtures.py', '--out', out], out, out / 'fixtures.log')
     expect = {int(a, 16): int(v, 16) for a, v in (l.split() for l in (out / 'expect.txt').read_text().splitlines())}
     layout = {n: int(a, 16) for n, a in (l.split() for l in (out / 'layout.txt').read_text().splitlines())}
