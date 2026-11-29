@@ -110,6 +110,8 @@ unsigned apu_operation_pending, apu_operation_deadline = 1;
 bool apu_operation_active;
 static bool operation_running;
 static bool operation_eligible;
+/* Why the operation is not engaged; host-only, never serialized. */
+static const char *operation_decline = "not_powered";
 #define APU_SYNC() apu_operation_sync()
 #else
 #define APU_SYNC() ((void)0)
@@ -1489,9 +1491,14 @@ void apu_power_on(void)
     operation_running = false;
     operation_eligible = false;
 #if FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && FLT_EVAL_METHOD == 0
-    operation_eligible = !NESRECOMP_APU_LEVEL_REFERENCE && fegetround() == FE_TONEAREST &&
-        !hw_pal() && (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-        hw_cart.mapper == 4 || hw_cart.mapper == 66);
+    operation_decline = NESRECOMP_APU_LEVEL_REFERENCE ? "level_reference" :
+        fegetround() != FE_TONEAREST ? "rounding_mode" :
+        hw_pal() ? "region" :
+        !(hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) ? "board" :
+        NULL;
+    operation_eligible = operation_decline == NULL;
+#else
+    operation_decline = "float_format";
 #endif
     apu_operation_active = operation_eligible;
 #endif
@@ -1596,5 +1603,14 @@ void hr_apu_print(void)
            (unsigned long long)hr_apu_calls, (unsigned long long)hr_apu_iv_cycles,
            (unsigned long long)apu_native_event_cycles, (unsigned long long)apu_native_event_spans,
            (unsigned long long)hr_audio_cycles, (unsigned)apu.irq_inhibit, (unsigned)apu.five_step, (unsigned)apu.dmc_playing);
+#if NESRECOMP_APU_OPERATION
+    hr_print("HR_apu_operation built=1 eligible=%u active=%u decline=%s board=%u\n",
+             (unsigned)operation_eligible, (unsigned)apu_operation_active,
+             operation_eligible ? (apu_operation_active ? "none" : "session_policy") : operation_decline,
+             (unsigned)hw_cart.mapper);
+#else
+    hr_print("HR_apu_operation built=0 eligible=0 active=0 decline=reference_build board=%u\n",
+             (unsigned)hw_cart.mapper);
+#endif
 }
 #endif
