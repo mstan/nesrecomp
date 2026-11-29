@@ -253,6 +253,16 @@ unsigned cyc_session_audio_rate(unsigned fallback) {
     const CycHostExtras *x=cyc_session_extras();
     return x&&x->audio_rate?x->audio_rate:fallback;
 }
+bool cyc_session_audio_consumers(void) {
+    /* Stateful PCM overlays advance per produced sample and may be in
+     * snapshots; they need every sample, heard or not. */
+    const CycHostExtras *x=cyc_session_extras();
+    if(x&&x->audio_mix)return true;
+#ifdef NESRECOMP_CYCLE_HDPACK
+    if(hdpack_audio_active())return true;
+#endif
+    return false;
+}
 void cyc_session_audio_mix(int16_t *samples,size_t count,unsigned rate) {
     const CycHostExtras *x=cyc_session_extras();
     if(x&&x->audio_mix)x->audio_mix(x->ctx,samples,count);

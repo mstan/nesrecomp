@@ -15,6 +15,7 @@ int hdpack_audio_validate_sources(void);
 void hdpack_audio_write(unsigned reg, uint8_t value);
 uint8_t hdpack_audio_read(unsigned reg);
 void hdpack_audio_mix(int16_t *samples, size_t count, unsigned sample_rate);
+int hdpack_audio_active(void); /* a voice is open and would consume samples */
 /* Pointer-free, current-build state. Load opens/seeks every staged voice before
  * replacing the current set; an unavailable source leaves playback intact. */
 size_t hdpack_audio_state_size(void);

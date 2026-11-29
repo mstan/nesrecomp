@@ -170,7 +170,14 @@ static struct {
      * it before any serializer/snapshot may replace the channel state. */
     double   base_level;
     uint8_t  level_dirty, level_dmc;
+    /* Host policy bits (CYC_AUDIO_UNOBSERVED_*): nobody hears this output, so
+     * the console output stage (sampler, filters, PCM ring: the AOUT
+     * continuation, outside simulation digests) does no work. Tone
+     * generators, lengths, sweeps, envelopes, IRQs and DMC keep running:
+     * they are machine state and are hashed for netplay. */
+    unsigned unobserved;
 } audio;
+static uint64_t unobserved_output_cycles, unobserved_spans;
 
 static double audio_band_kernel[(AUDIO_BAND_PHASES + 1) * AUDIO_BAND_TAPS];
 static bool audio_band_kernel_ready;
@@ -424,6 +431,19 @@ static void audio_emit(double level)
 }
 
 void apu_debug_emit(double level) { APU_SYNC(); audio_emit(level); }
+
+void cyc_audio_output_unobserved(unsigned source, bool unobserved)
+{
+    unsigned next = unobserved ? (audio.unobserved | source) : (audio.unobserved & ~source);
+    if (next == audio.unobserved) return;
+    /* Pending operation clocks belong to the previous policy. */
+    APU_SYNC();
+    if (!audio.unobserved) ++unobserved_spans;
+    audio.unobserved = next;
+    /* The sampler restarts on a sample boundary rather than averaging the
+     * frozen partial sample with audible output. Filters keep their history. */
+    if (!next) { audio.phase = 0; audio.acc = 0; audio.count = 0; }
+}
 
 static void audio_band_flush(double position)
 {
@@ -699,6 +719,7 @@ static void audio_cycle(void)
 #endif
 
     level += hw_cart_audio_level();
+    if (audio.unobserved) { ++unobserved_output_cycles; return; }
     audio_output_cycle(level);
 }
 
@@ -1177,6 +1198,7 @@ static unsigned constant_output_limit(unsigned limit)
 #if NESRECOMP_APU_OPERATION
     if (operation_running) return limit;
 #endif
+    if (audio.unobserved) return limit;
     double room = audio.cycles_per_sample - audio.phase;
     if (!(room >= 2.0) || room > 2147483647.0) return 0;
     n = (unsigned)room - 1;
@@ -1206,7 +1228,9 @@ static void constant_output_run(unsigned cycles)
     apu.len[CH_PULSE2].halt = (apu.reg[4] & 0x20) != 0;
     apu.len[CH_TRIANGLE].halt = (apu.reg[8] & 0x80) != 0;
     apu.len[CH_NOISE].halt = (apu.reg[12] & 0x20) != 0;
-    if (audio.synthesis == CYC_AUDIO_SYNTH_BAND_LIMITED) {
+    if (audio.unobserved) {
+        unobserved_output_cycles += cycles;
+    } else if (audio.synthesis == CYC_AUDIO_SYNTH_BAND_LIMITED) {
         audio_band_advance(cycles);
     } else {
 #if NESRECOMP_APU_OPERATION && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53
@@ -1612,5 +1636,7 @@ void hr_apu_print(void)
     hr_print("HR_apu_operation built=0 eligible=0 active=0 decline=reference_build board=%u\n",
              (unsigned)hw_cart.mapper);
 #endif
+    hr_print("HR_unobserved audio_output_cycles=%llu spans=%llu now=%u picture=produced\n",
+             (unsigned long long)unobserved_output_cycles, (unsigned long long)unobserved_spans, audio.unobserved);
 }
 #endif

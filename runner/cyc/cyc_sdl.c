@@ -2067,6 +2067,9 @@ int cyc_sdl_main(const char *title_in, int scale)
                 cyc_replay_frame_begin(phys, logical, buttons);
             }
             }
+            cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_HOST,
+                (fast || open || inactive || s_review_paused || !s_set.audio_enabled) &&
+                !cyc_session_audio_consumers());
             s_pace_frame_start = SDL_GetPerformanceCounter();
             cyc_session_frame_begin();
             /* The last picture's remaining in-between pictures while this

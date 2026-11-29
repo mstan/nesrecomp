@@ -164,6 +164,10 @@ uint8_t hdpack_audio_read(unsigned reg) {
     default: return 0;
     }
 }
+int hdpack_audio_active(void) {
+    for(unsigned i=0;i<MAX_VOICES;++i) if(voices[i].decoder) return 1;
+    return 0;
+}
 void hdpack_audio_mix(int16_t *samples, size_t count, unsigned rate) {
     if (!samples || !rate) return;
     int playing=0;

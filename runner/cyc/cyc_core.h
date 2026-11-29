@@ -211,6 +211,13 @@ bool   cyc_apu_operation_select(bool native);
 bool   cyc_native_wait_available(void);
 bool   cyc_native_wait_select(bool native);
 size_t cyc_audio_read(int16_t *out, size_t max);
+/* Frames whose PCM nobody hears (rollback resimulation, fast forward, menu,
+ * mute). Each source is one bit; output-stage work stops while any is set.
+ * Machine-visible APU state is unaffected. Callers must not set a source
+ * while a PCM consumer with its own state (cyc_session_audio_consumers)
+ * depends on the produced samples. */
+enum { CYC_AUDIO_UNOBSERVED_HOST = 1u, CYC_AUDIO_UNOBSERVED_REPLAY = 2u };
+void   cyc_audio_output_unobserved(unsigned source, bool unobserved);
 /* Synthesis before the console's analog output stage. LEGACY is the existing
  * per-sample box average and remains the default. BAND_LIMITED replaces that
  * average with band-limited step synthesis of the post-mixer waveform. The
