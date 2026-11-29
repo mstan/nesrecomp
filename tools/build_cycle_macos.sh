@@ -29,7 +29,7 @@ done
 case "$CONFIG" in prod) FLAGS=( "${PROD_CMAKE_FLAGS[@]}" );; debug) FLAGS=( "${DEBUG_CMAKE_FLAGS[@]}" );;
   *) echo "--config must be prod or debug" >&2; exit 2;; esac
 [ "$(uname -s)" = "Darwin" ] || { echo "ERROR: run this on macOS." >&2; exit 1; }
-case "$PPU_IMPL" in ""|LLE|HLE|FRAME) ;; *) echo "--ppu-impl must be LLE, HLE or FRAME (got '$PPU_IMPL')" >&2; exit 2;; esac
+case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
 FLAGS+=( -DNESRECOMP_BACKEND=cycle )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier

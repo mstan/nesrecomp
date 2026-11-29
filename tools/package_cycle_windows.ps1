@@ -19,7 +19,7 @@ param(
     [scriptblock]$ValidateStage,
     [string]$AuthoredModState,
     [switch]$SkipBuild,
-    [ValidateSet('', 'LLE', 'HLE', 'FRAME')][string]$PpuImplementation = ''
+    [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release_windows_common.ps1')

@@ -33,7 +33,7 @@ def main():
     parser.add_argument('--engine-root', type=Path)
     parser.add_argument('--recomp-ui', type=Path)
     parser.add_argument('--cmake-arg', action='append', default=[])
-    parser.add_argument('--ppu-impl', choices=('LLE', 'HLE', 'FRAME'),
+    parser.add_argument('--ppu-impl', choices=('LLE', 'HLE', 'FRAME', 'NATIVE'),
                         help="Cycle PPU implementation; default: the title's own selection, else the engine default (HLE)")
     parser.add_argument('--rom', required=True, type=Path)
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
