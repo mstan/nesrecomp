@@ -2215,6 +2215,51 @@ void ppu_state_dump(void *file)
 #include "hw_ppu_frame.inc"
 #endif
 
+/* A $2004 store is a plain OAM write (write_register) from the post-render
+ * line until the pre-render line (PAL: until its OAM refresh), and nothing
+ * reads OAM there. One cycle of margin keeps the window strictly inside. */
+unsigned ppu_oam_store_window(void)
+{
+    unsigned end = hw_pal() ? 265u : (unsigned)hw_prerender_line();
+    if (pal_oam_refresh() || ppu.scanline < 240 || (unsigned)ppu.scanline >= end) return 0;
+    unsigned cycles = ((end - (unsigned)ppu.scanline) * 341u - ppu.dot) / 3u;
+    return cycles ? cycles - 1u : 0;
+}
+
+static struct { uint8_t bus; uint64_t clock, next, deadline[8]; } oam_store_io;
+void ppu_oam_store_begin(void)
+{
+    oam_store_io.bus = ppu.io_bus;
+    oam_store_io.clock = ppu.io_decay_clock;
+    oam_store_io.next = ppu.io_decay_next;
+    memcpy(oam_store_io.deadline, ppu.io_decay_deadline, sizeof(oam_store_io.deadline));
+}
+
+/* The interval decayed the latch as if nothing were written. Rebuild it from
+ * the snapshot: each store drives the latch and refreshes all eight bits, and
+ * the latch's hold clock only advances while it is nonzero. No deadline can
+ * fall between two stores, so each 6-dot gap is one span. */
+void ppu_oam_store_commit(const uint8_t *values, unsigned count, unsigned first, unsigned dots)
+{
+    ppu.io_bus = oam_store_io.bus;
+    ppu.io_decay_clock = oam_store_io.clock;
+    ppu.io_decay_next = oam_store_io.next;
+    memcpy(ppu.io_decay_deadline, oam_store_io.deadline, sizeof(oam_store_io.deadline));
+    if (!count) { io_bus_decay_span(dots); return; }
+    io_bus_decay_span(first);
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t value = values[i];
+        ppu.io_bus = value;
+        io_bus_refresh(0xFF);
+        if ((ppu.oam_addr & 3) == 2) value &= 0xE3;
+        ppu.oam[ppu.oam_addr++] = value;
+        io_bus_decay_span(i + 1 < count ? 6u : dots - first - 6u * (count - 1u));
+    }
+#if NESRECOMP_PPU_FRAME
+    fp.irq_valid = fp.sprite_banks_valid = false;
+#endif
+}
+
 #if NESRECOMP_HEADROOM_COUNTERS
 unsigned hr_ppu_reason(bool known_zero)
 {

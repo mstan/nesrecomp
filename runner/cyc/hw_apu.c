@@ -1080,7 +1080,7 @@ bool apu_native_masked_irq_ready(void)
              apu.implicit_abort | apu.implicit_abort_armed);
 }
 
-bool apu_native_interval_ready(void)
+static bool native_ready(uint8_t oam_dma)
 {
 #if NESRECOMP_APU_OPERATION
     if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
@@ -1089,7 +1089,7 @@ bool apu_native_interval_ready(void)
     /* No memory transfer may be requested during an independent run. The
      * DMC output unit can keep shifting its already-owned bytes normally.
      * The frame sequencer may clock envelopes/lengths, but cannot raise IRQ. */
-    return !(apu.oam_dma | apu.dmc_dma |
+    return !(oam_dma | apu.dmc_dma |
 #if NESRECOMP_APU_DMC_REFERENCE
              apu.dmc_bytes |
 #endif
@@ -1098,6 +1098,11 @@ bool apu_native_interval_ready(void)
              apu.frame_irq_out | apu.dmc_irq) &&
            (apu.irq_inhibit || (apu.five_step && !apu.frame_irq));
 }
+
+bool apu_native_interval_ready(void) { return native_ready(apu.oam_dma); }
+/* The sprite DMA itself is the interval's owner (hw_machine.c); every other
+ * condition, including a pending or requested sample DMA, still refuses. */
+bool apu_native_transfer_ready(void) { return native_ready(0); }
 
 /* The output shifter can run independently until it consumes its byte and
  * asks the memory reader for another. Leave the request cycle itself, all
@@ -1481,6 +1486,51 @@ void dma_cycle(void)
         apu.dmc_dma_halt = 0;
         apu.oam_dma_halt = 0;
     }
+}
+
+/* In its steady phase a sprite DMA alternates a get (page:index) and a put
+ * ($2004) on the APU's put phase alone. With no sample DMA pending, that
+ * schedule is fixed, so the machine runs a stretch of it as one operation:
+ * this plans the stores, hw_machine.c advances the devices in one interval.
+ * The start and every sample-DMA collision stay on dma_cycle. */
+unsigned apu_oam_transfer_status(uint8_t *page)
+{
+    APU_SYNC();
+    *page = apu.oam_dma_page;
+    if (!apu.oam_dma) return APU_OAM_NONE;
+    if (apu.dmc_dma) return APU_OAM_DMC;
+    /* Unaligned after the first get only follows a sample fetch. */
+    if (apu.oam_dma_first || apu.oam_dma_halt || !apu.oam_dma_aligned)
+        return apu.oam_dma_index ? APU_OAM_DMC : APU_OAM_START;
+    return APU_OAM_STEADY;
+}
+
+unsigned apu_oam_transfer_run(unsigned cycles, const uint8_t *ram, uint8_t *stores, unsigned *count,
+                              unsigned *first, uint8_t *bus, bool *read)
+{
+    APU_SYNC();
+    bool put = apu.put != 0;
+    unsigned j = 0, n = 0;
+    *first = 0;
+    while (j < cycles) {
+        bool store = put ^ (j & 1u);
+        ++j;
+        if (store) {
+            if (!n) *first = j;
+            *bus = stores[n++] = apu.oam_dma_value;
+            *read = false;
+            if (++apu.oam_dma_index == 0) {
+                apu.oam_dma = 0;
+                apu.oam_dma_aligned = 0;
+                break;
+            }
+        } else {
+            *bus = apu.oam_dma_value = ram[(apu.oam_dma_page << 8 | apu.oam_dma_index) & 0x7FFu];
+            *read = true;
+        }
+    }
+    *count = n;
+    return j;
 }
 
 void dma_end_of_cycle(void)

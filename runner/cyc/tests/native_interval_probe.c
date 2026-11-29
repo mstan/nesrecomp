@@ -289,6 +289,63 @@ static void idle_output_cases(bool reference)
     cpu.nmi_edge = 0;
 }
 
+/* Sprite DMA from many start points: VBlank lines (the native transfer),
+ * the pre-render edge and a visible line (outside the OAM store window), a
+ * held $4016, a ROM page, $2003 offsets including the attribute mask, I/O
+ * latch decay deadlines inside the transfer, rendering off, and sample DMA at
+ * every rate colliding with it. A build without the native transfer must
+ * print exactly the same rows (test_native_intervals.py). */
+static void oam_transfer_cases(void)
+{
+    uint64_t native_before = hw_native_oam_cycles;
+    for (unsigned i = 0; i < sizeof(hw.ram); ++i) hw.ram[i] = (uint8_t)(i * 7u + 3u + (i >> 8));
+    access_bus(0x4017, 0x40, true);
+    for (unsigned q = 0; q < 112; ++q) {
+        unsigned rate = q % 16;
+        access_bus(0x4015, 0, true);
+        if (q % 3) {
+            access_bus(0x4010, (uint8_t)(0x40 | rate), true);
+            access_bus(0x4012, (uint8_t)q, true);
+            access_bus(0x4013, 1, true);
+            access_bus(0x4015, 0x10, true);
+        }
+        access_bus(0x2000, q % 4 == 1 ? 0 : 0x80, true);
+        access_bus(0x2001, q % 5 == 4 ? 0 : 0x1e, true);
+        unsigned line = q % 8 == 7 ? 100u : q % 8 == 6 ? 260u : 241u + q % 17u;
+        unsigned dot = (q * 37u) % 330u;
+        for (unsigned guard = 0; guard < 200000; ++guard) {
+            if ((unsigned)ppu.scanline == line && (unsigned)ppu.dot >= dot) break;
+            access_bus(0, 0, false);
+            cpu.nmi_edge = 0;
+        }
+        cpu.nmi_edge = 0;
+        if (q % 7 == 3) {
+            /* Decay deadlines that fall inside the transfer's first gap. */
+            ppu.io_bus = 0x81;
+            ppu.io_decay_next = ppu.io_decay_deadline[0] = ppu.io_decay_clock + 2;
+            ppu.io_decay_deadline[7] = ppu.io_decay_clock + 7;
+        }
+        access_bus(0x2003, (uint8_t)(q * 5u), true);
+        uint8_t page = q % 11 == 5 ? 0x80 : q % 11 == 8 ? 0x60 : (uint8_t)(q % 8u);
+        access_bus(0x4014, page, true);
+        int stalls = 0;
+        access_bus(q % 13 == 6 ? 0x4016 : (uint16_t)(0x0100 + q), 0, false);
+        stalls = hw_dma_stalls;
+        for (unsigned j = 0; j < 8; ++j) access_bus((uint16_t)j, 0, false);
+        printf("oam %u %d %016llx %016llx\n", q, stalls,
+               (unsigned long long)cyc_hw_state_hash(),
+               (unsigned long long)cyc_mem_state_hash());
+    }
+    access_bus(0x4015, 0, true);
+    access_bus(0x2000, 0, true);
+    cpu.nmi_edge = 0;
+#if NESRECOMP_NATIVE_OAM_DMA
+    check(hw_native_oam_cycles - native_before > 112u * 128u, "native OAM transfers exercised");
+#else
+    check(hw_native_oam_cycles == native_before, "reference build keeps every sprite DMA cycle coupled");
+#endif
+}
+
 int main(int argc, char **argv)
 {
     cursor_count_boundary();
@@ -314,6 +371,7 @@ int main(int argc, char **argv)
             check(cyc_zapper_attach(2), "idle Zapper");
             cyc_set_zapper(120, 100, true);
             idle_output_cases(reference);
+            oam_transfer_cases();
             cyc_power_on((uint8_t)align);
             check(cyc_audio_enable(align & 1 ? 48000 : 44100), "audio");
             check(cyc_zapper_attach(2), "Zapper");
