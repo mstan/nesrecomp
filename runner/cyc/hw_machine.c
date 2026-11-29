@@ -67,8 +67,24 @@ static inline void sample_nmi(void)
     cpu_nmi_input(ppu_nmi_output());
 }
 
-static inline void run_tick(unsigned k)
+/* base: the master tick of tick 0 of the cycle k belongs to. */
+static inline void run_tick_at(unsigned k, uint64_t base)
 {
+#if NESRECOMP_PPU_NATIVE
+    /* The native picture service has no PPU clock: the PPU is brought up to
+     * a sample tick only when one of its deadlines has come. */
+    if (ppu_native_on) {
+        if ((k == 0 || k == 4 || k == 7) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
+        if (k == 0 && hw_cart.watch_cpu) hw_cart_cpu_clock();
+        if (k == 4) sample_nmi();
+        else if (k == 7) apu_sample_irq();
+        if (k == 0) clock_cpu_devices();
+        if (k == 11 && hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#else
+    (void)base;
+#endif
     /* The cartridge's M2 clock comes at the CPU edge, before a coincident PPU
      * transition, in the oracle's CPU -> cartridge -> PPU order. MMC5 samples
      * the PPU /RD pin there, and a counter started by a PPU event on this tick
@@ -87,6 +103,8 @@ static inline void run_tick(unsigned k)
     /* Boards clocked before the CPU's access, after the IRQ sample (FDS). */
     if (k == 11 && hw_cart.clock_late) hw_cart_cpu_clock_late();
 }
+
+static inline void run_tick(unsigned k) { run_tick_at(k, hw.cycles * 12); }
 
 /* PAL transitions use doubled units inside each master tick so the second
  * half of a /5 PPU dot occurs exactly 2.5 master clocks after its first half.
@@ -155,13 +173,29 @@ void hw_clock_run_ticks(int n)
          * latch delay (2 master clocks) belongs to the PPU and stays 2. */
         if (n == 7) n = 9;
         while (n-- > 0) run_pal_tick(hw.tick++);
-    } else while (n-- > 0) run_tick(hw.tick++);
+    } else {
+        /* Inside a CPU access the cycle counter still holds the previous
+         * cycle; its ticks belong to the next one. */
+        uint64_t base = (hw.cycles + 1) * 12;
+        while (n-- > 0) run_tick_at(hw.tick++, base);
+    }
 }
 
 /* run_tick(1) through run_tick(11), unrolled for each alignment: the usual
  * case, when no register access has run part of the cycle. */
 static void run_ticks_1_to_11(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        uint64_t base = hw.cycles * 12;
+        if (base + 4 >= ppu_native_deadline) ppu_native_service(base + 4);
+        sample_nmi();
+        if (base + 7 >= ppu_native_deadline) ppu_native_service(base + 7);
+        apu_sample_irq();
+        if (hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#endif
     if (ppu_clock_cpu_tail(hw.align)) {
         if (hw_cart.clock_late) hw_cart_cpu_clock_late();
         return;
@@ -212,6 +246,15 @@ static void run_ticks_1_to_11(void)
 /* run_tick(0) without the CPU's access. */
 static inline void run_tick_0(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        uint64_t at = hw.cycles * 12;
+        if (at >= ppu_native_deadline) ppu_native_service(at);
+        if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+        clock_cpu_devices();
+        return;
+    }
+#endif
     if (hw_cart.watch_cpu) hw_cart_cpu_clock();
 #if NESRECOMP_PPU_FRAME
     frame_ppu_ticks(0,1);
@@ -589,6 +632,11 @@ uint8_t hw_bus_read(uint16_t addr)
         }
         if (reg == 0x16 || reg == 0x17) {
             uint8_t value = (uint8_t)(apu_read_controller((int)reg - 0x16) | (hw.data_bus & 0xE0));
+#if NESRECOMP_PPU_NATIVE
+            /* The light sensor sees the picture drawn up to this access. */
+            if (hw_zapper.port == reg - 0x15 && ppu_native_on && !hw_isolated)
+                ppu_native_service((hw.cycles + 1) * 12 + hw.tick);
+#endif
             if (hw_zapper.port == reg - 0x15)
                 value = (uint8_t)((hw.data_bus & 0xE0) | (hw_zapper.trigger ? 0x10 : 0) |
                                   (hw_zapper.dots < hw_zapper.light_until ? 0 : 0x08));
@@ -616,7 +664,13 @@ void hw_bus_write(uint16_t addr, uint8_t value)
 #if NESRECOMP_PPU_FRAME
         frame_ppu_mapper_changed();
 #endif
+#if NESRECOMP_PPU_NATIVE
+        ppu_native_cart_write(addr, false);   /* draw with the old banks first */
+#endif
         hw_cart_cpu_write(addr, value);
+#if NESRECOMP_PPU_NATIVE
+        ppu_native_cart_write(addr, true);
+#endif
     }
     /* $4018-$401F: the 2A03's test registers, not connected on a console. */
     hw.data_bus = value;
@@ -998,6 +1052,9 @@ const char *cyc_console_name(CycConsole console)
 
 uint64_t cyc_mem_state_hash(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     uint64_t h = cyc_mem_hash(hw.cycles, hw.ram, ppu.ciram, hw_cart.info.four_screen ? 4096 : 2048, ppu.oam, ppu.palette,
                         hw_cart.chr_ram_len ? hw_cart.chr + hw_cart.chr_ram_base : NULL, hw_cart.chr_ram_len, hw_cart.has_wram ? hw_cart.wram : NULL, hw_cart.wram_len,
                         hw_frame_index);
@@ -1011,6 +1068,9 @@ uint64_t cyc_mem_state_hash(void)
 
 void cyc_mem_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     cyc_mem_dump(file, hw.cycles, hw.ram, ppu.ciram, hw_cart.info.four_screen ? 4096 : 2048, ppu.oam, ppu.palette,
                  hw_cart.chr_ram_len ? hw_cart.chr + hw_cart.chr_ram_base : NULL, hw_cart.chr_ram_len, hw_cart.has_wram ? hw_cart.wram : NULL, hw_cart.wram_len, hw_frame_index);
     /* Cartridge-internal RAM that cyc_mem_state_hash also covers. */
@@ -1021,6 +1081,9 @@ void cyc_mem_state_dump(void *file)
 
 uint64_t cyc_hw_state_hash(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     uint64_t h = (uint64_t)ppu.scanline | (uint64_t)ppu.dot << 16 | (uint64_t)hw.tick << 32 |
                  (uint64_t)hw.align << 40;
     uint64_t acc = 0;
@@ -1048,6 +1111,9 @@ uint64_t cyc_hw_state_hash(void)
 
 void cyc_hw_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     FILE *f = (FILE *)file;
     fprintf(f, "hw.tick %02X\nhw.align %02X\nhw.cycles %llu\nhw.cpu_addr %04X\nhw.cpu_reading %02X\n"
                "hw.data_bus %02X\nhw.internal_bus %02X\nhw.data_driven %02X\nhw.irq_line %02X\n",

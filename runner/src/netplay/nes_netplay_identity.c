@@ -200,6 +200,7 @@ uint32_t nes_netplay_cycle_profile(const char *implementation) {
     if(implementation&&!strcmp(implementation,"LLE"))return NES_NET_PROFILE_CYCLE_LLE;
     if(implementation&&!strcmp(implementation,"HLE"))return NES_NET_PROFILE_CYCLE_HLE;
     if(implementation&&!strcmp(implementation,"FRAME"))return NES_NET_PROFILE_CYCLE_FRAME;
+    if(implementation&&!strcmp(implementation,"NATIVE"))return NES_NET_PROFILE_CYCLE_NATIVE;
     return 0;
 }
 const char *nes_netplay_cycle_contract(const char *implementation) {
@@ -208,7 +209,8 @@ const char *nes_netplay_cycle_contract(const char *implementation) {
 uint32_t nes_netplay_apu_profile(uint32_t base) {
     return base==NES_NET_PROFILE_CYCLE_LLE?NES_NET_PROFILE_CYCLE_LLE_APU1:
            base==NES_NET_PROFILE_CYCLE_HLE?NES_NET_PROFILE_CYCLE_HLE_APU1:
-           base==NES_NET_PROFILE_CYCLE_FRAME?NES_NET_PROFILE_CYCLE_FRAME_APU1:0;
+           base==NES_NET_PROFILE_CYCLE_FRAME?NES_NET_PROFILE_CYCLE_FRAME_APU1:
+           base==NES_NET_PROFILE_CYCLE_NATIVE?NES_NET_PROFILE_CYCLE_NATIVE_APU1:0;
 }
 const char *nes_netplay_profile_contract(uint32_t profile) {
     switch(profile) {
@@ -225,13 +227,17 @@ const char *nes_netplay_profile_contract(uint32_t profile) {
         case NES_NET_PROFILE_CYCLE_LLE_APU1|NES_NET_CAP_NATIVE_WAIT:return "cycle-lle-apu1-wait1-c2";
         case NES_NET_PROFILE_CYCLE_HLE_APU1|NES_NET_CAP_NATIVE_WAIT:return "cycle-hle-apu1-wait1-c2";
         case NES_NET_PROFILE_CYCLE_FRAME_APU1|NES_NET_CAP_NATIVE_WAIT:return "cycle-frame-apu1-wait1-c1";
+        case NES_NET_PROFILE_CYCLE_NATIVE:return "cycle-native-c1";
+        case NES_NET_PROFILE_CYCLE_NATIVE_APU1:return "cycle-native-apu1-c1";
+        case NES_NET_PROFILE_CYCLE_NATIVE|NES_NET_CAP_NATIVE_WAIT:return "cycle-native-wait1-c1";
+        case NES_NET_PROFILE_CYCLE_NATIVE_APU1|NES_NET_CAP_NATIVE_WAIT:return "cycle-native-apu1-wait1-c1";
         default:return "cycle-unsupported";
     }
 }
 int nes_netplay_profile_compatible(uint32_t selected,uint32_t local,uint32_t remote) {
     const uint32_t known=NES_NET_PROFILE_CYCLE_LLE|NES_NET_PROFILE_LEGACY_C|NES_NET_PROFILE_CYCLE_HLE|
         NES_NET_PROFILE_CYCLE_FRAME|NES_NET_PROFILE_CYCLE_LLE_APU1|NES_NET_PROFILE_CYCLE_HLE_APU1|
-        NES_NET_PROFILE_CYCLE_FRAME_APU1;
+        NES_NET_PROFILE_CYCLE_FRAME_APU1|NES_NET_PROFILE_CYCLE_NATIVE|NES_NET_PROFILE_CYCLE_NATIVE_APU1;
     uint32_t base=selected&~NES_NET_CAP_NATIVE_WAIT;
     return base && !(base&(base-1u)) && !(base&~known) &&
            (!(selected&NES_NET_CAP_NATIVE_WAIT)||base!=NES_NET_PROFILE_LEGACY_C) &&
@@ -239,7 +245,8 @@ int nes_netplay_profile_compatible(uint32_t selected,uint32_t local,uint32_t rem
 }
 uint32_t nes_netplay_profile_choose(uint32_t base,uint32_t common) {
     if(base!=NES_NET_PROFILE_CYCLE_LLE && base!=NES_NET_PROFILE_CYCLE_HLE &&
-       base!=NES_NET_PROFILE_CYCLE_FRAME && base!=NES_NET_PROFILE_LEGACY_C)return 0;
+       base!=NES_NET_PROFILE_CYCLE_FRAME && base!=NES_NET_PROFILE_CYCLE_NATIVE &&
+       base!=NES_NET_PROFILE_LEGACY_C)return 0;
     if(!(common&base))return 0;
     uint32_t apu=nes_netplay_apu_profile(base),selected=(apu&&(common&apu))?apu:base;
     if(base!=NES_NET_PROFILE_LEGACY_C && (common&NES_NET_CAP_NATIVE_WAIT))selected|=NES_NET_CAP_NATIVE_WAIT;

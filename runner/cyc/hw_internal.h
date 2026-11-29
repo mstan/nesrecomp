@@ -425,6 +425,30 @@ typedef struct {
 #if NESRECOMP_PPU_FRAME
     uint16_t frame_sprites[256],frame_sprite_line;
 #endif
+#if NESRECOMP_PPU_NATIVE
+    /* The native service's CPU-visible state (hw_ppu_native.inc). Time is
+     * a PPU clock index derived from the master clock; nothing here is
+     * stepped per dot. Presentation scratch is in hw_ppu_raster. */
+    struct {
+        uint64_t synced;          /* next clock index whose effects are not applied */
+        uint64_t frame_base;      /* clock index of this frame's (line 0, dot 0) */
+        uint64_t s0_at, ovf_at;   /* clock index from which $2002 sees the flag */
+        uint64_t land_at[5];      /* pending $2001 mask, emphasis, $2005, $2006, $2001 fetch */
+        uint16_t land_value[5];
+        uint8_t  land_half;       /* $2005: the write was the second (Y) half */
+        uint8_t  vblank_done, vblank_suppress, extra;  /* extra: scanlines added this frame */
+        uint8_t  a12;             /* the A12 level last offered to the cartridge */
+        /* Objects for the line being displayed (cur) and the next (next):
+         * attributes, X and the pattern row fetched at dots 257-320. */
+        uint8_t  cur_n, next_n, cur_s0, next_s0;
+        uint8_t  cur_attr[8], cur_x[8], cur_lo[8], cur_hi[8];
+        uint8_t  next_attr[8], next_x[8], next_lo[8], next_hi[8];
+        /* Opacity of the (up to three) background tiles under sprite 0. */
+        uint8_t  cur_s0k, next_s0k, cur_s0m[3], next_s0m[3];
+        uint8_t  mode;            /* 1: this power-on runs the native service */
+        uint8_t  pad;
+    } nat;
+#endif
 } HwPpu;
 
 extern HwPpu ppu;
@@ -450,6 +474,36 @@ void    ppu_native_interval_run(unsigned cycles, unsigned align);
 #if NESRECOMP_PPU_FRAME
 void    frame_ppu_ticks(unsigned first, unsigned end);
 void    frame_ppu_mapper_changed(void);
+#endif
+#if NESRECOMP_PPU_NATIVE
+/* The native picture service. ppu_native_on is fixed per power-on/load; when
+ * false the reference dot machine runs (a counted fallback). The machine
+ * calls ppu_native_service(A) at its sample ticks once the master tick A
+ * (hw.cycles * 12 + tick) reaches ppu_native_deadline. */
+extern bool     ppu_native_on;
+extern uint64_t ppu_native_deadline;
+void     ppu_native_service(uint64_t master);
+/* Bring the PPU to the current machine time (outside a CPU access), for
+ * observers: state hashes, save states, snapshots, Zapper reads. */
+void     ppu_native_observe(void);
+/* Before/after a CPU write that may reach the cartridge's registers. */
+void     ppu_native_cart_write(uint16_t addr, bool after);
+/* Presentation scratch (tile buffers, raster cursor). Saved as chunk PICR and
+ * carried by in-process snapshots; it never feeds CPU-visible state. */
+typedef struct {
+    uint64_t synced;              /* clock index the picture has been drawn to */
+    uint8_t  on;                  /* this frame is drawn */
+    uint8_t  cur;                 /* which tile[] row is the displayed line's */
+    uint8_t  nt, at, lo;          /* background fetch step latches */
+    uint8_t  fill;                /* palette of the last reload: the shifter's fill */
+    uint8_t  pipe_shift, pipe_pending, head_valid;
+    uint64_t loaded[2];           /* tile slots reloaded, per row */
+    uint8_t  tile[2][34][4];      /* per line: pattern lo, hi, palette */
+    /* The background shifter window frozen when rendering stopped, and what
+     * of it the line after a late restart shows in its unloaded slots. */
+    uint8_t  pipe[16], head[16];  /* palette << 2 | color */
+} HwPpuRaster;
+extern HwPpuRaster hw_ppu_raster;
 #endif
 unsigned hw_native_interval_limit(void);
 void    hw_native_interval_run(unsigned cycles);

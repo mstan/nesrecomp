@@ -76,6 +76,9 @@ bool hw_cart_famicom_only(void);
  * filtered rising edges of A12. Call hw_cart_ppu_addr(), which is free when the loaded
  * mapper does not care. */
 void hw_cart_ppu_addr_watched(uint16_t vbus);
+/* The same, for an address the native picture service drove at CPU cycle
+ * `cycle` (it offers A12 transitions at catch-up time, timestamped). */
+void hw_cart_picture_addr(uint16_t address, uint64_t cycle);
 /* A real pattern read, including read-triggered bank latches. Debugger peeks
  * use hw_cart_chr_index directly and must not change cartridge state. */
 uint8_t hw_cart_chr_read(uint16_t addr);
