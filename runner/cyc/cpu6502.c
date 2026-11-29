@@ -120,7 +120,6 @@ void cpu_native_wait_jump(uint16_t pc, uint8_t high)
     wait_attempt(0);
     if (!native_wait_active || (pc & 0xffu) > 0xfdu || pc < 0x8000 || !hw_native_interval.enabled ||
         hw_isolated || cyc_trace_enabled ||
-        hw_prg_modified || hw_prg_data_modified ||
         (cpu.do_nmi | cpu.do_irq | cpu.do_reset)) return;
     /* The compiler excludes immutable declared hook sites. No registers or
      * flags change, and no RAM operand observer is involved in a JMP-self. */
@@ -153,7 +152,6 @@ static bool native_wait_poll(uint16_t pc, uint8_t zp, uint8_t tail, uint8_t bran
     wait_attempt(1);
     if (!native_wait_active || (pc & 0xffu) > 0xfbu || pc < 0x8000 || !hw_native_interval.enabled ||
         hw_isolated || cyc_trace_enabled || cyc_cpu_ram_read_policy ||
-        hw_prg_modified || hw_prg_data_modified ||
         (cpu.do_nmi | cpu.do_irq | cpu.do_reset) ||
         (branch==0x10 ? (hw.ram[zp]&0x80)!=0 : hw.ram[zp]!=0)) return false;
     if (hw_cart.mapper==1 && (hw_cart.m.ctrl&0x10) &&
@@ -209,7 +207,6 @@ bool cpu_native_wait_copy_poll(uint16_t pc, uint8_t zp)
     wait_attempt(2);
     if (!native_wait_active || (pc&0xffu)>0xf7u || pc<0x8000 || !hw_native_interval.enabled ||
         hw_isolated || cyc_trace_enabled || cyc_cpu_ram_read_policy ||
-        hw_prg_modified || hw_prg_data_modified ||
         (cpu.do_nmi|cpu.do_irq|cpu.do_reset) || hw.ram[zp]) return false;
     if (hw_cart.mapper==1 && (hw_cart.m.ctrl&0x10) &&
         ((hw_cart.m.chr0^hw_cart.m.chr1)&0x1c)) return false;

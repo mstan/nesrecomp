@@ -5,8 +5,9 @@
  * compiled, the native code runs; everything else (RAM code, open bus,
  * addresses discovery missed) runs on the interpreter generated from the same
  * templates (cpu6502_interp.c).
- * A modified cartridge is different: its ROM instructions require a checked
- * native view. Missing coverage is reported before any interpreter fallback.
+ * A modified cartridge runs its unchanged compiled chunks natively (checked
+ * views); ROM instructions no validated view covers run on the interpreter
+ * over the modified image, counted in cyc_run_overlay_interp_*.
  *
  * A frame ends at the first instruction boundary at or after the PPU reports
  * the frame's VBlank. Recompiled code can only yield at instruction
@@ -51,6 +52,11 @@ extern uint64_t cyc_run_interp_ram_cycles;
 extern uint64_t cyc_run_interp_prg_ram_cycles; /* $6000 up, not ROM the compiler folds: cartridge
                                                   RAM (the FDS PRG RAM), or ROM below $8000 */
 extern uint64_t cyc_run_interp_other_cycles;   /* $2000-$5FFF: open bus, registers */
+/* The part of cyc_run_interp_rom_cycles spent in a modified cartridge image
+ * (a mod's code overlay) that no validated native view covered, and the
+ * instructions it ran. Nonzero means a mod is running on the interpreter. */
+extern uint64_t cyc_run_overlay_interp_cycles;
+extern uint64_t cyc_run_overlay_interp_instructions;
 
 /* CPU power-on (after cyc_power_on). */
 void cyc_run_power_on(void);

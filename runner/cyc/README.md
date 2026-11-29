@@ -198,8 +198,13 @@ rather than an address:
 Cartridge overlays do not disable every compiled chunk. Unchanged guarded
 chunks and native hooks remain usable, and data overlays read the current
 mapped image. If a modified image reaches a ROM PC with no validated native
-view, execution reports the PC and PRG bank before interpreter fallback.
-An isolated call returns a native-coverage failure so its caller can roll back.
+view, execution reports the PC and PRG bank once and runs those instructions
+on the interpreter over the modified image; the game keeps running and the
+fallback is counted (`cyc_run_overlay_interp_cycles` / `_instructions`). An
+isolated call takes the same path. Data overlays and cheat read
+substitutions keep native clock intervals on: while either is active
+(`hw_rom_reads_live`), a native-interval ROM read returns the live byte, the
+value the full clock's `hw_read_rom` gives.
 
 Static discovery therefore reaches only what the fixed slots lead to — for
 SMB3, 534 instructions from the vectors. Everything behind a bank switch comes

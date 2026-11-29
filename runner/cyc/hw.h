@@ -206,6 +206,17 @@ bool hw_prg_is_rom(uint16_t addr);
  * Qualified guards can still admit exact original instruction bytes. */
 extern bool hw_prg_modified;
 extern bool hw_prg_data_modified;
+/* True while a ROM byte the recompiler folded to a constant may differ from
+ * what the CPU reads at that address: a data overlay changed PRG bytes that
+ * no compiled instruction holds as its own (hw_prg_data_modified), or a cheat
+ * substitutes ROM reads (cyc_mod.h). Native-interval ROM reads then take the
+ * live value, exactly as the full clock's hw_read_rom does; the interval
+ * itself stays on. hw_rom_reads_refresh() recomputes it after either input
+ * changes. */
+extern bool hw_rom_reads_live;
+void    hw_rom_reads_refresh(void);
+/* The byte a CPU read of folded ROM address addr returns now. */
+uint8_t hw_native_rom_value(uint16_t addr, uint8_t folded);
 
 #ifdef __cplusplus
 }

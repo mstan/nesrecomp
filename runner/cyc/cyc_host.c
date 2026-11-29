@@ -1964,6 +1964,11 @@ session_restart:
                    (double)cyc_run_interp_other_cycles * pct);
         printf("\n");
     }
+    if (cyc_run_overlay_interp_instructions)
+        printf("  overlay fallback: %llu instructions (%llu cycles) of the modified cartridge image ran on the "
+               "interpreter (no validated native view)\n",
+               (unsigned long long)cyc_run_overlay_interp_instructions,
+               (unsigned long long)cyc_run_overlay_interp_cycles);
     if (cyc_native_ram_view_count)
         printf("  ram views: %u compiled (%u usable here), %llu entries, %llu validated, %llu rejected, "
                "%llu invalidated by stores, %llu block exits after code stores, %llu RAM instructions interpreted\n",

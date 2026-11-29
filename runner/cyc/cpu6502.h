@@ -115,6 +115,7 @@ static inline uint8_t cpu_read(uint16_t addr, unsigned f) {
 /* cpu_read() of a PRG ROM byte the recompiler folded to a constant. */
 static inline uint8_t cpu_read_rom(uint16_t addr, uint8_t value, unsigned f) {
     if (hw_native_reserve()) {
+        if (hw_rom_reads_live) value = hw_native_rom_value(addr, value);
         hw_native_bus(addr, value, HW_READ);
         return value;
     }
@@ -146,6 +147,7 @@ static inline uint8_t cpu_read_checked_rom(uint16_t addr, uint8_t expected, unsi
     (void)expected; /* Only the checked dispatch family uses this helper. */
     if (hw_native_reserve()) {
         uint8_t value = hw_native_interval.prg[(addr >> 12) & 7][addr & 0xfff];
+        if (hw_rom_reads_live) value = hw_native_rom_value(addr, value);
         hw_native_bus(addr, value, HW_READ);
         return value;
     }
@@ -180,7 +182,8 @@ static inline void cpu_trace_instruction(uint16_t pc) {
  * the instruction after any DMA cycles that delay the fetch. */
 static inline bool cpu_fetch_rom_path(uint16_t pc, uint8_t opcode) {
     if (hw_native_reserve_fetch()) {
-        hw_native_bus(pc, opcode, HW_FETCH);
+        /* The opcode is the compiled one; the bus carries what was read. */
+        hw_native_bus(pc, hw_rom_reads_live ? hw_native_rom_value(pc, opcode) : opcode, HW_FETCH);
         return false;
     }
     hw_cycle_start(pc, HW_WITH_SITE(HW_FETCH, HR_S_FETCH_ROM));
