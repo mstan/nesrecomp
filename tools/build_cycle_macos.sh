@@ -4,6 +4,7 @@ set -euo pipefail
 source "$NES_ENGINE/tools/platform_common.sh"
 CONFIG="prod"; DO_REGEN=0; DO_DMG=1
 ARCH="$(uname -m)"   # arm64 on Apple Silicon, x86_64 on Intel
+PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-macos"
 
@@ -20,6 +21,7 @@ while [ $# -gt 0 ]; do
     --region) REGION="$2"; shift 2;;
     --jobs) NESRECOMP_JOBS="$2"; shift 2;;
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
+    --ppu-impl) PPU_IMPL="$2"; shift 2;;
     -h|--help) sed -n '2,30p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
@@ -27,7 +29,13 @@ done
 case "$CONFIG" in prod) FLAGS=( "${PROD_CMAKE_FLAGS[@]}" );; debug) FLAGS=( "${DEBUG_CMAKE_FLAGS[@]}" );;
   *) echo "--config must be prod or debug" >&2; exit 2;; esac
 [ "$(uname -s)" = "Darwin" ] || { echo "ERROR: run this on macOS." >&2; exit 1; }
-FLAGS+=( -DNESRECOMP_BACKEND=cycle -DNESRECOMP_PPU_IMPL=HLE )
+case "$PPU_IMPL" in ""|LLE|HLE|FRAME) ;; *) echo "--ppu-impl must be LLE, HLE or FRAME (got '$PPU_IMPL')" >&2; exit 2;; esac
+FLAGS+=( -DNESRECOMP_BACKEND=cycle )
+# Never force a PPU implementation the caller did not ask for (--ppu-impl or
+# NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
+# versions forced HLE) so the title's CMakeLists or the engine default wins.
+if [ -n "$PPU_IMPL" ]; then FLAGS+=( "-DNESRECOMP_PPU_IMPL=$PPU_IMPL" )
+elif ! printf '%s\n' "${FLAGS[@]}" | grep -q '^-DNESRECOMP_PPU_IMPL[:=]'; then FLAGS+=( -UNESRECOMP_PPU_IMPL ); fi
 if declare -F nes_platform_configure >/dev/null; then nes_platform_configure; fi
 if [ -n "${NESRECOMP_ROM:-}" ]; then FLAGS+=( "-DNESRECOMP_ROM=$NESRECOMP_ROM" ); fi
 
