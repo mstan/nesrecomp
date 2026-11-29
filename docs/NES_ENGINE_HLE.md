@@ -1,5 +1,86 @@
 # Shared NES engine PPU service and Windows qualification
 
+## Native picture service (engine default)
+
+`NESRECOMP_PPU_IMPL=NATIVE` (`runner/cyc/hw_ppu_native.inc`) is the engine
+default with nothing configured. It replaces the 2C02's whole guest-visible
+operation with host-native work: no PPU dot, half-dot, shifter, fetch lane or
+latch chain is stepped. `LLE`, `HLE` and `FRAME` remain separate, explicitly
+selected dot-machine builds; the HLE dot machine is also compiled into the
+NATIVE build as its counted fallback. Netplay profile: `cycle-native-c1`
+(+`apu1`/`wait1` variants). The selection is fixed at build time.
+
+Takes in: the CPU's PPU register accesses and their master-clock timestamps,
+cartridge register writes (CHR banks, mirroring, IRQ registers), OAM, palette,
+nametable/CHR memories and the mapper's current CHR/nametable mapping, the
+host's per-frame "nobody will see this picture" flags
+(`cyc_picture_unobserved`: netplay resimulation, fast-forward frames that will
+not be presented).
+
+Puts out: everything the CPU can observe from the PPU - `$2002` (VBlank,
+sprite-0 hit, overflow, open bus), `$2004`, `$2007` and its read buffer, the
+scroll/address registers, the NMI output, frame end and observation lines -
+plus the A12 edges and their timestamps for boards that count them
+(MMC3 family, TC0690, RAMBO-1, MMC1), and on presented frames the picture
+(`hw_frame_index`, line captures, background opacity, the widescreen background
+capture, Zapper light).
+
+How:
+
+- Time. PPU clock *i* starts at master tick `4i - align` (NTSC) or at every
+  fifth tick by the power-on divider phase (PAL). A register access brings the
+  PPU to its own timestamp in one step, then applies its effect; `$2001`,
+  `$2005` and `$2006` keep their per-alignment land delays as absolute land
+  times (the fetch side sees `$2001` one dot after the pixels, as on the
+  reference).
+- Deadlines. VBlank start (NMI, frame end), the pre-render clear, observation
+  lines, the extra-scanline APU pause edges, pending register landings and the
+  predicted IRQ-asserting A12 edge are the only times the machine services the
+  PPU. Native intervals and native waits run straight up to them; the full
+  clock checks one deadline at its tick 0/4/7 samples.
+- Picture. Every span between two state changes is processed in one step with
+  constant state: background slots are read from nametable, attribute and
+  pattern data through the current mapping at their fetch times (step latches
+  kept across spans), objects are selected per line from OAM (overflow with
+  the hardware's diagonal scan) and their rows fetched at dots 257-320, and
+  whole pixel runs are composed. When rendering stops mid-line and restarts
+  late, the frozen 16-pixel shifter window fills the next line's unloaded
+  slots (applied only at mask toggles).
+- A12. Each rendering line's A12 transitions come from a cached template
+  keyed by pattern tables and object tiles; low pulses of at most six dots
+  (which no board's filter can pass) are dropped with their rising edge.
+- Unpresented frames run only the CPU-visible part: sprite-0 tiles, object
+  rows, scroll, overflow, A12. With a Zapper attached every frame is drawn.
+  The picture chunks (`PICI`, `PICL`, `PICB`, `PICR`) are excluded from the
+  rollback digest; the CPU-visible PPU chunk, nametable/OAM/palette and CHR RAM
+  stay hashed.
+
+Emulated mechanisms deleted in this build selection: the per-dot PPU clock and
+its dispatch (`ppu_dot`/`ppu_half_dot` and every per-tick PPU call in
+`hw_machine.c`), background and attribute shift registers, the eight sprite
+output units, the per-dot OAM evaluation state machine, the `$2007` half-dot
+latch chain, the VSET/sprite-0 latch chains, the per-dot open-bus decay, the
+per-dot A12 offer, render/idle span classifications and the per-dot Zapper
+counter.
+
+Counted fallback (stderr line at power-on, `HR_ppu_native fallback=`):
+MMC5 (`mmc5_ppu_reads`), Oeka Kids (`nametable_fetch_latch`), Bandai
+Datach/BA-JUMP2 (`ppu_address_prg_lines`), and an HD pack recording at
+power-on (`hdpack`). Counted approximations on `HR_ppu_native`: SxROM PRG/RAM
+lines selected by A12 (`a12_prg_edges`), mask toggles inside the prefetch
+window or mid-line restarts (`pipe_approx`), `$2004` reads during rendering
+(`oam_read_approx`). Not modeled: OAM/palette corruption from mid-frame
+rendering toggles, the 2C07 OAM refresh, misaligned `$2003` at evaluation.
+
+Validation (2026-11-28, Windows x64 GCC 15.2, same routes as origin/master
+274eabf): SMB3, Kirby's Adventure, Mega Man NTSC and PAL matched master's RAM
+dump, WAV and every checkpoint screenshot; CPU time per headless frame fell
+about 70% (SMB3 1.03 -> 0.32 ms, Kirby 1.86 -> 0.54 ms, Mega Man 2.48 ->
+0.79 ms, Mega Man PAL 3.05 -> 0.95 ms, single pairs on a shared host).
+`cyc_native_intervals` checks interval vs coupled-clock identity and that
+unobserved frames leave identical CPU-visible state.
+
+## Earlier dot-machine experiments
 Central issue: `beads-o777`. This experiment starts at the current cycle-engine
 pin plus the reviewed attribution tooling (`53448f9`). It does not change a
 guest routine or enable a title-specific shortcut. The existing LLE remains
