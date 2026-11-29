@@ -1,5 +1,7 @@
 """Compare active native device intervals with the coupled master clock."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -35,14 +37,27 @@ def main():
     runs = [(args.probe, args.probe)]
     if args.oam_reference:
         runs.append((args.oam_reference, args.probe))
+    # Each distinct (probe, mode) runs once: the OAM reference is compared with
+    # the same candidate outputs as the plain run. The runs are independent
+    # processes, so they go in parallel; the total stays bounded by the slowest
+    # few instead of the sum of twelve.
+    invocations = sorted({(probe, mode) for reference_probe, candidate_probe in runs for modes in modes_to_check
+                          for probe, mode in zip((reference_probe, candidate_probe), modes)})
+
+    def run(invocation):
+        probe, mode = invocation
+        result = subprocess.run([probe, *([mode] if mode else [])], capture_output=True,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        if result.returncode:
+            raise AssertionError((probe, mode, result.returncode, result.stderr.decode(errors='replace')))
+        return result.stdout.splitlines()
+
+    workers = max(2, min(len(invocations), (os.cpu_count() or 4) // 4))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        output = dict(zip(invocations, pool.map(run, invocations)))
     for reference_probe, candidate_probe in runs:
         for modes in modes_to_check:
-            outputs = []
-            for probe, mode in zip((reference_probe, candidate_probe), modes):
-                result = subprocess.run([probe, *([mode] if mode else [])], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                if result.returncode:
-                    raise AssertionError((probe, mode, result.returncode, result.stderr.decode(errors='replace')))
-                outputs.append(result.stdout.splitlines())
+            outputs = [output[(probe, mode)] for probe, mode in zip((reference_probe, candidate_probe), modes)]
             for index, (before, after) in enumerate(zip(*outputs)):
                 if before != after:
                     raise AssertionError(f'{reference_probe} {modes}: first divergence at row {index}: {before!r} != {after!r}')
