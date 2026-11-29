@@ -27,7 +27,13 @@ include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 # (hw_apu.c apu_power_on) and counts why it declines (HR_apu_operation).
 # OFF is the deliberate reference build: the per-cycle APU executor only.
 option(NESRECOMP_APU_OPERATION "Native timestamped APU operation (OFF: per-cycle reference APU)" ON)
-option(NESRECOMP_NATIVE_WAIT_LOOPS "Enable qualified native CPU wait operations for this title" OFF)
+# Native wait operations are the default for every title. The recompiler
+# recognizes wait loops by shape (JMP-self, LDA-zp/BPL|BEQ-back,
+# TAY/LDA-zp/BNE/JMP-back; cyc_codegen.c emit_instruction) and the runtime
+# admits each entry by the loop's exit condition and the machine state,
+# counting every declined candidate by reason (HR_wait). OFF is the
+# reference build that executes every wait iteration as instructions.
+option(NESRECOMP_NATIVE_WAIT_LOOPS "Native CPU wait operations (OFF: execute wait loops as instructions)" ON)
 if(NESRECOMP_NATIVE_WAIT_LOOPS)
     add_compile_definitions(NESRECOMP_NATIVE_WAIT_LOOPS=1)
 endif()

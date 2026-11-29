@@ -1093,6 +1093,7 @@ static uint64_t hr_ctx_interval, hr_ctx_dma, hr_dma_ctx[3];
 unsigned hr_apu_block_reason(void);
 void hr_ppu_print(void);
 void hr_apu_print(void);
+void hr_wait_print(void);
 
 
 static uint64_t hr_owner_fetch_total(void)
@@ -1239,6 +1240,7 @@ void hr_dump(void)
     for (unsigned i = 0; i < HR_R_N; ++i) { if (!hr_full_reason[i]) continue; hr_print("HR_x %s", hr_r_names[i]); for (unsigned j = 0; j < 7; ++j) hr_print(" %llu", (unsigned long long)hr_ppu_x[i][j]); hr_print("\n"); }
     hr_ppu_print();
     hr_apu_print();
+    hr_wait_print();
     fflush(stdout);
     const char *path = getenv("HR_PCHIST");
     if (path && *path && hr_pc_active && !hr_output) {
