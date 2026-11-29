@@ -307,6 +307,14 @@ void hw_native_begin(void)
     hw_native_interval.checked_prg = false;
 #endif
     hw_native_interval.ram = hw.ram;
+    /* The FDS PRG RAM is plain RAM (fds_cpu_read/fds_cpu_write: the value
+     * and the code watch, nothing else), so the cursor reads and stores it
+     * like CPU RAM; a watched byte stays a full bus cycle. A frame-PPU build
+     * keeps its mapper-write notification on every cartridge store. */
+    hw_native_interval.wram = hw_cart.wram;
+    hw_native_interval.wram_watch = hw_code_watch + HW_CODE_PRG_RAM;
+    hw_native_interval.wram_span = hw_cart.mapper == NES_FDS_MAPPER && hw_cart.wram && !NESRECOMP_PPU_FRAME
+        ? (uint16_t)(0xE000u - 0x6000u) : 0;
 #if NESRECOMP_ISOLATED_NATIVE
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
         (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
@@ -409,6 +417,8 @@ bool hw_native_prepare(void)
     return hw_native_interval.credit != 0;
 }
 
+static void native_apu_cycle(void) { apu_clock(); }
+
 void hw_native_interval_run(unsigned cycles)
 {
 #if NESRECOMP_ISOLATED_NATIVE
@@ -430,6 +440,11 @@ void hw_native_interval_run(unsigned cycles)
             if (!hw_extra_timing.active) apu_clock();
         }
         hw.cycles = start;
+    } else if (hw_cart.clock_late) {
+        /* The RAM Adapter (clocked at tick 11, before each access): its
+         * timer and drive advance event by event, its sound unit and the
+         * APU cycle by cycle in their order; its deadline proved no /IRQ. */
+        fds_native_run(cycles, hw_extra_timing.active ? NULL : native_apu_cycle);
     } else if (!hw_extra_timing.active) apu_native_interval_run(cycles);   /* added lines freeze it */
     /* Both sampled inputs are proven constant throughout this interval. */
     cpu_nmi_input(ppu_nmi_output());
@@ -1234,6 +1249,16 @@ void hr_dump(void)
                !NESRECOMP_NATIVE_INTERVALS ? "not_built" : hw_pal() || decline ? "full_clock" : "deadline",
                decline ? decline : "none", hw_pal() ? "pal_no_ppu_dot_schedule" : "ntsc",
                (unsigned)hw_extra_timing.extra_scanlines); }
+    if (hw_cart.mapper == NES_FDS_MAPPER)
+        /* The RAM Adapter's deadline (hw_fds.c): cycles its timer and drive
+         * advanced inside intervals as quiet spans and as event clocks, and
+         * the board_deadline refusals by cause. */
+        hr_print("HR_fds interval_quiet=%llu interval_events=%llu deadline0_asserted=%llu deadline0_timer=%llu "
+                 "deadline0_drive=%llu\n",
+                 (unsigned long long)fds_native_quiet_cycles, (unsigned long long)fds_native_event_cycles,
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_ASSERTED],
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_TIMER],
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_DRIVE]);
     hr_print("HR_full_site");
     for (unsigned i = 0; i < HR_S_N; ++i) hr_print(" %s=%llu", hr_s_names[i], (unsigned long long)hr_full_site[i]);
     hr_print("\nHR_full_reason");

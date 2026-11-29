@@ -94,11 +94,17 @@ bool     cyc_fds_writing(void);
  * live toggle changes it. id_check / id_pointer are the BIOS's disk-ID check
  * anchor (0: none known, which also turns the always-on disk-ID request
  * observation off). With auto_swap and fast_load off the machine runs exactly
- * as it does without the tier. */
+ * as it does without the tier. id_check_observed: the program compiled the
+ * anchor's opcode fetch and first operand read as bus-observed accesses
+ * (cyc_native_observed_reads, cpu6502.h cpu_fetch_rom_observed), so native
+ * device intervals can run around them; with an anchor and without it, the
+ * RAM Adapter declines intervals (hw_cart_native_decline) and every cycle
+ * stays on the full clock, where the observation sees each fetch. */
 typedef struct {
     bool     auto_swap, fast_load;
     uint16_t id_check;
     uint8_t  id_pointer;
+    bool     id_check_observed;
 } CycFdsHle;
 void cyc_fds_hle_configure(const CycFdsHle *hle);
 /* The frame just run was part of a disk load (a load span: data moving, the

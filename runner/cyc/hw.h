@@ -80,6 +80,11 @@ extern int hw_dma_stalls;
  * This cursor is never serialized; dispatch closes it before host callbacks. */
 typedef struct {
     uint8_t *ram;
+    /* Plain board RAM the cursor may also access: the FDS PRG RAM, $6000 +
+     * [0, wram_span), with its code watch (0 on every other board). */
+    uint8_t *wram;
+    const uint8_t *wram_watch;
+    uint16_t wram_span;
     unsigned credit;
     /* Every admitted span is <=UINT16_MAX cycles (including isolation),
      * and fetches cannot outnumber cycles. Keep both quantities in the

@@ -1360,7 +1360,10 @@ void hw_cart_cpu_clock(void)
 const char *hw_cart_native_decline(void)
 {
     switch (hw_cart.mapper) {
-    case 20: return "fds_drive_timer_and_bios_fetch_snoop";
+    /* The RAM Adapter states its timer and drive deadlines (hw_fds.c); it
+     * declines only while its BIOS fetch observation would miss a folded
+     * anchor fetch (hw_fds_hle.c). */
+    case 20: return fds_native_decline();
     case 5: return "mmc5_scanline_detector_samples_ppu_reads";
     case 48: return "tc0690_a12_counter_with_cpu_delay";
     case 64: case 158: return "rambo1_a12_and_cpu_cycle_counter";
@@ -1381,6 +1384,7 @@ static unsigned native_cycles(uint32_t n) { return n > 65535u ? 65535u : (unsign
  * after a register write (last_write_cycle) only postpones the event. */
 unsigned hw_cart_native_deadline(void)
 {
+    if (hw_cart.mapper == 20) return fds_native_deadline();   /* timer and drive, clocked late */
     if (hw_cart_irq()) return 0;   /* asserted: the next sample is the event */
     if (!hw_cart.watch_cpu) return 65535;
     switch (hw_cart.mapper) {

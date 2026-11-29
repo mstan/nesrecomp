@@ -62,6 +62,7 @@
 
 #include "cpu6502_decoder.h"
 #include "../../common/nes_fds.h"
+#include "../../common/nes_fds_hle.h"
 
 /* A compiled block is valid for one PRG bank at one CPU address, because the
  * bytes at an address in $8000-$FFFF depend on which bank the mapper has
@@ -484,6 +485,12 @@ typedef struct {
     /* Subroutines that take inline argument bytes after the JSR and return
      * past them: bytes per target address, 0 for an ordinary subroutine. */
     uint8_t  inline_jsr[0x10000];
+    /* ROM bytes whose bus cycles a board observes by address: compiled as
+     * full bus cycles (cpu6502.h cpu_fetch_rom_observed), never folded into a
+     * native interval. The FDS BIOS's disk-ID anchor JSR: its opcode fetch and
+     * first operand read (runner/cyc/hw_fds_hle.c fds_hle_snoop). */
+    uint16_t observed[2];
+    unsigned observed_count;
 } Program;
 
 /* The FDS BIOS (disksys.rom, CRC32 5E607DCF) passes arguments inline after
@@ -929,12 +936,21 @@ static bool cart_ram_view(const Emit *e) {
     return e->view && e->ram->cartridge && e->P >= 0x6000 && e->P < 0x8000;
 }
 
+/* A ROM address in [addr, addr + len) whose bus cycle a board observes. */
+static bool observed_range(const Emit *e, uint16_t addr, unsigned len) {
+    if (!e->p || e->view) return false;
+    for (unsigned i = 0; i < e->p->observed_count; i++)
+        if ((uint16_t)(e->p->observed[i] - addr) < len) return true;
+    return false;
+}
+
 static const char *read_const(Emit *e, uint16_t addr, int f) {
     uint8_t v;
     if (!LIVE(e) && known_byte(e, addr, &v)) {
         const char *reader = cart_ram_view(e) ? "cpu_read_code_ram" : "cpu_read_rom";
         if (e->checked_prg && !e->view && (uint16_t)(addr - e->P) >= (uint16_t)op_length(e->opcode))
             reader = "cpu_read_checked_rom";
+        if (observed_range(e, addr, 1)) reader = "cpu_read_rom_observed";
         return str("%s(0x%04X, 0x%02X, %s)",
                    reader, addr, v, flags(f));
     }
@@ -1510,8 +1526,10 @@ static void emit_instruction(Emit *e) {
     /* A service owns its boundary fetches. Publish only preceding generated
      * work before attempting it; failed admission leaves this label's rank
      * intact for ordinary fallthrough. No virtual opcode fetch is recorded. */
+    /* The wait services fetch their instructions themselves on the native
+     * cursor: none may cover a bus-observed byte. */
     if (e->p && !cart_ram_view(e) && !e->live && e->opcode == 0x4c &&
-        !hook_site_here(e) &&
+        !hook_site_here(e) && !observed_range(e, e->P, 3) &&
         (e->P & 0xffu) <= 0xfdu && e->at.k + 2 < SLOT_SIZE &&
         e->P == (uint16_t)(insn_byte(e, 1) | insn_byte(e, 2) << 8)) {
         out(e, "#if NESRECOMP_NATIVE_WAIT_LOOPS\n");
@@ -1520,7 +1538,7 @@ static void emit_instruction(Emit *e) {
         out(e, "    if (hw_frame_done) { cpu.pc = 0x%04X; return; }\n", e->P);
         out(e, "#endif\n");
     }
-    if (e->p && !cart_ram_view(e) && !e->live && e->opcode == 0xa5 &&
+    if (e->p && !cart_ram_view(e) && !e->live && e->opcode == 0xa5 && !observed_range(e, e->P, 5) &&
         (e->P & 0xffu) <= 0xfbu && e->at.k + 4 < SLOT_SIZE &&
         (insn_byte(e, 2) == 0x10 || insn_byte(e, 2) == 0xf0) && insn_byte(e, 3) == 0xfc) {
         out(e, "#if NESRECOMP_NATIVE_WAIT_LOOPS\n");
@@ -1530,7 +1548,7 @@ static void emit_instruction(Emit *e) {
             e->P, insn_byte(e, 1), insn_byte(e, 4));
         out(e, "#endif\n");
     }
-    if (e->p && !cart_ram_view(e) && !e->live && e->opcode == 0xa8 &&
+    if (e->p && !cart_ram_view(e) && !e->live && e->opcode == 0xa8 && !observed_range(e, e->P, 8) &&
         (e->P & 0xffu) <= 0xf7u && e->at.k + 7 < SLOT_SIZE &&
         insn_byte(e, 1) == 0xa5 && insn_byte(e, 3) == 0xd0 &&
         insn_byte(e, 4) == 3 && insn_byte(e, 5) == 0x4c &&
@@ -1541,9 +1559,11 @@ static void emit_instruction(Emit *e) {
         out(e, "#endif\n");
     }
     if (path_counted(e) && e->profile_pc) out(e, "    hr_fetch_pc(0x%04X);\n", e->P);
+    const char *fetch = cart_ram_view(e) ? "cpu_fetch_code_ram" : path_counted(e) ? "cpu_fetch_rom_path" : "cpu_fetch_rom";
+    if (observed_range(e, e->P, 1))
+        fetch = path_counted(e) ? "cpu_fetch_rom_observed_path" : "cpu_fetch_rom_observed";
     out(e, "    if (%s(0x%04X, 0x%02X)) { %scpu.pc = 0x%04X; cpu_interrupt(false); return; }\n",
-        cart_ram_view(e) ? "cpu_fetch_code_ram" : path_counted(e) ? "cpu_fetch_rom_path" : "cpu_fetch_rom",
-        e->P, e->opcode, path_finish(e), e->P);
+        fetch, e->P, e->opcode, path_finish(e), e->P);
     out(e, "    {\n");
     if (e->live) ln(e, "const uint16_t pc = 0x%04X; uint8_t b1 = 0, b2 = 0; (void)pc; (void)b1; (void)b2;   /* operands vary */", e->P);
     emit_body(e);
@@ -1888,6 +1908,12 @@ static void emit_umbrella(const Program *p, const char *path, const char *prefix
     uint32_t prg_hash = 2166136261u;
     fprintf(f, "const uint32_t cyc_native_cart_hash = 0x%08Xu;\n", nes_cart_identity(&p->rom->cart));
     fprintf(f, "const uint32_t cyc_native_fds_bios_crc32 = 0x%08Xu;\n", fds ? fds->bios_crc32 : 0u);
+    /* ROM bytes compiled as full bus cycles for a board's address observation
+     * (cpu6502.h cpu_fetch_rom_observed): the host checks the FDS anchor here. */
+    fputs("const uint16_t cyc_native_observed_reads[] = {", f);
+    for (unsigned i = 0; i < p->observed_count; i++) fprintf(f, "%s 0x%04X", i ? "," : "", p->observed[i]);
+    fprintf(f, "%s };\nconst unsigned cyc_native_observed_read_count = %uu;\n", p->observed_count ? "" : " 0",
+            p->observed_count);
     fputs("const char *cyc_native_fds_bios_path = ", f);
     emit_c_string(f, fds ? fds->bios_path : NULL);
     fputs(";\nconst char *cyc_native_fds_image_path = ", f);
@@ -2916,6 +2942,18 @@ bool cyc_codegen_emit(const NESRom *rom, const GameConfig *cfg, const char *outp
     if (fds && fds->bios_crc32 == 0x5E607DCFu)
         for (size_t i = 0; i < sizeof(FDS_BIOS_INLINE_JSR) / sizeof(FDS_BIOS_INLINE_JSR[0]); i++)
             p->inline_jsr[FDS_BIOS_INLINE_JSR[i].target] = FDS_BIOS_INLINE_JSR[i].bytes;
+    if (fds) {
+        /* The disk-ID anchor the host will find (cyc_host.c hle_anchor): the
+         * built-in one of a known BIOS, else its identity's hle_id_check; a
+         * JSR in the BIOS ROM either way. */
+        NesFdsHleAnchor a = nes_fds_hle_builtin_anchor(fds->bios_crc32);
+        uint16_t anchor = a.id_check ? a.id_check : fds->hle_id_check;
+        if (anchor >= 0xE000 && anchor < 0xFFFF && rom->prg_banks &&
+            rom->prg_data[(anchor - 0xE000) & 0x1FFF] == 0x20) {
+            p->observed[p->observed_count++] = anchor;
+            p->observed[p->observed_count++] = (uint16_t)(anchor + 1);
+        }
+    }
     p->is_insn = (uint8_t *)calloc(1, pos_space(p));
     p->seen = (uint8_t *)calloc(1, pos_space(p));
     if (!p->is_insn || !p->seen) {

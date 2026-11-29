@@ -30,6 +30,12 @@ extern const uint32_t cyc_native_cart_hash;
  * absolute paths at compile time as the host's defaults. 0 / NULL for
  * cartridges. */
 extern const uint32_t cyc_native_fds_bios_crc32;
+/* ROM addresses compiled as full bus cycles for a board's address observation
+ * (cpu6502.h cpu_fetch_rom_observed): the FDS BIOS's disk-ID anchor fetch and
+ * operand read. The host admits native intervals on the RAM Adapter only when
+ * the anchor it finds is listed (cyc_core.h CycFdsHle.id_check_observed). */
+extern const uint16_t cyc_native_observed_reads[];
+extern const unsigned cyc_native_observed_read_count;
 extern const char    *cyc_native_fds_bios_path;
 extern const char    *cyc_native_fds_image_path;
 /* game.toml [fds] hle: the HLE axes the program asks for by default (a list

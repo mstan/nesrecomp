@@ -17,6 +17,7 @@
 #include "cyc_ring.h"
 #include "cyc_run.h"
 #include "hw_internal.h"
+#include "hw_fds.h"
 #include "../../common/nes_fds.h"
 
 #include <stdio.h>
@@ -644,6 +645,103 @@ static void test_sound_modulator(void)
 }
 #undef S
 
+/* Native device intervals (hw_fds.c): fds_native_deadline is the exact
+ * number of clocks before the timer or a transfer-IRQ byte asserts /IRQ, and
+ * fds_native_run advancing N cycles event by event leaves the RAM Adapter
+ * and the disk exactly where N per-cycle clocks do, through a parked head,
+ * transfer reset, rewind, spin-up, the lead-in gap and its end, transfer
+ * IRQs, a write run with CRC bytes, an eject and insert and the end of the
+ * side, with the timer counting and firing throughout. */
+static uint64_t fds_hash(void) { return fds_media_hash(fds_state_hash(1469598103934665603ull)); }
+
+typedef struct { uint16_t addr; int value; uint32_t advance; } NativeStep;   /* value -1 read, -2 eject, -3 insert 0 */
+
+static uint64_t native_script(CycFdsProfile profile, bool native, uint64_t *trail, unsigned *steps)
+{
+    static const NativeStep SCRIPT[] = {
+        { 0x4020, 0x34, 0 }, { 0x4021, 0x01, 0 }, { 0x4022, 0x03, 1000 },
+        { 0x4025, 0x47, 20000 },                                   /* transfer reset held: nothing moves */
+        { 0x4025, 0xC5, 30000 }, { 0, 0, 30000 },                  /* rewind, spin-up, first bytes */
+        { 0, 0, 3537u * 150u + 5000u },                            /* the lead-in, the gap end, transfer IRQs */
+        { 0x4031, -1, 777 }, { 0x4030, -1, 151 },
+        { 0x4024, 0x5A, 0 }, { 0x4025, 0xC1, 1500 },               /* a write run */
+        { 0x4025, 0xD1, 450 },                                      /* its CRC bytes */
+        { 0x4025, 0xC5, 2000 }, { 0x4022, 0x02, 3000 },
+        { 0, -2, 500 }, { 0, -3, 60000 },                           /* out and back in: rewind again */
+        { 0x4025, 0x04, 1000 }, { 0x4025, 0x85, 900000 },           /* to the end of the side */
+        { 0x4030, -1, 5000 },
+    };
+    load(profile, CYC_FDS_CRC_COMPUTED, false, false, 0);
+    *steps = 0;
+    for (unsigned i = 0; i < sizeof(SCRIPT) / sizeof(SCRIPT[0]); ++i) {
+        const NativeStep *s = &SCRIPT[i];
+        if (s->value == -1) rd(s->addr);
+        else if (s->value == -2) cyc_fds_eject();
+        else if (s->value == -3) cyc_fds_insert(0);
+        else if (s->addr) wr(s->addr, (uint8_t)s->value);
+        /* in chunks, so spans start in every state the script reaches */
+        for (uint32_t left = s->advance; left;) {
+            uint32_t n = left > 9973 ? 9973 : left;
+            if (native) fds_native_run(n, NULL); else clock(n);
+            left -= n;
+            trail[(*steps)++ & 255] ^= fds_hash();
+        }
+    }
+    return fds_hash();
+}
+
+static void test_native_deadline(void)
+{
+    /* The timer: reload + 1 clocks to the IRQ, so `reload` are free. */
+    load(CYC_FDS_PROFILE_MESEN, CYC_FDS_CRC_COMPUTED, false, false, -1);
+    CHECK(fds_native_deadline() == 65535);
+    static const uint16_t RELOAD[] = { 0, 1, 5, 300, 65535 };
+    for (unsigned k = 0; k < 5; ++k) {
+        wr(0x4020, (uint8_t)RELOAD[k]); wr(0x4021, (uint8_t)(RELOAD[k] >> 8)); wr(0x4022, 0x02);
+        unsigned d = fds_native_deadline();
+        CHECK(d == RELOAD[k]);
+        clock(d); CHECK(!irq());
+        clock(1); CHECK(irq() && fds_native_deadline() == 0);
+        rd(0x4030);
+        CHECK(fds_native_deadline() == 65535);                    /* one-shot: off after firing */
+    }
+    /* The drive with transfer IRQs in write mode, where every byte raises
+     * one: the rewind clock + the spin-up, then each byte period. */
+    load(CYC_FDS_PROFILE_MESEN, CYC_FDS_CRC_COMPUTED, false, false, 0);
+    wr(0x4025, 0x83);                                             /* transfer reset held */
+    CHECK(fds_native_deadline() == 65535);
+    wr(0x4025, 0x81);
+    CHECK(fds_native_deadline() == 50001u);
+    clock(50001); CHECK(!irq());
+    clock(1); CHECK(irq() && fds_native_deadline() == 0);
+    for (int b = 0; b < 4; ++b) {
+        rd(0x4031); CHECK(!irq());
+        unsigned d = fds_native_deadline();
+        CHECK(d == 149);
+        clock(d); CHECK(!irq());
+        clock(1); CHECK(irq());
+    }
+    rd(0x4031);
+    /* The nearer of the two. */
+    wr(0x4020, 20); wr(0x4021, 0); wr(0x4022, 0x02);
+    CHECK(fds_native_deadline() == 20);
+    wr(0x4025, 0x01);                                             /* no transfer IRQ: the drive bounds nothing */
+    wr(0x4020, 0); wr(0x4021, 4); wr(0x4022, 0x02);
+    CHECK(fds_native_deadline() == 1024);
+    /* Advancing by events equals the per-cycle clock in every state. */
+    for (int p = 0; p < 2; ++p) {
+        CycFdsProfile profile = p ? CYC_FDS_PROFILE_MESEN2 : CYC_FDS_PROFILE_MESEN;
+        static uint64_t a[256], b[256];
+        unsigned na, nb;
+        memset(a, 0, sizeof(a)); memset(b, 0, sizeof(b));
+        uint64_t ha = native_script(profile, false, a, &na);
+        uint64_t qa = fds_native_quiet_cycles;
+        uint64_t hb = native_script(profile, true, b, &nb);
+        CHECK(na == nb && ha == hb && !memcmp(a, b, sizeof(a)));
+        CHECK(fds_native_quiet_cycles - qa > 1000000u);           /* most of it ran as quiet spans */
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s <fixtures dir>\n", argv[0]); return 2; }
@@ -666,6 +764,7 @@ int main(int argc, char **argv)
     for (int p = 0; p < 3; ++p) test_sound_wave((CycFdsProfile)p);
     test_sound_modulator();
     test_ring();
+    test_native_deadline();
     unsigned cases = run_cases(argv[1]);
     printf("cyc_fds_board_test: %u checks, %u machine cases passed\n", checks, cases);
     return 0;
