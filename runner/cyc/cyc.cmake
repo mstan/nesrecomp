@@ -42,13 +42,18 @@ function(_nesrecomp_path_source key file regex value)
     file(STRINGS "${file}" _line REGEX "${regex}")
     string(REGEX MATCH "${regex}" _match "${_line}")
     set(_default "${CMAKE_MATCH_1}")
-    if("${value}" STREQUAL "${_default}" OR (NOT value AND NOT _default))
-        set(_why "engine default")
-    else()
-        set(_why "build option; engine default ${_default}")
+    set(_is_default 0)
+    if(_default MATCHES "^(ON|OFF)$")
+        if((value AND _default) OR (NOT value AND NOT _default))
+            set(_is_default 1)
+        endif()
+    elseif("${value}" STREQUAL "${_default}")
+        set(_is_default 1)
     endif()
+    # Plain tokens only: a definition with spaces or ';' does not survive
+    # every generator's command line. cyc_path_report.c spells the text.
     set_property(SOURCE "${NESRECOMP_CYC_DIR}/cyc_path_report.c" APPEND PROPERTY
-        COMPILE_DEFINITIONS "NESRECOMP_PATH_SRC_${key}=\"${_why}\"")
+        COMPILE_DEFINITIONS NESRECOMP_PATH_${key}_IS_DEFAULT=${_is_default} NESRECOMP_PATH_${key}_DEFAULT=${_default})
 endfunction()
 _nesrecomp_path_source(PPU "${NESRECOMP_CYC_DIR}/ppu_implementation.cmake"
     "set[(]NESRECOMP_PPU_IMPL \"([A-Z]+)\" CACHE" "${NESRECOMP_PPU_IMPL}")

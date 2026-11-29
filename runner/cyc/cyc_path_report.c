@@ -12,16 +12,27 @@
 #include <stdint.h>
 #include <string.h>
 
-/* Where each build-fixed selection came from (cyc.cmake / project.cmake). */
-#ifndef NESRECOMP_PATH_SRC_PPU
-#define NESRECOMP_PATH_SRC_PPU "build"
+/* Where each build-fixed selection came from (cyc.cmake / project.cmake):
+ * NESRECOMP_PATH_<KEY>_IS_DEFAULT and the engine default as a bare token. */
+#define PATH_STR_(x) #x
+#define PATH_STR(x) PATH_STR_(x)
+#define PATH_SOURCE(key) (NESRECOMP_PATH_##key##_IS_DEFAULT ? "engine default" \
+    : "build option; engine default " PATH_STR(NESRECOMP_PATH_##key##_DEFAULT))
+#ifndef NESRECOMP_PATH_PPU_IS_DEFAULT
+#define NESRECOMP_PATH_PPU_IS_DEFAULT 0
+#define NESRECOMP_PATH_PPU_DEFAULT not_recorded
 #endif
-#ifndef NESRECOMP_PATH_SRC_APU
-#define NESRECOMP_PATH_SRC_APU "build"
+#ifndef NESRECOMP_PATH_APU_IS_DEFAULT
+#define NESRECOMP_PATH_APU_IS_DEFAULT 0
+#define NESRECOMP_PATH_APU_DEFAULT not_recorded
 #endif
-#ifndef NESRECOMP_PATH_SRC_WAIT
-#define NESRECOMP_PATH_SRC_WAIT "build"
+#ifndef NESRECOMP_PATH_WAIT_IS_DEFAULT
+#define NESRECOMP_PATH_WAIT_IS_DEFAULT 0
+#define NESRECOMP_PATH_WAIT_DEFAULT not_recorded
 #endif
+#define NESRECOMP_PATH_SRC_PPU PATH_SOURCE(PPU)
+#define NESRECOMP_PATH_SRC_APU PATH_SOURCE(APU)
+#define NESRECOMP_PATH_SRC_WAIT PATH_SOURCE(WAIT)
 #ifdef NESRECOMP_PATH_INTERVALS_FROM_BOARD
 #define PATH_SRC_INTERVALS "title build board qualification"
 #else
