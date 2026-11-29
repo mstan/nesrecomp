@@ -471,39 +471,43 @@ static void pn_pipe_toggle(bool on)
 
 /* Background slot k of the displayed line (next = 0) or the next line,
  * fetched over dots b+1..b+8: nametable byte on b+2, attribute b+4, pattern
- * low b+6, high b+8, where the slot is reloaded into the picture. Inside one
- * span this is a single read of each source. The raster keeps the step
- * latches across spans, so a slot that rendering enables part-way reloads
- * stale data as the 2C02 does. The sprite-0 test reads its (up to three)
- * tiles whole on the last step, independent of the picture. */
-static void pn_bg_slot(unsigned k, bool next, unsigned b, unsigned d0, unsigned d1, bool draw)
+ * low b+6, high b+8, where the slot is reloaded into the picture. Each read's
+ * address is put out in two halves as on the reference (hw_ppu.c bg_fetch):
+ * the low byte on the dot before (latched), the rest on the read dot; the
+ * pattern row and table are taken on the dot before. Inside one span v is
+ * constant, so only a $2006 copy (or a $2000 table change) landing on a read
+ * dot splits a read; ppu.nat.vprev/tableprev hold the earlier dot's value.
+ * The raster keeps the step latches across spans, so a slot that rendering
+ * enables part-way reloads stale data as the 2C02 does. The sprite-0 test
+ * uses the bytes these same reads fetch, on drawn and undrawn frames. */
+static void pn_bg_slot(unsigned k, bool next, unsigned b, unsigned d0, unsigned d1, bool draw, uint64_t ls)
 {
     HwPpuRaster *R = &hw_ppu_raster;
     uint16_t v = ppu.v;
-    unsigned fine = (v >> 12) & 7, table = (unsigned)ppu.bg_table << 12;
+    uint64_t base = ls + b;
+#define PN_BEFORE_V(read) (ppu.nat.vprev_at == base + (read) ? ppu.nat.vprev : v)
+#define PN_BEFORE_TABLE(read)     ((unsigned)(ppu.nat.tableprev_at == base + (read) ? ppu.nat.tableprev : ppu.bg_table) << 12)
+    uint8_t s0k = next ? ppu.nat.next_s0k : ppu.nat.cur_s0k;
+    bool s0 = (next ? ppu.nat.next_s0 : ppu.nat.cur_s0) && k >= s0k && k < s0k + 3u;
     /* Boards that react to fetched addresses see every step whether or not
-     * the frame is drawn; their sprite-0 tiles come from the same reads. */
-    bool steps = draw || pn.fetch_always;
+     * the frame is drawn. */
+    bool steps = draw || pn.fetch_always || s0;
     if (steps) {
-        if (b + 2 >= d0 && b + 2 < d1) R->nt = pn_nt((uint16_t)(0x2000 | (v & 0x0fff)));
+        if (b + 2 >= d0 && b + 2 < d1)
+            R->nt = pn_nt((uint16_t)(0x2000 | (v & 0x0f00) | (PN_BEFORE_V(2) & 0xff)));
         if (b + 4 >= d0 && b + 4 < d1) {
-            uint8_t at = pn_nt((uint16_t)(0x23c0 | (v & 0x0c00) | ((v >> 4) & 0x38) | ((v >> 2) & 7)));
+            uint16_t low = PN_BEFORE_V(4);
+            uint8_t at = pn_nt((uint16_t)(0x23c0 | (v & 0x0c00) | ((low >> 4) & 0x38) | ((low >> 2) & 7)));
             R->at = (uint8_t)((at >> (((v >> 4) & 4) | (v & 2))) & 3);
         }
-        if (b + 6 >= d0 && b + 6 < d1) R->lo = pn_chr((uint16_t)(table | R->nt << 4 | fine));
+        if (b + 6 >= d0 && b + 6 < d1)
+            R->lo = pn_chr((uint16_t)(PN_BEFORE_TABLE(6) | R->nt << 4 | ((PN_BEFORE_V(6) >> 12) & 7)));
     }
     if (b + 8 < d0 || b + 8 >= d1) return;
-    uint8_t hi = steps ? pn_chr((uint16_t)(table | R->nt << 4 | fine | 8)) : 0;
-    uint8_t s0k = next ? ppu.nat.next_s0k : ppu.nat.cur_s0k;
-    if ((next ? ppu.nat.next_s0 : ppu.nat.cur_s0) && k >= s0k && k < s0k + 3u) {
-        uint8_t mask;
-        if (pn.fetch_always) mask = R->lo | hi;
-        else {
-            uint16_t a = (uint16_t)(table | pn_nt((uint16_t)(0x2000 | (v & 0x0fff))) << 4 | fine);
-            mask = pn_chr(a) | pn_chr((uint16_t)(a | 8));
-        }
-        (next ? ppu.nat.next_s0m : ppu.nat.cur_s0m)[k - s0k] = mask;
-    }
+    uint8_t hi = steps ? pn_chr((uint16_t)(PN_BEFORE_TABLE(8) | R->nt << 4 | ((PN_BEFORE_V(8) >> 12) & 7) | 8)) : 0;
+#undef PN_BEFORE_V
+#undef PN_BEFORE_TABLE
+    if (s0) (next ? ppu.nat.next_s0m : ppu.nat.cur_s0m)[k - s0k] = (uint8_t)(R->lo | hi);
     if (draw) pn_store_tile(R->cur ^ (next ? 1u : 0u), k, R->lo, hi, R->at);
 }
 /* Sprite-0 hit over pixels [xa, xb) of the displayed line. Visible to a
@@ -539,7 +543,7 @@ static void pn_render_span(unsigned line, unsigned d0, unsigned d1, uint64_t ls,
         for (unsigned j = d0 >= 8 ? (d0 - 1) / 8 : 0; j < 32; ++j) {
             unsigned b = 8 * j;
             if (b + 2 >= d1) break;
-            if (!pre) pn_bg_slot(j + 2, false, b, d0, d1, draw_cur);
+            if (!pre) pn_bg_slot(j + 2, false, b, d0, d1, draw_cur, ls);
             if (b + 8 >= d0 && b + 8 < d1) pn_incx();
         }
     }
@@ -557,9 +561,9 @@ static void pn_render_span(unsigned line, unsigned d0, unsigned d1, uint64_t ls,
         }
     if (d0 <= 336 && d1 > 322) {
         bool draw_next = draw && (pre || line < 239);
-        pn_bg_slot(0, true, 320, d0, d1, draw_next);
+        pn_bg_slot(0, true, 320, d0, d1, draw_next, ls);
         if (d0 <= 328 && d1 > 328) pn_incx();
-        pn_bg_slot(1, true, 328, d0, d1, draw_next);
+        pn_bg_slot(1, true, 328, d0, d1, draw_next, ls);
         if (d0 <= 336 && d1 > 336) pn_incx();
     }
 }
@@ -726,6 +730,8 @@ static void pn_land(unsigned k)
         }
         break;
     default:
+        ppu.nat.vprev = ppu.v;
+        ppu.nat.vprev_at = ppu.nat.synced;
         ppu.v = value;
         ppu.vbus = value;
         break;
@@ -811,27 +817,44 @@ static inline void pn_min(uint64_t *best, uint64_t clock, uint64_t from)
     if (clock >= from && clock < *best) *best = clock;
 }
 
+/* The frame-relative events of a frame starting at clock b with x added
+ * lines: VBlank, the pre-render clear, the added lines' APU pause edges and
+ * the observation line. */
+static void pn_frame_events(uint64_t *best, uint64_t b, unsigned x, uint64_t from)
+{
+    pn_min(best, b + (241u + x) * PN_LINE + 1, from);      /* VBlank */
+    pn_min(best, b + (pn_lines() - 1u + x) * PN_LINE + 1, from);   /* pre-render clear */
+    if (x) {
+        /* hw_extra_timing.active (the APU pause) changes at these line
+         * starts; the APU's next tick-0 clock must see it. */
+        pn_min(best, b + 241u * PN_LINE, from);
+        pn_min(best, b + (241u + x) * PN_LINE, from);
+    }
+    if (hw_observe_line >= 0 && hw_observe_line < (int)pn_lines()) {
+        unsigned line = (unsigned)hw_observe_line;
+        pn_min(best, b + (uint64_t)(line <= 240 ? line : line + x) * PN_LINE, from);
+    }
+}
+
 static uint64_t pn_next_event(void)
 {
     uint64_t from = ppu.nat.synced, best = PN_NEVER;
-    unsigned next_extra = hw_extra_timing.extra_scanlines;
-    /* Before scanline 240 ends this frame's added lines are not decided:
-     * assume none (an early deadline only costs a service). */
-    unsigned extra = from - ppu.nat.frame_base >= 241u * PN_LINE ? pn_extra() : 0;
-    uint64_t bases[2] = { ppu.nat.frame_base, ppu.nat.frame_base + pn_frame_len(extra) - 1 };
-    for (unsigned f = 0; f < 2; ++f) {
-        uint64_t b = bases[f];
-        unsigned x = f ? next_extra : extra;
-        pn_min(&best, b + (241u + x) * PN_LINE + 1, from);      /* VBlank */
-        pn_min(&best, b + (pn_lines() - 1u + x) * PN_LINE + 1, from);   /* pre-render clear */
-        if (x) {
-            pn_min(&best, b + 241u * PN_LINE, from);
-            pn_min(&best, b + (241u + x) * PN_LINE, from);
-        }
-        if (hw_observe_line >= 0 && hw_observe_line < (int)pn_lines()) {
-            unsigned line = (unsigned)hw_observe_line;
-            pn_min(&best, b + (uint64_t)(line <= 240 ? line : line + x) * PN_LINE, from);
-        }
+    unsigned setting = hw_extra_timing.extra_scanlines;
+    /* Before scanline 240 ends, this frame's added lines are not decided:
+     * they will be the setting then (pn_line_end). Both the setting now and
+     * none are candidates, because the host can change it in between; an
+     * early deadline only costs a service, a late one would deliver the
+     * first pause edge (and with it the APU's freeze) a dot late. */
+    bool decided = from - ppu.nat.frame_base >= 241u * PN_LINE;
+    unsigned extra = decided ? pn_extra() : setting;
+    pn_frame_events(&best, ppu.nat.frame_base, extra, from);
+    if (!decided && extra) pn_frame_events(&best, ppu.nat.frame_base, 0, from);
+    /* The next frame: one clock shorter if it skips, so its events can only
+     * be late by assuming no skip; the setting can still change. */
+    for (unsigned k = 0; k < (decided || !extra ? 1u : 2u); ++k) {
+        uint64_t b = ppu.nat.frame_base + pn_frame_len(k ? 0 : extra) - 1;
+        pn_frame_events(&best, b, setting, from);
+        if (setting) pn_frame_events(&best, b, 0, from);
     }
     for (unsigned i = 0; i < PN_LANDS; ++i) pn_min(&best, ppu.nat.land_at[i], from);
     if (pn.irq_valid && pn.irq_at != PN_NEVER && pn.irq_at < from) pn.irq_valid = 0;
@@ -974,18 +997,22 @@ bool ppu_clock_cpu_tail(unsigned align)
     return !ppu_native_on && reference_ppu_clock_cpu_tail(align);
 }
 
-/* Cycles from tick 1 of the current cycle during which no sample tick (4 or
- * 7) can reach the deadline. */
+/* Cycles from tick 1 of the current cycle during which no service point can
+ * reach the deadline. An n-cycle interval covers the rest of this cycle, n-1
+ * whole cycles and tick 0 of the cycle after them (the access that ends it,
+ * hw_native_interval_run), so the last service point it covers is that tick
+ * 0 (base + n * tpc + 1), later than any sample tick of the cycle before.
+ * Covering it would move every effect of a deadline on that tick - VBlank's
+ * frame end, which the scheduler sees at the next instruction boundary - to
+ * the next sample, an instruction later than the dot machine puts it. */
 unsigned ppu_native_interval_limit(void)
 {
     if (!ppu_native_on) return reference_ppu_native_interval_limit();
     if (ppu_native_deadline == 0) pn_refresh_deadline();
-    /* The last sample an n-cycle interval covers is the IRQ tick (7, PAL 9)
-     * of its final cycle. */
-    unsigned tpc = pn_tpc(), irq = hw_pal() ? 9u : 7u;
+    unsigned tpc = pn_tpc();
     uint64_t deadline = ppu_native_deadline, base = hw.cycles * tpc;
-    if (deadline < base + irq + 1) return 0;
-    uint64_t n = (deadline - base - irq - 1) / tpc + 1;
+    if (deadline < base + 2 + tpc) return 0;
+    uint64_t n = (deadline - base - 2) / tpc;
     return n > UINT16_MAX ? UINT16_MAX : (unsigned)n;
 }
 
@@ -1093,15 +1120,33 @@ void ppu_write(uint16_t addr, uint8_t value)
     if (!ppu_native_on) { reference_ppu_write(addr, value); return; }
     HR_COUNT(++pn_hr_writes);
     uint64_t start = pn_access_master();
+    if ((addr & 7) == 0 && !hw_isolated) {
+        /* As on the reference (hw_ppu.c write_register): the register
+         * latches before the CPU drives the new byte, so for its first two
+         * master ticks t's nametable bits hold the bus's previous value. t
+         * only reaches v through the scroll copies, and the reference makes
+         * those at the end of a dot (dot 257's horizontal copy when dot 258
+         * starts), while a span here makes them at the dot's own clock: so
+         * the window is placed one PPU clock earlier. A copy inside it takes
+         * the old nametable and the next line is fetched from that one. */
+        unsigned step = pn_step();
+        pn_sync(pn_target(start - step));
+        ppu.t = (uint16_t)((ppu.t & 0x73ff) | ((hw.data_bus & 3) << 10));
+        pn_sync(pn_target(start + 2 - step));
+        ppu.t = (uint16_t)((ppu.t & 0x73ff) | ((value & 3) << 10));
+    }
     if (!hw_isolated) pn_sync(pn_target(start));
     uint64_t now = ppu.nat.synced;
     ppu.io_bus = value;
     pn_io_refresh(0xff);
     switch (addr & 7) {
     case 0: {
+        if (hw_isolated) ppu.t = (uint16_t)((ppu.t & 0x73ff) | ((value & 3) << 10));
         hw_clock_run_ticks(2);
         if (!hw_isolated) pn_sync(pn_target(pn_access_master()));
         unsigned old = ppu.bg_table | ppu.sprite_table << 1 | ppu.sprite16 << 2;
+        ppu.nat.tableprev = ppu.bg_table;
+        ppu.nat.tableprev_at = ppu.nat.synced;
         ppu.nmi_enable = (value & 0x80) != 0;
         ppu.inc32 = (value & 0x04) != 0;
         ppu.sprite16 = (value & 0x20) != 0;

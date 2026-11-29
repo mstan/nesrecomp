@@ -609,6 +609,18 @@ void hw_cycle_finish(bool instruction_done)
     } else {
         run_tick(hw.tick++);
     }
+#if NESRECOMP_PPU_NATIVE
+    /* An instruction can end here, and the scheduler then looks at
+     * hw_frame_done and hw_observe_hit. The dot machine has run every dot
+     * that starts on or before the tick just run (a register access ends
+     * past tick 0: $2000 writes at tick 2, reads at tick 7); the samples of
+     * run_tick_at only see dots before theirs. Bring a deadline on this tick
+     * in, so the frame ends at the same instruction boundary. */
+    if (ppu_native_on) {
+        uint64_t at = hw.cycles * (hw_pal() ? 16u : 12u) + hw.tick;
+        if (at >= ppu_native_deadline) ppu_native_service(at);
+    }
+#endif
 }
 
 bool hw_irq_line(void) { return hw.irq_line != 0; }
@@ -1044,6 +1056,11 @@ bool cyc_set_extra_scanlines(unsigned lines)
 {
     if (lines > 262 || (lines && !cyc_extra_scanlines_supported())) return false;
     hw_extra_timing.extra_scanlines = (uint16_t)lines;
+#if NESRECOMP_PPU_NATIVE
+    /* The native picture service's deadlines include the added lines' APU
+     * pause edges, computed from the setting: recompute them. */
+    ppu_native_deadline = 0;
+#endif
     return true;
 }
 
