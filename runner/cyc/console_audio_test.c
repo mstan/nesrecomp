@@ -9,6 +9,8 @@
  *   - Each model's step response against those sections simulated here.
  *   - The model changes only the audio: the machine's trace and hardware
  *     hashes are identical under both.
+ *   - Unobserved frames (cyc_audio_output_unobserved) produce no PCM and leave
+ *     the machine's hashes identical to an always-heard run.
  *
  *   cyc_console_audio_test [fds board fixtures dir]
  */
@@ -375,6 +377,63 @@ static void test_channel_mute(void)
     CHECK(!memcmp(hash[0], hash[1], sizeof(hash[0])));
 }
 
+static void test_unobserved_output(CycAudioSynthesis mode)
+{
+    /* Unobserved frames (rollback resimulation, fast forward, menu, mute):
+     * no PCM is produced while a source is set and the tone returns after,
+     * and the machine's hashes, including every tone-generator register,
+     * match a run that was always heard. */
+    make_cart(0);
+    uint64_t hash[2][12];
+    size_t samples_hidden = 0;
+    double rms_on = 0, rms_back = 0;
+    for (int run = 0; run < 2; run++) {
+        CHECK(cyc_load_ines(cart, sizeof(cart)));
+        cyc_set_console(CYC_CONSOLE_NES);
+        cyc_set_audio_synthesis(mode);
+        cyc_power_on(0);
+        cyc_run_power_on();
+        CHECK(cyc_audio_enable(RATE));
+        apu_write_reg(0x4015, 0x0D);
+        apu_write_reg(0x4000, 0xBF);
+        apu_write_reg(0x4002, 0x80);
+        apu_write_reg(0x4003, 0xF9);
+        apu_write_reg(0x4008, 0xFF);
+        apu_write_reg(0x400A, 0x40);
+        apu_write_reg(0x400B, 0xF8);
+        apu_write_reg(0x400C, 0x3F);
+        apu_write_reg(0x400E, 0x05);
+        apu_write_reg(0x400F, 0xF8);
+        for (int f = 0; f < 12; f++) {
+            if (run == 0) {
+                cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_HOST, f >= 4 && f < 8);
+                cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_REPLAY, f >= 6 && f < 7);
+            }
+            if (run == 0 && f >= 4 && f < 8) {
+                cyc_run_frame();
+                int16_t pcm[4096];
+                size_t n;
+                while ((n = cyc_audio_read(pcm, 4096)) > 0) samples_hidden += n;
+            } else {
+                double r = frame_rms();
+                if (run == 0 && f == 3) rms_on = r;
+                if (run == 0 && f == 11) rms_back = r;
+            }
+            size_t size = 0;
+            const uint8_t *apu_bytes = (const uint8_t *)apu_state_ptr(&size);
+            uint64_t h = 1469598103934665603ull;
+            for (size_t i = 0; i < size; i++) h = (h ^ apu_bytes[i]) * 1099511628211ull;
+            hash[run][f] = cyc_mem_state_hash() ^ (cyc_hw_state_hash() * 31) ^ (h * 131);
+        }
+        cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_HOST | CYC_AUDIO_UNOBSERVED_REPLAY, false);
+    }
+    cyc_set_audio_synthesis(CYC_AUDIO_SYNTH_LEGACY);
+    CHECK(samples_hidden < RATE / 60);   /* at most the partial sample/band delay already in flight */
+    CHECK(rms_on > 100.0);
+    CHECK(rms_back > rms_on * 0.5);
+    CHECK(!memcmp(hash[0], hash[1], sizeof(hash[0])));
+}
+
 int main(int argc, char **argv)
 {
     CHECK(cyc_audio_synthesis() == CYC_AUDIO_SYNTH_LEGACY);
@@ -384,6 +443,8 @@ int main(int argc, char **argv)
     test_synthesis();
     test_machine_unchanged();
     test_channel_mute();
+    test_unobserved_output(CYC_AUDIO_SYNTH_LEGACY);
+    test_unobserved_output(CYC_AUDIO_SYNTH_BAND_LIMITED);
     printf("cyc_console_audio_test: %u checks passed\n", checks);
     return 0;
 }

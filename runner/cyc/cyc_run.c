@@ -21,6 +21,10 @@ uint64_t  cyc_run_interp_rom_cycles;
 uint64_t  cyc_run_interp_ram_cycles;
 uint64_t  cyc_run_interp_prg_ram_cycles;
 uint64_t  cyc_run_interp_other_cycles;
+uint64_t  cyc_run_overlay_interp_cycles;
+uint64_t  cyc_run_overlay_interp_instructions;
+uint64_t  cyc_run_interp_rom_instructions;
+uint64_t  cyc_run_interp_ram_instructions;
 
 /* An instruction start from $6000 up that no compiled view covers:
  * cartridge RAM (the FDS PRG RAM, MMC5 RAM windows) or ROM mapped below
@@ -51,13 +55,13 @@ void cyc_run_power_on(void) {
 
 void (*cyc_run_observer)(void);
 
-static bool run_until_stop(void);
+static void run_until_stop(void);
 
 void cyc_run_frame(void) {
     hw_frame_done = hw_frame_end_hit = false;
     if (cpu.power_on) cpu_power_on_sequence();
     for (;;) {
-        if (!run_until_stop()) exit(EXIT_FAILURE);
+        run_until_stop();
         if (!hw_observe_hit) break;
         /* An observation point: look, then go on unless the frame also
          * ended (an OAM DMA can carry the CPU from scanline 240 into VBlank). */
@@ -78,8 +82,12 @@ void cyc_run_frame(void) {
 }
 
 /* One dispatch at an instruction boundary: recompiled ROM code, a compiled
- * RAM view, or the interpreter. */
-static bool dispatch(void) {
+ * RAM view, or the interpreter. Every boundary has a path: a cartridge overlay
+ * whose bytes no validated native view covers runs on the interpreter over
+ * the modified image, which reads the bytes as they are now. That fallback is
+ * counted (cyc_run_overlay_interp_*) and announced once; it never stops the
+ * game, because writing the loaded image is a valid mod operation. */
+static void dispatch(void) {
     int view;
     {
         if (cpu.jammed) {
@@ -115,14 +123,12 @@ static bool dispatch(void) {
             cyc_ramview_stats.native_cycles += took;
         } else {
             uint16_t pc = cpu.pc;
-            if (cyc_run_native && (hw_prg_modified || hw_prg_data_modified) && hw_prg_is_rom(pc)) {
-                /* Applying an image overlay is valid. Executing bytes that
-                 * have no checked native view is a separate coverage gap. */
+            bool overlay = cyc_run_native && hw_prg_modified && hw_prg_is_rom(pc);
+            if (overlay && !cyc_run_overlay_interp_instructions)
                 fprintf(stderr, "[native coverage] cartridge overlay has no validated native view: "
-                        "pc=$%04X prg_bank=%u interpreter_rom_cycles=%llu\n",
+                        "pc=$%04X prg_bank=%u interpreter_rom_cycles=%llu; running the interpreter "
+                        "over the modified image (counted)\n",
                         pc, hw_prg_bank4(pc), (unsigned long long)cyc_run_interp_rom_cycles);
-                return false;
-            }
             uint64_t before = cyc_cycle_count();
             bool ram = pc < 0x2000 || is_prg_ram(pc);
             if (cyc_run_miss && hw_prg_is_rom(pc)) cyc_run_miss[cyc_run_miss_index(pc)]++;
@@ -135,16 +141,21 @@ static bool dispatch(void) {
             if (ram) cyc_ramview_interp(pc);
             cpu_interp_step();
             uint64_t took = cyc_cycle_count() - before;
+            if (hw_prg_is_rom(pc)) ++cyc_run_interp_rom_instructions;
+            else if (ram) ++cyc_run_interp_ram_instructions;
             if (pc < 0x2000) cyc_run_interp_ram_cycles += took;
             else if (hw_prg_is_rom(pc)) cyc_run_interp_rom_cycles += took;
             else if (is_prg_ram(pc)) cyc_run_interp_prg_ram_cycles += took;
             else cyc_run_interp_other_cycles += took;
+            if (overlay) {
+                cyc_run_overlay_interp_cycles += took;
+                ++cyc_run_overlay_interp_instructions;
+            }
         }
     }
-    return true;
 }
 
-static bool run_until_stop(void) {
+static void run_until_stop(void) {
     while (!hw_frame_done) {
         /* Mod hook sites (cyc_hooks.h): the callbacks run at the boundary
          * before the site's instruction, whichever path would run it; the
@@ -158,10 +169,9 @@ static bool run_until_stop(void) {
                 continue;
             }
         }
-        if (!dispatch()) return false;
+        dispatch();
         cyc_hook_passed = -1;
     }
-    return true;
 }
 
 /* A mod's isolated call (cyc_mod.c): run until the routine returns to stop_pc
@@ -181,7 +191,7 @@ int cyc_run_isolated(uint16_t stop_pc, uint8_t entry_s) {
                 continue;
             }
         }
-        if (!dispatch()) return CYC_MOD_FAIL_NATIVE;
+        dispatch();
         cyc_hook_passed = -1;
     }
     return 0;

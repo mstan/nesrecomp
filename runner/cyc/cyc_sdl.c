@@ -1480,16 +1480,19 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #endif
     if(!gpu_texture)pic=picture(&w,&h);
 #ifdef CYC_WITH_RECOMP_UI
-    /* Rewind captures refresh their exact preview above the presentation step.
-     * A paused menu also needs the current preview. Ordinary GPU presents do
-     * not need a second CPU composition of the same frame. */
-    if(gpu_texture){
-        if(menu_open()){
+    /* The rewind/save-state preview is downscaled only when something will
+     * keep it: a rewind capture refreshes it just before the snapshot (frame
+     * loop, when cyc_state_ui_capture_due), opening the state browser
+     * refreshes it, and while a menu or the browser is open (a save there
+     * takes the live preview) every present refreshes it. Ordinary presents
+     * between captures do no thumbnail work, CPU or GPU path. */
+    if(menu_open()){
+        if(gpu_texture){
             int preview_w,preview_h;
             const uint32_t *preview=state_picture(&preview_w,&preview_h);
             cyc_state_ui_picture(preview,preview_w,preview_h);
-        }
-    }else cyc_state_ui_picture(pic,w,h);
+        }else cyc_state_ui_picture(pic,w,h);
+    }
 #endif
     if (!ensure_texture(w, h)) return;
 #ifndef CYC_WITH_RECOMP_UI
@@ -2067,7 +2070,14 @@ int cyc_sdl_main(const char *title_in, int scale)
                 cyc_replay_frame_begin(phys, logical, buttons);
             }
             }
+            cyc_audio_output_unobserved(CYC_AUDIO_UNOBSERVED_HOST,
+                (fast || open || inactive || s_review_paused || !s_set.audio_enabled) &&
+                !cyc_session_audio_consumers());
+            /* Fast-forward presents about one frame per display period: frames
+             * run well before the next present is due are not drawn. */
             s_pace_frame_start = SDL_GetPerformanceCounter();
+            cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_HOST, fast && !s_uncapped &&
+                s_pace_frame_start - shown < frame_ticks / 2);
             cyc_session_frame_begin();
             /* The last picture's remaining in-between pictures while this
              * frame runs on the emulation thread (see ib_present). */

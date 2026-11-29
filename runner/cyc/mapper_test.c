@@ -17,6 +17,8 @@ bool cyc_debug_peek(uint16_t addr, uint8_t *value) { (void)addr; *value = 0; ret
 uint8_t hw_code_watch[HW_CODE_BYTES];
 static void no_code_write(unsigned phys, uint8_t value) { (void)phys; (void)value; }
 void (*hw_code_write)(unsigned phys, uint8_t value) = no_code_write;
+/* Bank switches refresh the native cursor's ROM pointers (hw_mapper.c). */
+HwNativeInterval hw_native_interval;
 
 static uint8_t prg[0x80000], chr[0x80000];
 static unsigned checks;
@@ -1011,8 +1013,91 @@ static void test_variants(void)
 #include "sunsoft_test.inc"
 #include "namco_test.inc"
 
+/* Native-interval deadlines (hw_cart_native_deadline): after arming each
+ * CPU-clocked IRQ counter, the stated number of clocks must pass without
+ * /IRQ, and for the cycle-exact counters the very next clock asserts it. */
+static void deadline_write(uint16_t addr, uint8_t value) { hw_cart_cpu_write(addr, value); }
+static bool deadline_arm(int mapper, unsigned t)
+{
+    uint8_t lo = (uint8_t)(t * 37u + 5u);
+    switch (mapper) {
+    case 69: deadline_write(0x8000, 0x0e); deadline_write(0xa000, lo); deadline_write(0x8000, 0x0f);
+             deadline_write(0xa000, (uint8_t)(t & 3)); deadline_write(0x8000, 0x0d); deadline_write(0xa000, 0x81); return true;
+    case 21: deadline_write(0xf000, lo); deadline_write(0xf002, (uint8_t)(lo >> 4));
+             deadline_write(0xf004, (uint8_t)(0x02 | (t & 1 ? 4 : 0))); return (t & 1) != 0;
+    case 24: deadline_write(0xf000, lo); deadline_write(0xf001, (uint8_t)(0x02 | (t & 1 ? 4 : 0))); return (t & 1) != 0;
+    case 85: deadline_write(0xe008, lo); deadline_write(0xf000, (uint8_t)(0x02 | (t & 1 ? 4 : 0))); return (t & 1) != 0;
+    case 19: deadline_write(0x5000, lo); deadline_write(0x5800, (uint8_t)(0xf0 | (t & 0x0f))); return true;
+    case 65: deadline_write(0x9005, (uint8_t)(t & 3)); deadline_write(0x9006, lo); deadline_write(0x9004, 0);
+             deadline_write(0x9003, 0x80); return true;
+    case 67: deadline_write(0xc800, (uint8_t)(t & 3)); deadline_write(0xc800, lo); deadline_write(0xd800, 0x10); return true;
+    case 18: deadline_write(0xe000, lo); deadline_write(0xe001, (uint8_t)(lo >> 4)); deadline_write(0xe002, (uint8_t)t);
+             deadline_write(0xe003, 0); deadline_write(0xf000, 0);
+             deadline_write(0xf001, (uint8_t)(1 | ((t % 4) == 1 ? 8 : (t % 4) == 2 ? 4 : (t % 4) == 3 ? 2 : 0))); return true;
+    case 16: deadline_write(0x800b, lo); deadline_write(0x800c, (uint8_t)(t & 3)); deadline_write(0x800a, 1); return true;
+    case 40: deadline_write(0x8000, 0); deadline_write(0xa000, 0); return true;
+    case 73: deadline_write(0x8000, lo); deadline_write(0x9000, (uint8_t)(lo >> 4)); deadline_write(0xa000, 0x0f);
+             deadline_write(0xb000, (uint8_t)(t & 1 ? 0x0f : 0x0e)); deadline_write(0xc000, (uint8_t)(0x02 | (t & 2 ? 4 : 0)));
+             return true;
+    }
+    return false;
+}
+static void deadline_ack(int mapper)
+{
+    switch (mapper) {
+    case 69: deadline_write(0x8000, 0x0d); deadline_write(0xa000, 0); break;
+    case 21: deadline_write(0xf006, 0); deadline_write(0xf004, 0); break;
+    case 24: deadline_write(0xf002, 0); deadline_write(0xf001, 0); break;
+    case 85: deadline_write(0xf008, 0); deadline_write(0xf000, 0); break;
+    case 19: deadline_write(0x5800, 0); break;
+    case 65: deadline_write(0x9004, 0); deadline_write(0x9003, 0); break;
+    case 67: deadline_write(0x8000, 0); deadline_write(0xd800, 0); break;
+    case 18: deadline_write(0xf001, 0); break;
+    case 16: deadline_write(0x800a, 0); break;
+    case 40: deadline_write(0x8000, 0); break;
+    case 73: deadline_write(0xd000, 0); deadline_write(0xc000, 0); break;
+    }
+}
+static void test_native_deadlines(void)
+{
+    static const int boards[] = { 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73 };
+    for (unsigned b = 0; b < sizeof(boards) / sizeof(boards[0]); ++b) {
+        int mapper = boards[b];
+        cart(mapper, 128, 128);
+        CHECK(hw_cart.watch_cpu && hw_cart_native_decline() == NULL);
+        CHECK(hw_cart_native_deadline() == 65535);   /* nothing armed */
+        for (unsigned t = 0; t < 48; ++t) {
+            bool exact = deadline_arm(mapper, t);
+            hw.cycles += 2;   /* past any write-cycle skip */
+            unsigned d = hw_cart_native_deadline();
+            CHECK(d < 65535);
+            for (unsigned k = 0; k < d; ++k) { ++hw.cycles; hw_cart_cpu_clock(); CHECK(!hw_cart_irq()); }
+            unsigned more = 0;
+            while (!hw_cart_irq() && more < 300000) { ++hw.cycles; hw_cart_cpu_clock(); ++more; }
+            CHECK(hw_cart_irq());
+            if (exact && more != 1) fprintf(stderr, "mapper %d t=%u: deadline %u, IRQ %u clocks later\n", mapper, t, d, more);
+            CHECK(!exact || more == 1);
+            CHECK(hw_cart_native_deadline() == 0);   /* asserted */
+            deadline_ack(mapper);
+            hw.cycles += 2;
+        }
+    }
+    static const int declined[] = { 5, 48, 64, 118, 119, 153, 157, 158 };
+    for (unsigned b = 0; b < sizeof(declined) / sizeof(declined[0]); ++b) {
+        hw_cart.mapper = (uint16_t)declined[b];
+        CHECK(hw_cart_native_decline() != NULL);
+    }
+    /* The RAM Adapter states deadlines (cyc_fds_board_test checks them); it
+     * declines only for an anchor not compiled observed (native interval probe). */
+    hw_cart.mapper = 20;
+    CHECK(hw_cart_native_decline() == NULL);
+    cart(2, 128, 8);
+    CHECK(hw_cart_native_decline() == NULL && hw_cart_native_deadline() == 65535);
+}
+
 int main(void)
 {
+    test_native_deadlines();
     cart(0, 32, 8);
     prg_banks(0, 1, 2, 3);
     chr_bank(0, 0, 8);

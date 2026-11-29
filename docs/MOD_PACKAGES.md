@@ -46,8 +46,11 @@ read-only and remains the recompilation input. Patched instructions still need
 native execution coverage; an accepted overlay is not proof of that coverage.
 Native guards retain unchanged compiled chunks. If execution reaches modified
 ROM without a validated native view, the runtime reports its PC and PRG bank
-and stops before interpreting it. A native hook or provider can supply that
-missing behavior without rejecting the underlying cartridge or RAM write.
+once and runs those instructions on the interpreter over the modified image,
+counting them (`cyc_run_overlay_interp_*`); the game keeps running. Data-only
+overlays and cheat read substitutions keep native clock intervals: native ROM
+reads take the live byte. A native hook or provider can still supply faster
+behavior without rejecting the underlying cartridge or RAM write.
 The local cache reference persists independently of the download path, so the
 original ZIP can be removed after import. Input expansion is bounded across
 three ZIP levels (256 MiB, 4096 entries) and staging is removed on failure.

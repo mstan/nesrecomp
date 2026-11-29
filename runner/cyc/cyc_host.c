@@ -175,6 +175,9 @@
 
 #ifndef CYC_ORACLE
 #include "cyc_diagnostics.h"
+#ifndef CYC_ORACLE
+#include "cyc_path_report.h"
+#endif
 #include "cyc_hooks.h"
 #include "cyc_mod.h"
 #include "cyc_ramview.h"
@@ -1489,6 +1492,15 @@ session_restart:
         NesFdsHleAnchor anchor = hle_anchor(bios_path, crc);
         hle_core.id_check = anchor.id_check;
         hle_core.id_pointer = anchor.id_pointer;
+        /* The anchor's fetch and operand read must be compiled as observed
+         * bus cycles for native intervals to run around them. */
+        {
+            unsigned seen = 0;
+            for (unsigned i = 0; i < cyc_native_observed_read_count; ++i)
+                seen += cyc_native_observed_reads[i] == anchor.id_check ||
+                        cyc_native_observed_reads[i] == (uint16_t)(anchor.id_check + 1);
+            hle_core.id_check_observed = anchor.id_check && seen == 2;
+        }
         hle_req.is_fds = true;
         hle_req.have_anchor = anchor.id_check != 0;
         hle_req.sides = cyc_fds_side_count();
@@ -1553,6 +1565,8 @@ session_restart:
         cyc_diagnostics_note("image %08X accepted; not the compiled image, running the cycle interpreter", cyc_prg_hash());
         fprintf(stderr, "accepted image %08X is not the image this build compiled; running on the cycle-accurate interpreter\n",
                 cyc_prg_hash());
+        cyc_path_report_fallback("alternate image %08X (compiled %08X): the whole run is interpreted",
+                                 cyc_prg_hash(), cyc_native_prg_hash);
     }
 #endif
     /* Windowed cartridges use the same save convention as disk games.
@@ -1677,6 +1691,9 @@ session_restart:
         fprintf(stderr, "--replay-video: invalid geometry\n"); return 2;
     }
     cyc_diagnostics_note("game presentation ready");
+    /* Providers are settled (netplay chose its profile above): report them
+     * before frame 0, in the session log of every build. */
+    cyc_path_report_print(stdout, "startup");
 
 #endif
 
@@ -1964,6 +1981,11 @@ session_restart:
                    (double)cyc_run_interp_other_cycles * pct);
         printf("\n");
     }
+    if (cyc_run_overlay_interp_instructions)
+        printf("  overlay fallback: %llu instructions (%llu cycles) of the modified cartridge image ran on the "
+               "interpreter (no validated native view)\n",
+               (unsigned long long)cyc_run_overlay_interp_instructions,
+               (unsigned long long)cyc_run_overlay_interp_cycles);
     if (cyc_native_ram_view_count)
         printf("  ram views: %u compiled (%u usable here), %llu entries, %llu validated, %llu rejected, "
                "%llu invalidated by stores, %llu block exits after code stores, %llu RAM instructions interpreted\n",
@@ -2071,6 +2093,7 @@ int main(int argc, char **argv)
     cyc_diagnostics_startup();
 #endif
     int result = host_main(argc, argv);
+    cyc_path_report_print(stdout, "exit");
     cyc_diagnostics_exit(result);
     return result;
 }

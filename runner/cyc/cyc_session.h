@@ -64,6 +64,9 @@ void cyc_session_game_input(const uint32_t *buttons, unsigned seats);
 unsigned cyc_session_audio_rate(unsigned fallback);
 /* rate is the actual producer/device rate, including negotiated SDL changes. */
 void cyc_session_audio_mix(int16_t *samples, size_t count, unsigned rate);
+/* True while a PCM overlay consumes every produced sample (see cyc_core.h
+ * cyc_audio_output_unobserved). */
+bool cyc_session_audio_consumers(void);
 void cyc_session_event(const void *event, int player);
 /* After every frame: a new picture to present, then the game's frame_end. */
 void cyc_session_frame_end(void);

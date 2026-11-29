@@ -20,8 +20,9 @@ void cpu_power_on(void) {
  * the level of the (inverted) /NMI pin. A change from released to asserted
  * between two samples latches a pending NMI, which the next poll sees even if
  * the line has been released again by then. */
+void hw_ring_nmi_edge(void);   /* hw_machine.c: the event ring's NMI_EDGE */
 void cpu_nmi_input(bool asserted) {
-    if (asserted && !cpu.nmi_input) cpu.nmi_edge = 1;
+    if (asserted && !cpu.nmi_input) { cpu.nmi_edge = 1; hw_ring_nmi_edge(); }
     cpu.nmi_input = asserted;
 }
 
@@ -98,6 +99,27 @@ void cpu_jam_cycle(void) {
 static bool native_wait_active = true;
 static uint64_t wait_cycles, wait_iterations, wait_spans;
 static uint64_t wait_attempts[3], wait_entries[3];
+/* Why a recognized candidate did not become a native wait. Host-only
+ * observation totals: never serialized, never in netplay identity. */
+enum { WD_SESSION, WD_PC, WD_INTERVALS, WD_ISOLATED, WD_TRACE, WD_RAM_POLICY, WD_PRG_MODIFIED,
+       WD_INTERRUPT, WD_EXITING, WD_MMC1_CHR_SPLIT, WD_HOOK_SITE, WD_N };
+static const char *const wait_decline_names[WD_N] = { "session_policy", "pc_bounds", "intervals_disabled",
+    "isolated", "trace", "ram_read_policy", "prg_modified", "interrupt_pending", "exiting",
+    "mmc1_chr_split", "hook_site" };
+static uint64_t wait_declines[3][WD_N];
+static inline bool wait_decline(unsigned kind, unsigned reason) { ++wait_declines[kind][reason]; return true; }
+/* The admission rules every native wait shares, in their original order. */
+static bool wait_common_declined(unsigned kind, uint16_t pc, unsigned last_low, bool ram_policy)
+{
+    if (!native_wait_active) return wait_decline(kind, WD_SESSION);
+    if ((pc & 0xffu) > last_low || pc < 0x8000) return wait_decline(kind, WD_PC);
+    if (!hw_native_interval.enabled) return wait_decline(kind, WD_INTERVALS);
+    if (hw_isolated) return wait_decline(kind, WD_ISOLATED);
+    if (cyc_trace_enabled) return wait_decline(kind, WD_TRACE);
+    if (ram_policy && cyc_cpu_ram_read_policy) return wait_decline(kind, WD_RAM_POLICY);
+    if (cpu.do_nmi | cpu.do_irq | cpu.do_reset) return wait_decline(kind, WD_INTERRUPT);
+    return false;
+}
 static void wait_report(void) {
     if (getenv("NESRECOMP_WAIT_REPORT"))
         fprintf(stderr, "native_wait: cycles=%llu iterations=%llu spans=%llu jump_attempts=%llu poll_attempts=%llu copy_attempts=%llu jump_entries=%llu poll_entries=%llu copy_entries=%llu\n",
@@ -118,10 +140,7 @@ static void wait_attempt(unsigned kind) {
 void cpu_native_wait_jump(uint16_t pc, uint8_t high)
 {
     wait_attempt(0);
-    if (!native_wait_active || (pc & 0xffu) > 0xfdu || pc < 0x8000 || !hw_native_interval.enabled ||
-        hw_isolated || cyc_trace_enabled ||
-        hw_prg_modified || hw_prg_data_modified ||
-        (cpu.do_nmi | cpu.do_irq | cpu.do_reset)) return;
+    if (wait_common_declined(0, pc, 0xfdu, false)) return;
     /* The compiler excludes immutable declared hook sites. No registers or
      * flags change, and no RAM operand observer is involved in a JMP-self. */
     ++wait_entries[0];
@@ -151,17 +170,14 @@ void cpu_native_wait_jump(uint16_t pc, uint8_t high)
 static bool native_wait_poll(uint16_t pc, uint8_t zp, uint8_t tail, uint8_t branch)
 {
     wait_attempt(1);
-    if (!native_wait_active || (pc & 0xffu) > 0xfbu || pc < 0x8000 || !hw_native_interval.enabled ||
-        hw_isolated || cyc_trace_enabled || cyc_cpu_ram_read_policy ||
-        hw_prg_modified || hw_prg_data_modified ||
-        (cpu.do_nmi | cpu.do_irq | cpu.do_reset) ||
-        (branch==0x10 ? (hw.ram[zp]&0x80)!=0 : hw.ram[zp]!=0)) return false;
+    if (wait_common_declined(1, pc, 0xfbu, true)) return false;
+    if (branch==0x10 ? (hw.ram[zp]&0x80)!=0 : hw.ram[zp]!=0) return !wait_decline(1, WD_EXITING);
     if (hw_cart.mapper==1 && (hw_cart.m.ctrl&0x10) &&
-        ((hw_cart.m.chr0^hw_cart.m.chr1)&0x1c)) return false;
+        ((hw_cart.m.chr0^hw_cart.m.chr1)&0x1c)) return !wait_decline(1, WD_MMC1_CHR_SPLIT);
     if (cyc_hooks_armed)
         for (uint32_t i=0;i<cyc_native_hook_site_count;++i)
             if (cyc_native_hook_sites[i].addr==pc ||
-                cyc_native_hook_sites[i].addr==(uint16_t)(pc+2)) return false;
+                cyc_native_hook_sites[i].addr==(uint16_t)(pc+2)) return !wait_decline(1, WD_HOOK_SITE);
     ++wait_entries[1];
     for (;;) {
         hw_native_flush();
@@ -207,17 +223,15 @@ bool cpu_native_wait_zero_poll(uint16_t pc, uint8_t zp, uint8_t tail)
 bool cpu_native_wait_copy_poll(uint16_t pc, uint8_t zp)
 {
     wait_attempt(2);
-    if (!native_wait_active || (pc&0xffu)>0xf7u || pc<0x8000 || !hw_native_interval.enabled ||
-        hw_isolated || cyc_trace_enabled || cyc_cpu_ram_read_policy ||
-        hw_prg_modified || hw_prg_data_modified ||
-        (cpu.do_nmi|cpu.do_irq|cpu.do_reset) || hw.ram[zp]) return false;
+    if (wait_common_declined(2, pc, 0xf7u, true)) return false;
+    if (hw.ram[zp]) return !wait_decline(2, WD_EXITING);
     if (hw_cart.mapper==1 && (hw_cart.m.ctrl&0x10) &&
-        ((hw_cart.m.chr0^hw_cart.m.chr1)&0x1c)) return false;
+        ((hw_cart.m.chr0^hw_cart.m.chr1)&0x1c)) return !wait_decline(2, WD_MMC1_CHR_SPLIT);
     if (cyc_hooks_armed)
         for (uint32_t i=0;i<cyc_native_hook_site_count;++i) {
             uint16_t at=cyc_native_hook_sites[i].addr;
             if (at==pc || at==(uint16_t)(pc+1) ||
-                at==(uint16_t)(pc+3) || at==(uint16_t)(pc+5)) return false;
+                at==(uint16_t)(pc+3) || at==(uint16_t)(pc+5)) return !wait_decline(2, WD_HOOK_SITE);
         }
     ++wait_entries[2];
     for (;;) {
@@ -255,6 +269,42 @@ bool cpu_native_wait_copy_poll(uint16_t pc, uint8_t zp)
     }
 }
 #endif
+
+#include "cyc_headroom.h"
+#if NESRECOMP_HEADROOM_COUNTERS
+void hr_wait_print(void)
+{
+#if NESRECOMP_NATIVE_WAIT_LOOPS
+    static const char *const kinds[3] = { "jump", "poll", "copy" };
+    hr_print("HR_wait built=1 active=%u cycles=%llu iterations=%llu spans=%llu\n", (unsigned)native_wait_active,
+             (unsigned long long)wait_cycles, (unsigned long long)wait_iterations, (unsigned long long)wait_spans);
+    for (unsigned k = 0; k < 3; ++k) {
+        hr_print("HR_wait_%s attempts=%llu entries=%llu", kinds[k], (unsigned long long)wait_attempts[k],
+                 (unsigned long long)wait_entries[k]);
+        for (unsigned r = 0; r < WD_N; ++r)
+            if (wait_declines[k][r]) hr_print(" decline_%s=%llu", wait_decline_names[r], (unsigned long long)wait_declines[k][r]);
+        hr_print("\n");
+    }
+#else
+    hr_print("HR_wait built=0 active=0 cycles=0 iterations=0 spans=0 decline=reference_build\n");
+#endif
+}
+#endif
+void cyc_native_wait_stats(CycNativeWaitStats *out)
+{
+    memset(out, 0, sizeof *out);
+#if NESRECOMP_NATIVE_WAIT_LOOPS
+    out->built = true;
+    out->active = native_wait_active;
+    out->cycles = wait_cycles;
+    out->iterations = wait_iterations;
+    out->spans = wait_spans;
+    for (unsigned i = 0; i < 3; ++i) {
+        out->attempts += wait_attempts[i];
+        out->entries += wait_entries[i];
+    }
+#endif
+}
 
 bool cyc_native_wait_available(void)
 {

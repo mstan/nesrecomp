@@ -425,6 +425,40 @@ typedef struct {
 #if NESRECOMP_PPU_FRAME
     uint16_t frame_sprites[256],frame_sprite_line;
 #endif
+#if NESRECOMP_PPU_NATIVE
+    /* The native service's CPU-visible state (hw_ppu_native.inc). Time is
+     * a PPU clock index derived from the master clock; nothing here is
+     * stepped per dot. Presentation scratch is in hw_ppu_raster. */
+    struct {
+        uint64_t synced;          /* next clock index whose effects are not applied */
+        uint64_t frame_base;      /* clock index of this frame's (line 0, dot 0) */
+        uint64_t s0_at, ovf_at;   /* clock index from which $2002 sees the flag */
+        uint64_t land_at[5];      /* pending $2001 mask, emphasis, $2005, $2006, $2001 fetch */
+        uint16_t land_value[5];
+        uint8_t  land_half;       /* $2005: the write was the second (Y) half */
+        uint16_t extra;           /* scanlines added after 240 this frame (0-262) */
+        uint8_t  vblank_done, vblank_suppress;
+        uint8_t  a12;             /* the A12 level last offered to the cartridge */
+        /* A background fetch puts the low address byte out one dot before
+         * the read (the octal latch) and the rest on the read dot. The value
+         * of v before the last $2006 copy (and the clock it landed on), and
+         * of the pattern table before the last $2000 write, give the earlier
+         * dot's half when a change lands on a read dot. */
+        uint64_t vprev_at, tableprev_at;
+        uint16_t vprev;
+        uint8_t  tableprev;
+        /* Objects for the line being displayed (cur) and the next (next):
+         * attributes, X and the pattern row fetched at dots 257-320. */
+        uint8_t  cur_n, next_n, cur_s0, next_s0;
+        uint8_t  cur_attr[8], cur_x[8], cur_lo[8], cur_hi[8];
+        uint8_t  next_attr[8], next_x[8], next_lo[8], next_hi[8];
+        /* Opacity of the (up to three) background tiles under sprite 0. */
+        uint8_t  cur_s0k, next_s0k, cur_s0m[3], next_s0m[3];
+        uint8_t  mode;            /* 1: the cartridge can be served natively */
+        uint8_t  active;          /* 1: the native service runs now (else the reference) */
+        uint8_t  phase0;          /* PAL: the PPU divider phase at power-on */
+    } nat;
+#endif
 } HwPpu;
 
 extern HwPpu ppu;
@@ -451,8 +485,54 @@ void    ppu_native_interval_run(unsigned cycles, unsigned align);
 void    frame_ppu_ticks(unsigned first, unsigned end);
 void    frame_ppu_mapper_changed(void);
 #endif
+#if NESRECOMP_PPU_NATIVE
+/* The native picture service. ppu_native_on is fixed per power-on/load; when
+ * false the reference dot machine runs (a counted fallback). The machine
+ * calls ppu_native_service(A) at its sample ticks once the master tick A
+ * (hw.cycles * 12 + tick) reaches ppu_native_deadline. */
+extern bool     ppu_native_on;
+extern uint64_t ppu_native_deadline;
+void     ppu_native_service(uint64_t master);
+/* Bring the PPU to the current machine time (outside a CPU access), for
+ * observers: state hashes, save states, snapshots, Zapper reads. */
+void     ppu_native_observe(void);
+/* Before/after a CPU write that may reach the cartridge's registers. */
+void     ppu_native_cart_write(uint16_t addr, bool after);
+/* Presentation scratch (tile buffers, raster cursor). Saved as chunk PICR and
+ * carried by in-process snapshots; it never feeds CPU-visible state. */
+typedef struct {
+    uint64_t synced;              /* clock index the picture has been drawn to */
+    uint8_t  on;                  /* this frame is drawn */
+    uint8_t  cur;                 /* which tile[] row is the displayed line's */
+    uint8_t  nt, at, lo;          /* background fetch step latches */
+    uint8_t  fill;                /* palette of the last reload: the shifter's fill */
+    uint8_t  pipe_shift, pipe_pending, head_valid;
+    uint64_t loaded[2];           /* tile slots reloaded, per row */
+    uint8_t  tile[2][34][4];      /* per line: pattern lo, hi, palette */
+    /* The background shifter window frozen when rendering stopped, and what
+     * of it the line after a late restart shows in its unloaded slots. */
+    uint8_t  pipe[16], head[16];  /* palette << 2 | color */
+} HwPpuRaster;
+extern HwPpuRaster hw_ppu_raster;
+#endif
 unsigned hw_native_interval_limit(void);
 void    hw_native_interval_run(unsigned cycles);
+/* Native OAM DMA (hw_machine.c): a $4014 transfer's steady get/put stretches
+ * run as one store operation across a device interval. OAM stores are plain
+ * writes only between the post-render and pre-render lines; the window is in
+ * CPU cycles from tick 1. Begin snapshots the CPU I/O latch; commit stores the
+ * bytes and replays the latch exactly as $2004 writes 6 dots apart would leave
+ * it (first store `first` dots into the `dots`-long interval). */
+/* The transfer's store window and latch replay are defined on the dot-machine
+ * PPU selections. Under the native picture service the transfer stays on the
+ * coupled clock (counted as HR_oam_dma full_not_built) until it has its own
+ * window there; the service removes most of that clock's cost by itself. */
+#ifndef NESRECOMP_NATIVE_OAM_DMA
+#define NESRECOMP_NATIVE_OAM_DMA (!NESRECOMP_PPU_NATIVE)
+#endif
+unsigned ppu_oam_store_window(void);
+void    ppu_oam_store_begin(void);
+void    ppu_oam_store_commit(const uint8_t *values, unsigned count, unsigned first, unsigned dots);
 uint8_t ppu_read(uint16_t addr);
 void    ppu_write(uint16_t addr, uint8_t value);
 /* /NMI as the PPU drives it (active high here). */
@@ -482,6 +562,8 @@ HW_ALWAYS_INLINE void apu_clock(void)
 HW_ALWAYS_INLINE void apu_clock(void) { apu_cycle(); }
 #endif
 bool    apu_native_interval_ready(void);
+/* The same readiness for a device interval inside a sprite DMA. */
+bool    apu_native_transfer_ready(void);
 bool    apu_native_masked_irq_ready(void);
 unsigned apu_native_interval_limit(unsigned cycles);
 void    apu_native_interval_run(unsigned cycles);
@@ -495,6 +577,18 @@ void    apu_write(uint16_t addr, uint8_t value);
 uint8_t apu_read_status(void);
 uint8_t apu_read_controller(int port);
 bool    hw_oam_dma_active(void);
+/* Sprite DMA phase for the native transfer: none, start/alignment (halt
+ * cycles before the first get), a sample DMA pending or realigning after one,
+ * or steady get/put alternation (hw_machine.c runs that natively). */
+enum { APU_OAM_NONE, APU_OAM_START, APU_OAM_DMC, APU_OAM_STEADY };
+unsigned apu_oam_transfer_status(uint8_t *page);
+/* Plan up to `cycles` steady transfer cycles from `ram` (internal RAM, the
+ * page below $2000): updates the transfer's index/value/end, never apu.put.
+ * Returns the cycles consumed; stores[] receives the $2004 values in order,
+ * *first the cycle (1-based) of the first store, *bus the last bus value and
+ * *read whether the last cycle was a get. */
+unsigned apu_oam_transfer_run(unsigned cycles, const uint8_t *ram, uint8_t *stores, unsigned *count,
+                              unsigned *first, uint8_t *bus, bool *read);
 
 /* DMAs, in CPU cycle order. */
 bool    dma_wants_cycle(void);

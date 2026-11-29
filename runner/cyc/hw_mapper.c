@@ -462,11 +462,19 @@ static void mmc3_ppu_addr_at(uint16_t vbus,uint64_t cycle)
 }
 
 static void mmc3_ppu_addr(uint16_t vbus) { mmc3_ppu_addr_at(vbus,hw.cycles); }
-#if NESRECOMP_PPU_FRAME
+#if NESRECOMP_PPU_FRAME || NESRECOMP_PPU_NATIVE
+/* An A12 transition timestamped by the native picture service, which
+ * offers it at catch-up time rather than on the dot. */
 void hw_cart_picture_addr(uint16_t address,uint64_t cycle)
 {
-    if(hw_cart.mapper==4) mmc3_ppu_addr_at(address,cycle);
-    else hw_cart_ppu_addr(address);
+    if(hw_cart.mapper==4 || hw_cart.mapper==118 || hw_cart.mapper==119 || hw_cart.mapper==48) mmc3_ppu_addr_at(address,cycle);
+    else {
+        /* Other watchers stamp edges with the machine's cycle counter. */
+        uint64_t now=hw.cycles;
+        hw.cycles=cycle;
+        hw_cart_ppu_addr(address);
+        hw.cycles=now;
+    }
 }
 #endif
 
@@ -1353,6 +1361,83 @@ void hw_cart_cpu_clock(void)
     if (vrc6_board()) vrc6_audio_clock();
     if (hw_cart.mapper == 73) vrc3_clock();
     else if (hw_cart.watch_cpu) vrc_irq_clock();
+}
+
+/* ------------------------------------------------------------------------- */
+/* Native device-interval deadlines (hw_mapper.h). */
+const char *hw_cart_native_decline(void)
+{
+    switch (hw_cart.mapper) {
+    /* The RAM Adapter states its timer and drive deadlines (hw_fds.c); it
+     * declines only while its BIOS fetch observation would miss a folded
+     * anchor fetch (hw_fds_hle.c). */
+    case 20: return fds_native_decline();
+    case 5: return "mmc5_scanline_detector_samples_ppu_reads";
+    case 48: return "tc0690_a12_counter_with_cpu_delay";
+    case 64: case 158: return "rambo1_a12_and_cpu_cycle_counter";
+    /* mmc3_ppu_addr timestamps A12 with hw.cycles; the PPU executors
+     * step hw.cycles and bound A12 deadlines for board 4 only. */
+    case 118: case 119: return "mmc3_variant_a12_deadline_board4_only";
+    case 153: case 157: return "bandai_ppu_address_selects_prg";
+    default: break;
+    }
+    if (hw_cart.clock_late) return "clocked_before_cpu_access";
+    return NULL;
+}
+
+static unsigned native_cycles(uint32_t n) { return n > 65535u ? 65535u : (unsigned)n; }
+
+/* Each case is the number of its clocks that cannot assert /IRQ: the clock
+ * that would is excluded, so the interval ends before it. A clock skipped
+ * after a register write (last_write_cycle) only postpones the event. */
+unsigned hw_cart_native_deadline(void)
+{
+    if (hw_cart.mapper == 20) return fds_native_deadline();   /* timer and drive, clocked late */
+    if (hw_cart_irq()) return 0;   /* asserted: the next sample is the event */
+    if (!hw_cart.watch_cpu) return 65535;
+    switch (hw_cart.mapper) {
+    case 40:
+        if (!hw_cart.m.irq_enable || hw_cart.m.irq_counter16 >= 4096) return 65535;
+        return 4095u - hw_cart.m.irq_counter16;
+    case 69: {
+        const HwFme7 *f = &hw_cart.m.fme7;
+        if (!(f->irq_ctrl & 0x80) || !(f->irq_ctrl & 1)) return 65535;
+        return native_cycles(f->counter);
+    }
+    case 19: {
+        unsigned low = hw_cart.m.namco.irq & 0x7fffu;
+        if (!(hw_cart.m.namco.irq & 0x8000) || low == 0x7fff) return 65535;
+        return native_cycles(0x7fffu - low - 1u);
+    }
+    case 18:
+        if (!(hw_cart.m.jaleco.ctrl & 1)) return 65535;
+        return native_cycles(hw_cart.m.jaleco.counter & jaleco_mask());
+    case 65:
+        if (!hw_cart.m.irq_enable || !hw_cart.m.irq_counter16) return 65535;
+        return native_cycles(hw_cart.m.irq_counter16 - 1u);
+    case 67:
+        if (!hw_cart.m.irq_enable) return 65535;
+        return native_cycles(hw_cart.m.irq_counter16);
+    case 73: {
+        if (!hw_cart.m.irq_enable) return 65535;
+        unsigned mask = (hw_cart.m.irq_mode & 4) ? 255u : 65535u;
+        return native_cycles(mask - (hw_cart.m.irq_counter16 & mask));
+    }
+    default: break;
+    }
+    if (bandai_board()) {
+        if (!hw_cart.m.irq_enable) return 65535;
+        return native_cycles(hw_cart.m.irq_counter16);
+    }
+    /* VRC4, VRC6, VRC7 (vrc_irq_clock). Cycle mode steps the counter on
+     * every clock; scanline mode on the clock that takes the prescaler to
+     * zero or below, at least 113 clocks apart after the first. */
+    if (!hw_cart.m.irq_enable) return 65535;
+    unsigned steps = 256u - hw_cart.m.irq_counter;
+    if (hw_cart.m.irq_mode & 4) return steps - 1u;
+    if (hw_cart.m.irq_prescaler <= 0) return 0;
+    uint32_t first = ((unsigned)hw_cart.m.irq_prescaler + 2u) / 3u;
+    return native_cycles(first + (steps - 1u) * 113u - 1u);
 }
 
 /* ------------------------------------------------------------------------- */

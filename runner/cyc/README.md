@@ -198,8 +198,13 @@ rather than an address:
 Cartridge overlays do not disable every compiled chunk. Unchanged guarded
 chunks and native hooks remain usable, and data overlays read the current
 mapped image. If a modified image reaches a ROM PC with no validated native
-view, execution reports the PC and PRG bank before interpreter fallback.
-An isolated call returns a native-coverage failure so its caller can roll back.
+view, execution reports the PC and PRG bank once and runs those instructions
+on the interpreter over the modified image; the game keeps running and the
+fallback is counted (`cyc_run_overlay_interp_cycles` / `_instructions`). An
+isolated call takes the same path. Data overlays and cheat read
+substitutions keep native clock intervals on: while either is active
+(`hw_rom_reads_live`), a native-interval ROM read returns the live byte, the
+value the full clock's `hw_read_rom` gives.
 
 Static discovery therefore reaches only what the fixed slots lead to — for
 SMB3, 534 instructions from the vectors. Everything behind a bank switch comes
@@ -725,7 +730,54 @@ ticks themselves (a `$2002` read samples VBlank, runs 7 ticks, then samples
 the sprite flags), which is how the 2C02 sees them. The 11 ticks between
 accesses are unrolled per alignment.
 
+Native device intervals (`hw_native_interval_limit`) admit every board,
+region and medium through one contract instead of a board list: each board
+states how many CPU cycles it can run before its next CPU-visible event
+(`hw_cart_native_deadline`: an IRQ its CPU-cycle counter would assert, for
+VRC3/4/6/7, FME-7, N163, H3001, Sunsoft-3, SS88006, Bandai FCG and board 40;
+the FDS timer and drive, below; MMC3's A12 deadline stays in the PPU limit)
+or names why it cannot yet (`hw_cart_native_decline`: MMC5, TC0690,
+RAMBO-1, the MMC3 variants 118/119, Bandai 153/157). CPU-clocked
+boards keep their clock and expansion audio cycle by cycle, in order with the
+APU, inside the interval. Added blank lines freeze the APU across them; PAL
+stays on the full clock because the PPU's interval executors have no PAL dot
+schedule. The run summary's `HR_board` line names the board and any decline;
+`HR_full_reason` counts `board`, `board_deadline` and `region`.
+
+The FDS RAM Adapter (`hw_fds.c` `fds_native_deadline`, `fds_native_run`)
+is a set of deadlines rather than a per-cycle clock. All the program can
+observe of its timer and drive between two register accesses is /IRQ (a
+register access is an ordinary bus cycle, which publishes the interval
+first), so the deadline is the number of clocks before the timer reaches its
+IRQ or, with `$4025.7` set, before the drive's next byte (the rewind clock
+plus the spin-up, then each byte period). Inside an interval the timer and
+the drive advance in quiet spans (the counter and the byte delay counted down
+in one step) with a full clock only at each event (a rewind, a byte, the end
+of the side); the sound unit stays on every cycle in order with the APU,
+which samples it. The state at any access is exactly the per-cycle clock's.
+The BIOS's disk-ID observation ([The HLE tier](#the-hle-tier-hw_fds_hlec-commonnes_fds_hleh))
+reads the anchor's fetch on the bus: the recompiler compiles the anchor's
+opcode fetch and first operand read as full bus cycles
+(`cpu_fetch_rom_observed`, listed in `cyc_native_observed_reads`) and every
+other access around them stays native. A BIOS whose anchor the program did
+not compile that way keeps the board on the full clock
+(`decline=fds_id_anchor_not_compiled_observed`). The program's own code runs
+from the PRG RAM ($6000-$DFFF) as compiled RAM views, and those views open
+the same cursor (`cyc_ramview_run`); the cursor also reads and stores the PRG
+RAM itself like CPU RAM (it has no side effect but the code watch), while a
+store to a byte some view folds stays a full bus cycle so the watch sees it.
+`HR_fds` counts the cycles
+advanced as quiet spans and as event clocks and the zero deadlines by cause
+(asserted, timer, drive).
+
 ### PPU (`hw_ppu.c`)
+
+The engine's default build (`NESRECOMP_PPU_IMPL=NATIVE`) does not step this
+model at all: the native picture service (`hw_ppu_native.inc`, described in
+`docs/NES_ENGINE_HLE.md`) resolves CPU-visible PPU behavior from timestamps and
+draws the picture in spans at catch-up points. What follows is the dot machine
+of the `LLE`, `HLE` and `FRAME` selections, which is also the native build's
+counted fallback for MMC5, Oeka Kids, the Bandai PPU-line boards and HD packs.
 
 Modeled at the level of the VRAM bus: addresses go out on AD0-7 and are held by
 the octal latch while ALE is high, the value read comes back on the same pins,
@@ -752,6 +804,18 @@ follow the nesdev descriptions, run only when audio is enabled, and are
 checked against NES_MiSTer's APU. Audio is 16-bit mono at the host's rate
 (`cyc_audio_enable`/`cyc_audio_read`) through a console output stage; the SDL
 host plays it and `--wav-out FILE` records it.
+
+A sprite DMA runs as one operation once it is in its steady get/put
+alternation (`native_oam_transfer`, `hw_machine.c`): the bytes go straight
+from CPU RAM to OAM and the devices advance across the same cycles in one
+native interval, so the cycle cost (513/514 plus any sample-DMA steal), OAM,
+the data bus, the PPU's I/O latch and its decay are what the cycle-by-cycle
+transfer leaves. The first cycles of a transfer, every sample-DMA collision,
+a non-RAM source page, a CPU holding $4000-$401F, MMC5, OAM outside its store
+window (post-render to pre-render line) and any device-interval refusal stay
+on `dma_cycle`; `HR_oam_dma` counts native cycles and each coupled cycle by
+reason. `cyc_native_intervals` compares it with a build that has it compiled
+out (`NESRECOMP_NATIVE_OAM_DMA=0`).
 
 The output stage has two models (`cyc_set_console`, `--console`, game.toml
 `[game] console = "nes" | "famicom"`):
@@ -1540,6 +1604,31 @@ wrapping, default-off behavior, redirection, re-enable, unwritable storage,
 ordinary failures and Windows access violation/abort/stack-overflow dumps.
 Configure it with `RECOMP_UI_ROOT`, then build and run CTest. Deliberate crash
 switches exist only in that test executable.
+
+### Path report
+
+Every build (headless, windowed player, release) prints a path report on
+stdout at startup, after netplay has settled its profile and before frame 0,
+and again at exit. When the session log is active it captures stdout, so the
+report is in the log a player sends. Lines start with `[path] `:
+
+- `providers`: the picture, audio, clock and wait providers this exe resolved
+  to, and why: `engine default`, `build option; engine default X` (a title's
+  CMakeLists or the command line set it), the title build's board
+  qualification, or the reason the clock runs full (PAL, extra scanlines,
+  trace mode, an unqualified mapper, an unwrapped RTS observer).
+- `image`: mapper, region, whether recompiled code runs at all, and whether
+  the cartridge carries a code overlay, a data overlay or cheats.
+- exit only: `cpu` (recompiled vs interpreted share, ROM dispatch misses, RAM
+  instructions), `clock` (native-interval, full-clock and DMA share, with the
+  largest full-clock reasons from the always-on headroom counters) and `wait`
+  (native wait share, loops entered vs candidates).
+- `fallback`: each visible fallback (`cyc_path_report_fallback`), for example
+  an accepted alternate image that runs entirely on the interpreter.
+
+Formatting happens only when the report prints; there is no per-frame cost.
+Other subsystems add a line with `cyc_path_report_register(name, fn, ctx)`
+(`cyc_path_report.h`); it prints as `[path] <name> <text>` at startup and exit.
 
 ## Diagnostic replay (always-on, windowed builds)
 

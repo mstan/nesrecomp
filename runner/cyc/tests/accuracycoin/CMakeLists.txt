@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 # This suite observes internal PPU bus/latch behavior beyond the experimental
 # whole-picture contract. Keep its independent hardware reference explicit.
-if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
+if(NESRECOMP_PPU_IMPL STREQUAL "FRAME" OR NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
     set(NESRECOMP_PPU_IMPL "LLE" CACHE STRING "Hardware suite reference PPU" FORCE)
     message(STATUS "AccuracyCoin: routing experimental FRAME request to LLE")
 endif()

@@ -22,8 +22,18 @@ set(NESRECOMP_CYC_DIR ${CMAKE_CURRENT_LIST_DIR})
 include("${NESRECOMP_CYC_DIR}/../recomp_net.cmake")
 include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 
-option(NESRECOMP_APU_OPERATION "Experimental timestamped native APU operation" OFF)
-option(NESRECOMP_NATIVE_WAIT_LOOPS "Enable qualified native CPU wait operations for this title" OFF)
+# The native timestamped APU operation is the default for every title and
+# platform; it engages at power-on wherever its runtime eligibility holds
+# (hw_apu.c apu_power_on) and counts why it declines (HR_apu_operation).
+# OFF is the deliberate reference build: the per-cycle APU executor only.
+option(NESRECOMP_APU_OPERATION "Native timestamped APU operation (OFF: per-cycle reference APU)" ON)
+# Native wait operations are the default for every title. The recompiler
+# recognizes wait loops by shape (JMP-self, LDA-zp/BPL|BEQ-back,
+# TAY/LDA-zp/BNE/JMP-back; cyc_codegen.c emit_instruction) and the runtime
+# admits each entry by the loop's exit condition and the machine state,
+# counting every declined candidate by reason (HR_wait). OFF is the
+# reference build that executes every wait iteration as instructions.
+option(NESRECOMP_NATIVE_WAIT_LOOPS "Native CPU wait operations (OFF: execute wait loops as instructions)" ON)
 if(NESRECOMP_NATIVE_WAIT_LOOPS)
     add_compile_definitions(NESRECOMP_NATIVE_WAIT_LOOPS=1)
 endif()
@@ -33,6 +43,34 @@ if(NESRECOMP_APU_OPERATION)
     set_property(SOURCE "${NESRECOMP_CYC_DIR}/hw_apu.c" "${NESRECOMP_CYC_DIR}/hw_machine.c"
         APPEND PROPERTY COMPILE_DEFINITIONS NESRECOMP_APU_OPERATION=1)
 endif()
+
+# The path report (cyc_path_report.h) names where each build-fixed provider
+# selection came from: the engine default (read from the file that declares
+# it) or a build option that differs from it (a title's CMakeLists or the
+# command line). Only cyc_path_report.c sees these definitions.
+function(_nesrecomp_path_source key file regex value)
+    file(STRINGS "${file}" _line REGEX "${regex}")
+    string(REGEX MATCH "${regex}" _match "${_line}")
+    set(_default "${CMAKE_MATCH_1}")
+    set(_is_default 0)
+    if(_default MATCHES "^(ON|OFF)$")
+        if((value AND _default) OR (NOT value AND NOT _default))
+            set(_is_default 1)
+        endif()
+    elseif("${value}" STREQUAL "${_default}")
+        set(_is_default 1)
+    endif()
+    # Plain tokens only: a definition with spaces or ';' does not survive
+    # every generator's command line. cyc_path_report.c spells the text.
+    set_property(SOURCE "${NESRECOMP_CYC_DIR}/cyc_path_report.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS NESRECOMP_PATH_${key}_IS_DEFAULT=${_is_default} NESRECOMP_PATH_${key}_DEFAULT=${_default})
+endfunction()
+_nesrecomp_path_source(PPU "${NESRECOMP_CYC_DIR}/ppu_implementation.cmake"
+    "set[(]NESRECOMP_PPU_IMPL \"([A-Z]+)\" CACHE" "${NESRECOMP_PPU_IMPL}")
+_nesrecomp_path_source(APU "${CMAKE_CURRENT_LIST_FILE}"
+    "^option[(]NESRECOMP_APU_OPERATION \"[^\"]*\" (ON|OFF)[)]" "${NESRECOMP_APU_OPERATION}")
+_nesrecomp_path_source(WAIT "${CMAKE_CURRENT_LIST_FILE}"
+    "^option[(]NESRECOMP_NATIVE_WAIT_LOOPS \"[^\"]*\" (ON|OFF)[)]" "${NESRECOMP_NATIVE_WAIT_LOOPS}")
 
 set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cpu6502.c
@@ -52,6 +90,7 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_ramview.c
     ${NESRECOMP_CYC_DIR}/cyc_host.c
     ${NESRECOMP_CYC_DIR}/cyc_diagnostics.c
+    ${NESRECOMP_CYC_DIR}/cyc_path_report.c
     ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
     ${NESRECOMP_CYC_DIR}/cyc_png.c
     ${NESRECOMP_CYC_DIR}/cyc_disk_action.c

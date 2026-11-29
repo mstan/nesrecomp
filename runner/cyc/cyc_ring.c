@@ -94,6 +94,7 @@ const char *cyc_ring_kind_name(unsigned kind)
         "fds.env", "fds.audio",
         "fds.idreq", "fds.idbytes", "fds.span", "fds.hle",
         "mod.hook", "mod.call", "mod.fail", "state", "video", "cheat", "replay",
+        "cpu.nmi", "cpu.irq", "ppu.write",
     };
     return kind < CYC_EV_KINDS ? NAMES[kind] : "?";
 }

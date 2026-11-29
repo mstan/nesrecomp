@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--engine-root', type=Path)
     parser.add_argument('--recomp-ui', type=Path)
     parser.add_argument('--cmake-arg', action='append', default=[])
+    parser.add_argument('--ppu-impl', choices=('LLE', 'HLE', 'FRAME', 'NATIVE'),
+                        help="Cycle PPU implementation; default: the title's own selection, else the engine default (HLE)")
     parser.add_argument('--rom', required=True, type=Path)
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--headless', action='store_true')
@@ -61,7 +63,6 @@ def main():
                  f'-DNESRECOMP_RECOMP_UI:STRING={args.recomp_ui or root / "recomp-ui"}',
                  f'-DPython3_EXECUTABLE:FILEPATH={sys.executable}',
                  '-DNESRECOMP_BACKEND:STRING=cycle',
-                 '-DNESRECOMP_PPU_IMPL:STRING=HLE',
                  f'-DNESRECOMP_ROOT:PATH={args.engine_root or root / "nesrecomp"}',
                  '-DNESRECOMP_ENABLE_TRACE:BOOL=OFF']
     if os.name == 'nt':
@@ -92,6 +93,13 @@ def main():
     configure += [f'-DNESRECOMP_HEADLESS:BOOL={"ON" if args.headless else "OFF"}']
     if args.revision:
         configure += [f'-DNESRECOMP_BUILD_REVISION:STRING={args.revision}']
+    # Never force a PPU implementation the caller did not ask for. Without a
+    # request, clear any cached value (earlier versions forced HLE into the
+    # cache) so the title's CMakeLists or the engine default resolves it.
+    if args.ppu_impl:
+        configure += [f'-DNESRECOMP_PPU_IMPL:STRING={args.ppu_impl}']
+    elif not any(re.match(r'-DNESRECOMP_PPU_IMPL[:=]', a) for a in args.cmake_arg):
+        configure += ['-UNESRECOMP_PPU_IMPL']
     configure += args.cmake_arg
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
     for command in (configure, [str(cmake), '--build', str(build), '--config',

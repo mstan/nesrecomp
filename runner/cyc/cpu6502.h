@@ -57,6 +57,13 @@ bool cpu_native_wait_poll(uint16_t pc, uint8_t zp, uint8_t tail);
 bool cpu_native_wait_zero_poll(uint16_t pc, uint8_t zp, uint8_t tail);
 bool cpu_native_wait_copy_poll(uint16_t pc, uint8_t zp);
 #endif
+/* Native wait totals for the path report; zeros when not built. attempts are
+ * candidate loops reached, entries the ones that ran as a native wait. */
+typedef struct {
+    bool built, active;
+    uint64_t cycles, iterations, spans, attempts, entries;
+} CycNativeWaitStats;
+void cyc_native_wait_stats(CycNativeWaitStats *out);
 /* Trusted host observation after a completed RTS, before its caller resumes.
  * No bus activity is replaced. NULL unless a game installs an observer. */
 extern void (*cyc_cpu_rts_observer)(void);
@@ -100,8 +107,15 @@ static inline void cpu_poll(unsigned f) {
 }
 
 static inline uint8_t cpu_read(uint16_t addr, unsigned f) {
-    if (addr < 0x2000 && hw_native_reserve()) {
-        uint8_t value = hw_native_interval.ram[addr & 0x7ff];
+    if (addr < 0x2000) {
+        if (hw_native_reserve()) {
+            uint8_t value = hw_native_interval.ram[addr & 0x7ff];
+            hw_native_bus(addr, value, HW_READ);
+            return value;
+        }
+    } else if ((uint16_t)(addr - 0x6000u) < hw_native_interval.wram_span && hw_native_reserve()) {
+        /* the FDS PRG RAM: a read has no effect but the value */
+        uint8_t value = hw_native_interval.wram[addr - 0x6000u];
         hw_native_bus(addr, value, HW_READ);
         return value;
     }
@@ -115,6 +129,7 @@ static inline uint8_t cpu_read(uint16_t addr, unsigned f) {
 /* cpu_read() of a PRG ROM byte the recompiler folded to a constant. */
 static inline uint8_t cpu_read_rom(uint16_t addr, uint8_t value, unsigned f) {
     if (hw_native_reserve()) {
+        if (hw_rom_reads_live) value = hw_native_rom_value(addr, value);
         hw_native_bus(addr, value, HW_READ);
         return value;
     }
@@ -126,8 +141,16 @@ static inline uint8_t cpu_read_rom(uint16_t addr, uint8_t value, unsigned f) {
 }
 
 static inline void cpu_write(uint16_t addr, uint8_t value, unsigned f) {
-    if (addr < 0x2000 && !hw_code_watch[addr & 0x7ff] && hw_native_reserve()) {
-        hw_native_interval.ram[addr & 0x7ff] = value;
+    if (addr < 0x2000) {
+        if (!hw_code_watch[addr & 0x7ff] && hw_native_reserve()) {
+            hw_native_interval.ram[addr & 0x7ff] = value;
+            hw_native_bus(addr, value, HW_WRITE);
+            return;
+        }
+    } else if ((uint16_t)(addr - 0x6000u) < hw_native_interval.wram_span &&
+               !hw_native_interval.wram_watch[addr - 0x6000u] && hw_native_reserve()) {
+        /* the FDS PRG RAM: a store to a byte no compiled view folds */
+        hw_native_interval.wram[addr - 0x6000u] = value;
         hw_native_bus(addr, value, HW_WRITE);
         return;
     }
@@ -146,6 +169,7 @@ static inline uint8_t cpu_read_checked_rom(uint16_t addr, uint8_t expected, unsi
     (void)expected; /* Only the checked dispatch family uses this helper. */
     if (hw_native_reserve()) {
         uint8_t value = hw_native_interval.prg[(addr >> 12) & 7][addr & 0xfff];
+        if (hw_rom_reads_live) value = hw_native_rom_value(addr, value);
         hw_native_bus(addr, value, HW_READ);
         return value;
     }
@@ -180,7 +204,8 @@ static inline void cpu_trace_instruction(uint16_t pc) {
  * the instruction after any DMA cycles that delay the fetch. */
 static inline bool cpu_fetch_rom_path(uint16_t pc, uint8_t opcode) {
     if (hw_native_reserve_fetch()) {
-        hw_native_bus(pc, opcode, HW_FETCH);
+        /* The opcode is the compiled one; the bus carries what was read. */
+        hw_native_bus(pc, hw_rom_reads_live ? hw_native_rom_value(pc, opcode) : opcode, HW_FETCH);
         return false;
     }
     hw_cycle_start(pc, HW_WITH_SITE(HW_FETCH, HR_S_FETCH_ROM));
@@ -195,6 +220,32 @@ static inline bool cpu_fetch_rom_path(uint16_t pc, uint8_t opcode) {
 static inline bool cpu_fetch_rom(uint16_t pc, uint8_t opcode) {
     hr_fetch(pc);
     return cpu_fetch_rom_path(pc, opcode);
+}
+
+/* A ROM byte whose bus cycle a board observes by address (the FDS BIOS's
+ * disk-ID anchor, hw_cart_cpu_read_snoop; the recompiler lists these
+ * addresses in cyc_native_observed_reads): always a full bus cycle, never
+ * folded into a native interval, so the board sees the address at its cycle
+ * while every other access around it stays native. */
+static inline bool cpu_fetch_rom_observed_path(uint16_t pc, uint8_t opcode) {
+    hw_cycle_start(pc, HW_WITH_SITE(HW_FETCH, HR_S_FETCH_ROM));
+    if (cyc_trace_enabled) cpu_trace_instruction(pc);
+    hw_read_rom(pc, opcode);
+    hw_cycle_finish(false);
+    return (cpu.do_nmi | cpu.do_irq | cpu.do_reset) != 0;
+}
+
+static inline bool cpu_fetch_rom_observed(uint16_t pc, uint8_t opcode) {
+    hr_fetch(pc);
+    return cpu_fetch_rom_observed_path(pc, opcode);
+}
+
+static inline uint8_t cpu_read_rom_observed(uint16_t addr, uint8_t value, unsigned f) {
+    hw_cycle_start(addr, HW_WITH_SITE(HW_READ, HR_S_ROM_FOLD));
+    if (f & (CYC_POLL | CYC_POLL_BRANCH)) cpu_poll(f);
+    value = hw_read_rom(addr, value);
+    hw_cycle_finish((f & CYC_DONE) != 0);
+    return value;
 }
 
 static inline bool cpu_fetch(uint16_t pc, uint8_t *opcode) {

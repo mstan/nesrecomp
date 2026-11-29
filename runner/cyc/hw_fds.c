@@ -650,6 +650,95 @@ void fds_cpu_clock(void)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Native device intervals (hw_mapper.h hw_cart_native_deadline)             */
+/* ------------------------------------------------------------------------- */
+
+/* The RAM Adapter as a set of deadlines instead of a per-cycle clock. What
+ * the program can observe of the timer and the drive is /IRQ and the
+ * registers; a register access is an ordinary bus cycle that ends a native
+ * interval (hw_cycle_start publishes it first), so between two accesses only
+ * an IRQ edge is visible. The deadline is the number of clocks that cannot
+ * assert /IRQ; fds_native_run() then advances the timer and the drive to the
+ * end of the interval event by event, and keeps the sound unit on every
+ * cycle in order with the APU (the mixer samples both). */
+
+uint64_t fds_native_quiet_cycles, fds_native_event_cycles;
+uint64_t fds_native_refusals[FDS_NATIVE_REFUSALS];
+
+/* Clocks before the drive next runs clock_byte (UINT32_MAX: none until a
+ * register write or a disk change, both outside any interval). */
+static uint32_t drive_clocks_before_byte(void)
+{
+    if (media.side < 0 || !F.motor_on) return UINT32_MAX;
+    if (F.reset_transfer && !F.scanning) return UINT32_MAX;
+    if (F.end_of_head) return 1u + prof()->spinup;     /* the rewind clock, then the spin-up */
+    return F.delay;
+}
+
+unsigned fds_native_deadline(void)
+{
+    if (F.timer_irq || F.disk_irq) { ++fds_native_refusals[FDS_NATIVE_REFUSE_ASSERTED]; return 0; }
+    uint32_t limit = 65535, drive = UINT32_MAX;
+    /* lr:103-116: clocks 1..counter count down; the next one fires. */
+    if (F.irq_enabled && F.irq_counter < limit) limit = F.irq_counter;
+    /* Every disk IRQ (a byte's transfer, Mesen2's end of side) needs $4025.7
+     * and is raised by clock_byte. */
+    if (F.transfer_irq) drive = drive_clocks_before_byte();
+    if (drive < limit) {
+        if (!drive) ++fds_native_refusals[FDS_NATIVE_REFUSE_DRIVE];
+        return drive;
+    }
+    if (!limit) ++fds_native_refusals[FDS_NATIVE_REFUSE_TIMER];
+    return limit;
+}
+
+/* Clocks from now in which the timer only counts down and the drive does
+ * nothing or only counts its delay down: each of them is exactly the sound
+ * unit's clock. 0: the next clock is an event (fds_cpu_clock in full). */
+static uint32_t quiet_clocks(void)
+{
+    uint32_t q = UINT32_MAX;
+    if (F.irq_enabled) q = F.irq_counter;
+    if (media.side < 0 || !F.motor_on) {
+        /* the head is parked once the first such clock has run */
+        if (!F.end_of_head || F.scanning || media.run.active) return 0;
+    } else if (!(F.reset_transfer && !F.scanning)) {
+        if (F.end_of_head) return 0;
+        if (F.delay < q) q = F.delay;
+    }
+    return q;
+}
+
+void fds_native_run(unsigned cycles, void (*after_cycle)(void))
+{
+    uint64_t start = hw.cycles;
+    unsigned i = 0;
+    while (i < cycles) {
+        uint32_t quiet = quiet_clocks();
+        if (quiet > cycles - i) quiet = cycles - i;
+        if (quiet) {
+            if (F.irq_enabled) F.irq_counter = (uint16_t)(F.irq_counter - quiet);
+            if (media.side >= 0 && F.motor_on && !(F.reset_transfer && !F.scanning)) F.delay -= quiet;
+            for (uint32_t k = 0; k < quiet; ++k, ++i) {
+                hw.cycles = start + i;      /* the sound unit's ring events keep their cycle */
+                fds_audio_clock();
+                hw.cycles = start + i + 1;
+                if (after_cycle) after_cycle();
+            }
+            fds_native_quiet_cycles += quiet;
+            continue;
+        }
+        hw.cycles = start + i;
+        fds_cpu_clock();
+        hw.cycles = start + i + 1;
+        if (after_cycle) after_cycle();
+        ++i;
+        ++fds_native_event_cycles;
+    }
+    hw.cycles = start;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Comparison                                                                */
 /* ------------------------------------------------------------------------- */
 

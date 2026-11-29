@@ -1,9 +1,104 @@
 # Shared NES engine PPU service and Windows qualification
 
+## Native picture service (engine default)
+
+`NESRECOMP_PPU_IMPL=NATIVE` (`runner/cyc/hw_ppu_native.inc`) is the engine
+default with nothing configured. It replaces the 2C02's whole guest-visible
+operation with host-native work: no PPU dot, half-dot, shifter, fetch lane or
+latch chain is stepped. `LLE`, `HLE` and `FRAME` remain separate, explicitly
+selected dot-machine builds; the HLE dot machine is also compiled into the
+NATIVE build as its counted fallback. Netplay profile: `cycle-native-c1`
+(+`apu1`/`wait1` variants). The selection is fixed at build time.
+
+Takes in: the CPU's PPU register accesses and their master-clock timestamps,
+cartridge register writes (CHR banks, mirroring, IRQ registers), OAM, palette,
+nametable/CHR memories and the mapper's current CHR/nametable mapping, the
+host's per-frame "nobody will see this picture" flags
+(`cyc_picture_unobserved`: netplay resimulation, fast-forward frames that will
+not be presented).
+
+Puts out: everything the CPU can observe from the PPU - `$2002` (VBlank,
+sprite-0 hit, overflow, open bus), `$2004`, `$2007` and its read buffer, the
+scroll/address registers, the NMI output, frame end and observation lines -
+plus the A12 edges and their timestamps for boards that count them
+(MMC3 family, TC0690, RAMBO-1, MMC1), and on presented frames the picture
+(`hw_frame_index`, line captures, background opacity, the widescreen background
+capture, Zapper light).
+
+How:
+
+- Time. PPU clock *i* starts at master tick `4i - align` (NTSC) or at every
+  fifth tick by the power-on divider phase (PAL). A register access brings the
+  PPU to its own timestamp in one step, then applies its effect; `$2001`,
+  `$2005` and `$2006` keep their per-alignment land delays as absolute land
+  times (the fetch side sees `$2001` one dot after the pixels, as on the
+  reference). A `$2000` write gives t's nametable bits the bus's previous
+  value for its first two master ticks, placed one clock earlier because the
+  reference makes its scroll copies at the end of a dot.
+- Deadlines. VBlank start (NMI, frame end), the pre-render clear, observation
+  lines, the extra-scanline APU pause edges, pending register landings and the
+  predicted IRQ-asserting A12 edge are the only times the machine services the
+  PPU. While the added lines of the current frame are undecided, both the
+  setting and none are deadline candidates, so the APU's pause starts on the
+  dot machine's clock. Native intervals and native waits run up to them
+  without covering a service point (the interval's closing tick 0 included);
+  the full clock checks one deadline at its tick 0/4/7 samples and again at
+  the end of every CPU access, so the scheduler sees the frame end at the
+  same instruction boundary as on the dot machine.
+- Picture. Every span between two state changes is processed in one step with
+  constant state: background slots are read from nametable, attribute and
+  pattern data through the current mapping at their fetch times (step latches
+  kept across spans; each address in two halves as on the reference, the low
+  byte from the dot before, so a `$2006` copy landing on a read dot splits it), objects are selected per line from OAM (overflow with
+  the hardware's diagonal scan) and their rows fetched at dots 257-320, and
+  whole pixel runs are composed. When rendering stops mid-line and restarts
+  late, the frozen 16-pixel shifter window fills the next line's unloaded
+  slots (applied only at mask toggles).
+- A12. Each rendering line's A12 transitions come from a cached template
+  keyed by pattern tables and object tiles; low pulses of at most six dots
+  (which no board's filter can pass) are dropped with their rising edge.
+- Unpresented frames run only the CPU-visible part: sprite-0 tiles, object
+  rows, scroll, overflow, A12. With a Zapper attached every frame is drawn.
+  The picture chunks (`PICI`, `PICL`, `PICB`, `PICR`) are excluded from the
+  rollback digest; the CPU-visible PPU chunk, nametable/OAM/palette and CHR RAM
+  stay hashed.
+
+Emulated mechanisms deleted in this build selection: the per-dot PPU clock and
+its dispatch (`ppu_dot`/`ppu_half_dot` and every per-tick PPU call in
+`hw_machine.c`), background and attribute shift registers, the eight sprite
+output units, the per-dot OAM evaluation state machine, the `$2007` half-dot
+latch chain, the VSET/sprite-0 latch chains, the per-dot open-bus decay, the
+per-dot A12 offer, render/idle span classifications and the per-dot Zapper
+counter.
+
+Counted fallback (stderr line at power-on, `HR_ppu_native fallback=`):
+MMC5 (`mmc5_ppu_reads`), Oeka Kids (`nametable_fetch_latch`), Bandai
+Datach/BA-JUMP2 (`ppu_address_prg_lines`), and an HD pack recording at
+power-on (`hdpack`). Counted approximations on `HR_ppu_native`: SxROM PRG/RAM
+lines selected by A12 (`a12_prg_edges`), mask toggles inside the prefetch
+window or mid-line restarts (`pipe_approx`), `$2004` reads during rendering
+(`oam_read_approx`). Not modeled: OAM/palette corruption from mid-frame
+rendering toggles, the 2C07 OAM refresh, misaligned `$2003` at evaluation.
+
+Validation (2026-11-28, Windows x64 GCC 15.2, same routes as origin/master
+274eabf): SMB3, Kirby's Adventure, Mega Man NTSC and PAL matched master's RAM
+dump, WAV and every checkpoint screenshot; CPU time per headless frame fell
+about 70% (SMB3 1.03 -> 0.32 ms, Kirby 1.86 -> 0.54 ms, Mega Man 2.48 ->
+0.79 ms, Mega Man PAL 3.05 -> 0.95 ms, single pairs on a shared host).
+`cyc_native_intervals` checks interval vs coupled-clock identity and that
+unobserved frames leave identical CPU-visible state. `cyc_native_picture`
+runs one stimulus on this service and on the LLE dot machine (NTSC alignments
+and PAL, 0/1/128 added lines, rendering on and off, native intervals, NMI
+enabled inside VBlank, `$2002` reads around the flag edge, `$2000` writes over
+dot 257, mid-line `$2006` copies) and requires identical NMI edges, frame-end
+boundaries, `$2002` values, sprite-DMA phases and pictures.
+
+## Earlier dot-machine experiments
 Central issue: `beads-o777`. This experiment starts at the current cycle-engine
 pin plus the reviewed attribution tooling (`53448f9`). It does not change a
-guest routine or enable a title-specific shortcut. The existing LLE remains
-the default. Available-host qualification is Windows x64; no mobile, ARM,
+guest routine or enable a title-specific shortcut. (Historical: LLE was the
+default when this experiment ran; see "Current qualification" for today's
+default.) Available-host qualification is Windows x64; no mobile, ARM,
 32-bit Windows, or original-Xbox performance claim follows from it.
 
 ## Current qualification
@@ -24,9 +119,14 @@ earlier measurement is retained as exploratory evidence only; it is not a
 pending playtest or a default-promotion candidate. Foreign compiler activity
 limits the precision of these single-pair percentages.
 
-The shared framework retains `NESRECOMP_PPU_IMPL=LLE`. Qualified Windows x64
-titles can select `HLE` by default while preserving an explicit
-`-DNESRECOMP_PPU_IMPL=LLE` build opt-out. Integration preserves the current
+The shared framework default is `NESRECOMP_PPU_IMPL=HLE` on every platform
+(`runner/cyc/ppu_implementation.cmake`; `ppu_implementation.h` also defaults
+`NESRECOMP_PPU_HLE` to 1 for builds that bypass CMake). A title may select
+another implementation in its own CMakeLists (SMB3 selects `FRAME` on
+Windows x64); the shared build scripts no longer override that selection and
+pass an implementation only when the caller asks (`-PpuImplementation`,
+`--ppu-impl`). `-DNESRECOMP_PPU_IMPL=LLE` is the deliberate reference build.
+Integration preserves the current
 master Zapper/crosshair mapping fix alongside the measured renderer code.
 
 ## Shared engine opportunities
@@ -48,9 +148,10 @@ interpreter runs match all 3,200 per-frame diagnostic records on that route.
 
 ## Selected boundary and build choice
 
-Configure `NESRECOMP_PPU_IMPL=LLE` (default) or `HLE` in distinct build trees.
-`runner/cyc/ppu_implementation.cmake` resolves the definition for all consumers.
-Standalone builds default to LLE; `NESRECOMP_PPU_HLE=1` selects the HLE kernels.
+Configure `NESRECOMP_PPU_IMPL=HLE` (default), `LLE` (reference) or `FRAME` in
+distinct build trees. `runner/cyc/ppu_implementation.cmake` resolves the
+definition for all consumers. Builds that bypass CMake default to HLE
+(`ppu_implementation.h`); `NESRECOMP_PPU_HLE=0` selects the LLE reference.
 The current helper uses SSE2 on its qualified x86-64 path and retains a scalar
 implementation elsewhere. The earlier SSE2-only build restriction was removed
 and Win32 IA32 scalar behavior was qualified in the October 27 package.
@@ -291,7 +392,7 @@ control checks. It retains real fetches and mapper /RD/A12 observations, OAM
 processing, pixel publication and sprite-zero status stages. Register access
 invalidates the span classification; pending writes/data-port work and scanline
 edges use the maintained event adapter. This replaces broader render/event
-work rather than only the packed arithmetic leaf. LLE remains the default.
+work rather than only the packed arithmetic leaf. LLE was the default at the time.
 
 Focused machine fixtures pass 20 cases: the existing 16 and four alignments
 of a missing mid-render register-interruption case (mask disable/re-enable,
@@ -341,8 +442,8 @@ The single basic HLE image inspection at SMB3 frame 2,451 was coherent and
 not garbled. It showed the World 1 map, exposing a useful-work gap in the
 inherited route: this SMB3 screen does not establish active-level performance.
 A corrected bounded active-level route is needed before claiming that scope.
-No owner feel acceptance has occurred for these new NES builds. LLE remains
-the default, and promotion remains subject to the completion gate above.
+No owner feel acceptance had occurred for these builds at the time; LLE was
+then the default. HLE has since become the engine default (see above).
 
 Raw evidence is `F:/Projects/nesrecomp/_hle-o777-20261006/span-window-pairs/`
 (`runs.json`, six per-arm logs, `smb3-hle-current.png`, glance log). The exact

@@ -36,9 +36,58 @@ static size_t chunk(uint8_t *data, size_t len, const char *tag)
     return 0;
 }
 
-int main(void)
+#if NESRECOMP_PPU_NATIVE
+static void run_cycles(unsigned n)
+{
+    while (n--) { hw_cycle_start(0, HW_READ); (void)hw_read(0); hw_cycle_finish(false); }
+}
+
+static void run_to_line(unsigned line)
+{
+    for (unsigned guard = 0; guard < 200000; ++guard) {
+        run_cycles(1);
+        ppu_native_observe();
+        if (ppu.scanline == line) return;
+    }
+    CHECK(!"line reached");
+}
+
+/* The native picture service: the sensor charges when the picture, drawn up
+ * to the current machine time, passes the aim, and decays by PPU clocks. */
+static void native_light(void)
 {
     boot();
+    CHECK(ppu_native_on);
+    cyc_set_zapper(100, 100, false);
+    ppu.palette[0] = 0x30;                        /* rendering off: white backdrop */
+    run_to_line(90);
+    CHECK(!light());
+    run_to_line(97);
+    CHECK(light());
+    hw.cpu_addr = 0x4017;
+    CHECK((hw_read(0x4017) & 0x1F) == 0x00);      /* light active low, released */
+    ppu.palette[0] = 0x0F;
+    run_to_line(120);
+    CHECK(!light());
+    cyc_set_zapper(250, 230, false);
+    ppu.palette[0] = 0x30;
+    run_to_line(200);
+    CHECK(!light());
+}
+#endif
+
+int main(void)
+{
+#if NESRECOMP_PPU_NATIVE
+    native_light();
+#endif
+    boot();
+#if NESRECOMP_PPU_NATIVE
+    /* The rest drives the dot machine directly: the reference picture the
+     * native service falls back to. */
+    ppu_native_on = false;
+    ppu.nat.mode = 0;
+#endif
     CHECK(!cyc_zapper_attach(3));
     cyc_set_zapper(100, 100, false);
     hw.cpu_addr = 0x4017;

@@ -548,11 +548,13 @@ add_test(NAME cyc_region_test COMMAND cyc_region_test)
 
 # Compile PPU/APU services twice; the rest of the exact machine is shared.
 # General execution and per-cycle output remain independent reference paths.
+# The dot-machine probes below exercise the per-dot PPU; the NATIVE service
+# has none (its fallback is the HLE build's dot machine, covered there).
 add_library(cyc_ppu_span_runtime OBJECT cpu6502.c cpu6502_interp.c hw_machine.c
     ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
     ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
 target_include_directories(cyc_ppu_span_runtime PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
-if(NOT NESRECOMP_PPU_IMPL STREQUAL "FRAME")
+if(NOT NESRECOMP_PPU_IMPL STREQUAL "FRAME" AND NOT NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
 foreach(kind candidate reference)
     add_executable(cyc_ppu_span_${kind} tests/ppu_span_probe.c hw_ppu.c hw_apu.c
         $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
@@ -601,10 +603,26 @@ target_link_libraries(cyc_native_interval_probe PRIVATE ${NESRECOMP_CYC_LIBRARIE
 if(MSVC)
     target_compile_definitions(cyc_native_interval_probe PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
+# The same probe with every sprite-DMA cycle on the coupled clock.
+add_library(cyc_oam_reference_runtime OBJECT cpu6502.c cpu6502_interp.c hw_machine.c
+    ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
+    ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
+target_include_directories(cyc_oam_reference_runtime PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+target_compile_definitions(cyc_oam_reference_runtime PRIVATE NESRECOMP_NATIVE_OAM_DMA=0)
+add_executable(cyc_native_interval_oam_reference tests/native_interval_probe.c hw_ppu.c hw_apu.c
+    $<TARGET_OBJECTS:cyc_oam_reference_runtime>)
+target_include_directories(cyc_native_interval_oam_reference PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+target_link_libraries(cyc_native_interval_oam_reference PRIVATE ${NESRECOMP_CYC_LIBRARIES})
+target_compile_definitions(cyc_native_interval_oam_reference PRIVATE NESRECOMP_NATIVE_OAM_DMA=0)
+if(MSVC)
+    target_compile_definitions(cyc_oam_reference_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(cyc_native_interval_oam_reference PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 add_test(NAME cyc_native_intervals COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_native_intervals.py
-    --probe $<TARGET_FILE:cyc_native_interval_probe>)
-set_tests_properties(cyc_native_intervals PROPERTIES TIMEOUT 180)
+    --probe $<TARGET_FILE:cyc_native_interval_probe>
+    --oam-reference $<TARGET_FILE:cyc_native_interval_oam_reference>)
+set_tests_properties(cyc_native_intervals PROPERTIES TIMEOUT 900)
 
 add_executable(cyc_masked_irq_probe tests/masked_irq_probe.c hw_ppu.c hw_apu.c
     $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
@@ -614,13 +632,37 @@ add_test(NAME cyc_masked_irq COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_masked_irq.py
     --probe $<TARGET_FILE:cyc_masked_irq_probe>)
 
+# The native picture service against the LLE dot machine on the same
+# stimulus, whatever this tree is configured with: each executable fixes its
+# own selection (the -U/-D options follow the directory's definitions on the
+# command line). tests/native_picture_probe.c lists what is compared.
+foreach(kind candidate reference)
+    add_executable(cyc_native_picture_${kind} tests/native_picture_probe.c cpu6502.c cpu6502_interp.c
+        hw_machine.c hw_ppu.c hw_apu.c ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
+        ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
+    target_include_directories(cyc_native_picture_${kind} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
+    target_link_libraries(cyc_native_picture_${kind} PRIVATE ${NESRECOMP_CYC_LIBRARIES})
+    target_compile_options(cyc_native_picture_${kind} PRIVATE
+        -UNESRECOMP_PPU_HLE -UNESRECOMP_PPU_FRAME -UNESRECOMP_PPU_NATIVE)
+    if(MSVC)
+        target_compile_definitions(cyc_native_picture_${kind} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+endforeach()
+target_compile_options(cyc_native_picture_candidate PRIVATE -DNESRECOMP_PPU_HLE=1 -DNESRECOMP_PPU_NATIVE=1)
+target_compile_options(cyc_native_picture_reference PRIVATE -DNESRECOMP_PPU_HLE=0 -DNESRECOMP_PPU_NATIVE=0)
+add_test(NAME cyc_native_picture COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_native_picture.py
+    --candidate $<TARGET_FILE:cyc_native_picture_candidate>
+    --reference $<TARGET_FILE:cyc_native_picture_reference>)
+set_tests_properties(cyc_native_picture PROPERTIES TIMEOUT 300)
+
 if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
     add_executable(cyc_frame_ppu_state_test tests/frame_ppu_state_test.c hw_ppu.c hw_apu.c
         $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
     target_include_directories(cyc_frame_ppu_state_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
     target_link_libraries(cyc_frame_ppu_state_test PRIVATE ${NESRECOMP_CYC_LIBRARIES})
     add_test(NAME cyc_frame_ppu_state COMMAND cyc_frame_ppu_state_test)
-else()
+elseif(NOT NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
 add_executable(cyc_raster_interval_probe tests/raster_interval_probe.c hw_ppu.c hw_apu.c
     $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
 target_include_directories(cyc_raster_interval_probe PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
@@ -697,6 +739,8 @@ add_test(NAME cyc_ram_policy_test COMMAND cyc_ram_policy_test)
 set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "${NESRECOMP_PPU_IMPL}")
 if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
     set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "LLE")
+elseif(NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
+    set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "HLE")
 endif()
 
 # Declared SNROM copies: byte-validated native SRAM, stable read gates, every

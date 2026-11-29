@@ -193,6 +193,15 @@ void fds_hle_snoop(uint16_t addr)
     }
 }
 
+/* Native device intervals skip the bus snoop for every ROM access they fold;
+ * the anchor's two cycles stay full bus cycles only where the program
+ * compiled them observed (cyc_core.h id_check_observed). */
+const char *fds_native_decline(void)
+{
+    if (H.cfg.id_check && !H.cfg.id_check_observed) return "fds_id_anchor_not_compiled_observed";
+    return NULL;
+}
+
 /* ---- what the drive reports ---- */
 
 void fds_hle_status_read(void) { H.polls++; }

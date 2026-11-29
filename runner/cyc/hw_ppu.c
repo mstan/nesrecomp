@@ -19,7 +19,7 @@
  */
 
 #include "ppu_implementation.h"
-#if NESRECOMP_PPU_FRAME
+#if NESRECOMP_PPU_FRAME || NESRECOMP_PPU_NATIVE
 #define ppu_dot reference_ppu_dot
 #define ppu_half_dot reference_ppu_half_dot
 #define ppu_clock_cpu_tail reference_ppu_clock_cpu_tail
@@ -67,6 +67,14 @@ void cyc_mod_set_ppu_write_hook(CycModPpuWriteHook hook) { content_write_hook = 
 uint16_t hw_frame_index[256 * 240];
 CycLine  hw_frame_lines[240];
 uint8_t  hw_frame_bg[256 * 240];
+
+/* cyc_core.h: only the native picture service acts on it. */
+static unsigned picture_unobserved;
+void cyc_picture_unobserved(unsigned source, bool unobserved)
+{
+    if (unobserved) picture_unobserved |= source;
+    else picture_unobserved &= ~source;
+}
 
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
 const uint8_t *cyc_frame_bg_opaque(void) { return hw_frame_bg; }
@@ -2156,10 +2164,16 @@ static const struct {
 #if NESRECOMP_PPU_FRAME
     PPU_FIELD(frame_sprites), PPU_FIELD(frame_sprite_line),
 #endif
+#if NESRECOMP_PPU_NATIVE
+    PPU_FIELD(nat),
+#endif
 };
 
 uint64_t ppu_state_hash(uint64_t h)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();
+#endif
 #if NESRECOMP_PPU_HLE
     /* Test-only observation: normalize private packed rows for the established
      * differential trace schema. No second implementation executes. */
@@ -2182,6 +2196,9 @@ uint64_t ppu_state_hash(uint64_t h)
 
 void ppu_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();
+#endif
 #if NESRECOMP_PPU_HLE
     HwPpu observed = ppu;
     observed.bg_lo = ppu_hle_plane(ppu.bg_pixels, 0);
@@ -2215,10 +2232,72 @@ void ppu_state_dump(void *file)
 #include "hw_ppu_frame.inc"
 #endif
 
+/* A $2004 store is a plain OAM write (write_register) from the post-render
+ * line until the pre-render line (PAL: until its OAM refresh), and nothing
+ * reads OAM there. One cycle of margin keeps the window strictly inside. */
+unsigned ppu_oam_store_window(void)
+{
+    unsigned end = hw_pal() ? 265u : (unsigned)hw_prerender_line();
+    if (pal_oam_refresh() || ppu.scanline < 240 || (unsigned)ppu.scanline >= end) return 0;
+    unsigned cycles = ((end - (unsigned)ppu.scanline) * 341u - ppu.dot) / 3u;
+    return cycles ? cycles - 1u : 0;
+}
+
+static struct { uint8_t bus; uint64_t clock, next, deadline[8]; } oam_store_io;
+void ppu_oam_store_begin(void)
+{
+    oam_store_io.bus = ppu.io_bus;
+    oam_store_io.clock = ppu.io_decay_clock;
+    oam_store_io.next = ppu.io_decay_next;
+    memcpy(oam_store_io.deadline, ppu.io_decay_deadline, sizeof(oam_store_io.deadline));
+}
+
+/* The interval decayed the latch as if nothing were written. Rebuild it from
+ * the snapshot: each store drives the latch and refreshes all eight bits, and
+ * the latch's hold clock only advances while it is nonzero. No deadline can
+ * fall between two stores, so each 6-dot gap is one span. */
+void ppu_oam_store_commit(const uint8_t *values, unsigned count, unsigned first, unsigned dots)
+{
+    ppu.io_bus = oam_store_io.bus;
+    ppu.io_decay_clock = oam_store_io.clock;
+    ppu.io_decay_next = oam_store_io.next;
+    memcpy(ppu.io_decay_deadline, oam_store_io.deadline, sizeof(oam_store_io.deadline));
+    if (!count) { io_bus_decay_span(dots); return; }
+    io_bus_decay_span(first);
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t value = values[i];
+        ppu.io_bus = value;
+        io_bus_refresh(0xFF);
+        if ((ppu.oam_addr & 3) == 2) value &= 0xE3;
+        ppu.oam[ppu.oam_addr++] = value;
+        io_bus_decay_span(i + 1 < count ? 6u : dots - first - 6u * (count - 1u));
+    }
+#if NESRECOMP_PPU_FRAME
+    fp.irq_valid = fp.sprite_banks_valid = false;
+#endif
+}
+
+#if NESRECOMP_PPU_NATIVE
+#undef ppu_dot
+#undef ppu_half_dot
+#undef ppu_clock_cpu_tail
+#undef ppu_native_interval_limit
+#undef ppu_native_interval_run
+#undef ppu_read
+#undef ppu_write
+#undef ppu_state_reloaded
+#undef ppu_power_on
+#undef cyc_ppu_implementation
+#include "hw_ppu_native.inc"
+#endif
+
 #if NESRECOMP_HEADROOM_COUNTERS
 unsigned hr_ppu_reason(bool known_zero)
 {
     (void)known_zero;
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) return pn_hr_reason();
+#endif
 #if NESRECOMP_PPU_FRAME
     if (fp.enabled) {
         if (!known_zero && fp_interval_ready()) return 6;
@@ -2247,5 +2326,8 @@ void hr_ppu_print(void)
            (unsigned long long)hr_iv_ppu_calls, (unsigned long long)hr_idle_bulk_dots, (unsigned long long)hr_raster_span_dots,
            (unsigned long long)ppu_native_raster_tiles, (unsigned long long)hr_sprite_span_dots,
            (unsigned long long)hr_short_iv_dots, (unsigned long long)ppu_native_sprite_dots);
+#if NESRECOMP_PPU_NATIVE
+    pn_hr_print();
+#endif
 }
 #endif

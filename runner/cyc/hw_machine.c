@@ -39,6 +39,7 @@ uint8_t    hw_code_watch[HW_CODE_BYTES];
 bool       hw_isolated;
 HwNativeInterval hw_native_interval;
 uint64_t hw_native_interval_cycles, hw_native_interval_spans;
+uint64_t hw_native_oam_cycles, hw_native_oam_spans;
 #if NESRECOMP_ISOLATED_NATIVE
 uint64_t hw_native_isolated_cycles, hw_native_isolated_spans;
 #endif
@@ -62,13 +63,38 @@ static void clock_cpu_devices(void)
 /* ------------------------------------------------------------------------- */
 
 /* Tick 4: the CPU samples /NMI (the PPU's output) into its edge detector. */
+void hw_ring_nmi_edge(void)
+{
+    cyc_ring_push(CYC_EV_NMI_EDGE, hw.tick, (uint32_t)ppu.scanline << 16 | ppu.dot);
+}
+
 static inline void sample_nmi(void)
 {
     cpu_nmi_input(ppu_nmi_output());
 }
 
-static inline void run_tick(unsigned k)
+/* base: the master tick of tick 0 of the cycle k belongs to. */
+static inline void run_tick_at(unsigned k, uint64_t base)
 {
+#if NESRECOMP_PPU_NATIVE
+    /* The native picture service has no PPU clock: the PPU is brought up to
+     * a sample tick only when one of its deadlines has come. */
+    if (ppu_native_on) {
+        /* Tick 0 runs after the cartridge clock and includes a PPU dot that
+         * starts on it; the NMI/IRQ samples see only earlier dots. */
+        if (k == 0) {
+            if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+            if (base + 1 >= ppu_native_deadline) ppu_native_service(base + 1);
+        } else if ((k == 4 || k == 7) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
+        if (k == 4) sample_nmi();
+        else if (k == 7) apu_sample_irq();
+        if (k == 0) clock_cpu_devices();
+        if (k == 11 && hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#else
+    (void)base;
+#endif
     /* The cartridge's M2 clock comes at the CPU edge, before a coincident PPU
      * transition, in the oracle's CPU -> cartridge -> PPU order. MMC5 samples
      * the PPU /RD pin there, and a counter started by a PPU event on this tick
@@ -88,6 +114,8 @@ static inline void run_tick(unsigned k)
     if (k == 11 && hw_cart.clock_late) hw_cart_cpu_clock_late();
 }
 
+static inline void run_tick(unsigned k) { run_tick_at(k, hw.cycles * 12); }
+
 /* PAL transitions use doubled units inside each master tick so the second
  * half of a /5 PPU dot occurs exactly 2.5 master clocks after its first half.
  * NTSC retains its existing unrolled /12 clock path. */
@@ -97,8 +125,23 @@ static inline void pal_ppu_edge(unsigned half_phase)
     else if (half_phase == 5) ppu_half_dot();
 }
 
-HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase)
+HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase, uint64_t base)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        if (k == 0) {
+            if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+            if (base + 1 >= ppu_native_deadline) ppu_native_service(base + 1);
+        } else if ((k == 6 || k == 9) && base + k >= ppu_native_deadline) ppu_native_service(base + k);
+        if (k == 6) sample_nmi();
+        else if (k == 9) apu_sample_irq();
+        if (k == 0) clock_cpu_devices();
+        if (k == 15 && hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#else
+    (void)base;
+#endif
     if (k == 0 && hw_cart.watch_cpu) hw_cart_cpu_clock();
     /* 2A07 M2 is low for 6.5 clocks (2A03: 4.5); the CPU's sample
      * positions move two master clocks later relative to M2's falling edge. */
@@ -113,7 +156,7 @@ HW_ALWAYS_INLINE void run_pal_tick_at(unsigned k, unsigned phase)
 
 static inline void run_pal_tick(unsigned k)
 {
-    run_pal_tick_at(k, hw_region_timing.phase);
+    run_pal_tick_at(k, hw_region_timing.phase, hw.cycles * 16);
 }
 
 #ifndef NESRECOMP_PAL_CLOCK_REFERENCE
@@ -127,7 +170,8 @@ static inline void run_pal_tick(unsigned k)
  * This is host dispatch removal, not native guest-cycle batching. */
 static void run_pal_ticks_1_to_15(void)
 {
-#define PAL_STEP(k, phase) do { hw.tick = (k) + 1; run_pal_tick_at(k, phase); } while (0)
+    uint64_t base = hw.cycles * 16;
+#define PAL_STEP(k, phase) do { hw.tick = (k) + 1; run_pal_tick_at(k, phase, base); } while (0)
 #define PAL_TAIL(phase) do { \
     PAL_STEP(1, phase); PAL_STEP(2, phase); PAL_STEP(3, phase); \
     PAL_STEP(4, phase); PAL_STEP(5, phase); PAL_STEP(6, phase); \
@@ -154,14 +198,31 @@ void hw_clock_run_ticks(int n)
         /* PPU register reads finish at the CPU's data sample. The $2000
          * latch delay (2 master clocks) belongs to the PPU and stays 2. */
         if (n == 7) n = 9;
-        while (n-- > 0) run_pal_tick(hw.tick++);
-    } else while (n-- > 0) run_tick(hw.tick++);
+        uint64_t base = (hw.cycles + 1) * 16;
+        while (n-- > 0) { unsigned k = hw.tick++; run_pal_tick_at(k, hw_region_timing.phase, base); }
+    } else {
+        /* Inside a CPU access the cycle counter still holds the previous
+         * cycle; its ticks belong to the next one. */
+        uint64_t base = (hw.cycles + 1) * 12;
+        while (n-- > 0) run_tick_at(hw.tick++, base);
+    }
 }
 
 /* run_tick(1) through run_tick(11), unrolled for each alignment: the usual
  * case, when no register access has run part of the cycle. */
 static void run_ticks_1_to_11(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        uint64_t base = hw.cycles * 12;
+        if (base + 4 >= ppu_native_deadline) ppu_native_service(base + 4);
+        sample_nmi();
+        if (base + 7 >= ppu_native_deadline) ppu_native_service(base + 7);
+        apu_sample_irq();
+        if (hw_cart.clock_late) hw_cart_cpu_clock_late();
+        return;
+    }
+#endif
     if (ppu_clock_cpu_tail(hw.align)) {
         if (hw_cart.clock_late) hw_cart_cpu_clock_late();
         return;
@@ -212,6 +273,15 @@ static void run_ticks_1_to_11(void)
 /* run_tick(0) without the CPU's access. */
 static inline void run_tick_0(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    if (ppu_native_on) {
+        uint64_t at = hw.cycles * 12 + 1;   /* through a dot on tick 0 */
+        if (hw_cart.watch_cpu) hw_cart_cpu_clock();
+        if (at >= ppu_native_deadline) ppu_native_service(at);
+        clock_cpu_devices();
+        return;
+    }
+#endif
     if (hw_cart.watch_cpu) hw_cart_cpu_clock();
 #if NESRECOMP_PPU_FRAME
     frame_ppu_ticks(0,1);
@@ -245,25 +315,33 @@ static void hr_interval_end(unsigned n, unsigned credit, unsigned site);
 static inline void hr_classify(uint16_t addr, unsigned site);
 static uint64_t hr_dma_cycles, hr_dma_oam_cycles;
 static uint64_t hr_owner_full_fetches, hr_owner_native_fetches;
-static unsigned hr_refusal;
+static unsigned hr_refusal, hr_disabled = 0;
 unsigned hr_ppu_reason(bool known_zero);
 unsigned hr_apu_block_reason(void);
-enum { HR_R_DISABLED, HR_R_INT_PENDING, HR_R_OBSERVER, HR_R_TICK, HR_R_BOARD, HR_R_IRQ_LINE, HR_R_MMC3_IRQ_OUT,
+enum { HR_R_DISABLED, HR_R_INT_PENDING, HR_R_OBSERVER, HR_R_TICK, HR_R_BOARD, HR_R_IRQ_LINE, HR_R_BOARD_DEADLINE,
        HR_R_NMI_EDGE, HR_R_NMI_INPUT, HR_R_APU_OAMDMA, HR_R_APU_DMC, HR_R_APU_FRAMEIRQ, HR_R_APU_OTHER,
        HR_R_PPU_BLANK, HR_R_PPU_GENERAL, HR_R_PPU_UNKNOWN, HR_R_PPU_IDLE_END, HR_R_PPU_MMC3_A12,
-       HR_R_PPU_LINE_249, HR_R_PPU_LIMIT_NONZERO, HR_R_N };
+       HR_R_PPU_LINE_249, HR_R_PPU_LIMIT_NONZERO, HR_R_REGION, HR_R_N };
+/* Why a sprite-DMA cycle ran on the coupled clock: the transfer's start, a
+ * sample DMA, a source or held address with side effects, a board that sees
+ * the $2004 store, OAM outside its store window, or a device-interval
+ * refusal (by the interval's own reason, HR_OAM_N + HR_R_*). */
+enum { HR_OAM_START, HR_OAM_DMC, HR_OAM_SOURCE, HR_OAM_HELD_IO, HR_OAM_BOARD_SNOOP,
+       HR_OAM_WINDOW, HR_OAM_NOT_BUILT, HR_OAM_N };
+static const char *const hr_oam_names[HR_OAM_N] = { "start", "dmc", "source", "held_io", "board_snoop",
+       "window", "not_built" };
+static uint64_t hr_oam_native_cycles, hr_oam_native_spans, hr_oam_full[HR_OAM_N + HR_R_N];
+static unsigned hr_oam_next;
 #endif
 
-unsigned hw_native_interval_limit(void)
+static unsigned native_limit(bool transfer)
 {
 #if NESRECOMP_ISOLATED_NATIVE
-    if (hw_isolated) {
+    if (hw_isolated && !transfer) {
         /* Memory-only guest service: no device clock, DMA or interrupt is
          * sampled. Stop credit at the call budget; the next ordinary access
          * must publish budget exhaustion at exactly the original cycle. */
-        if (cyc_trace_enabled || cpu.nmi_edge || hw.irq_line ||
-            (hw_cart.mapper != 0 && hw_cart.mapper != 1 &&
-             hw_cart.mapper != 4 && hw_cart.mapper != 66) ||
+        if (cyc_trace_enabled || cpu.nmi_edge || hw.irq_line || hw_cart_native_decline() ||
             hw_isolated_cycles >= hw_isolated_budget) return 0;
         uint64_t remaining = hw_isolated_budget - hw_isolated_cycles;
         return remaining > 65535 ? 65535 : (unsigned)remaining;
@@ -271,24 +349,31 @@ unsigned hw_native_interval_limit(void)
 #endif
 #define HR_REFUSE(reason) do { HR_COUNT(hr_refusal = reason); return 0; } while (0)
     if (hw.tick != 1) HR_REFUSE(HR_R_TICK);
-    if (hw_pal() || hw_isolated || cyc_trace_enabled ||
-        hw_extra_timing.extra_scanlines || hw_cart.watch_cpu || hw_cart.clock_late ||
-        (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66)) HR_REFUSE(HR_R_BOARD);
+    if (hw_isolated || cyc_trace_enabled) HR_REFUSE(HR_R_DISABLED);
+    /* The PPU's interval executors have no PAL dot schedule (3.2 dots per
+     * CPU cycle, hw_region_timing.phase); PAL stays on the full clock. */
+    if (hw_pal()) HR_REFUSE(HR_R_REGION);
+    /* Each board states its next CPU-visible event (hw_mapper.h). Extra
+     * blank lines need no refusal: the PPU bounds an interval inside one
+     * line, and hw_native_interval_run freezes the APU across added ones. */
+    if (hw_cart_native_decline()) HR_REFUSE(HR_R_BOARD);
     bool masked_irq = hw.irq_line && native_masked_irq_ready();
     if (hw.irq_line && !masked_irq) HR_REFUSE(HR_R_IRQ_LINE);
-    if (hw_cart.mapper == 4 && hw_cart.m.irq_out) HR_REFUSE(HR_R_MMC3_IRQ_OUT);
+    unsigned board = hw_cart_native_deadline();
+    if (!board) HR_REFUSE(HR_R_BOARD_DEADLINE);
     if (cpu.nmi_edge) HR_REFUSE(HR_R_NMI_EDGE);
     if (cpu.nmi_input != ppu_nmi_output()) HR_REFUSE(HR_R_NMI_INPUT);
-    if (!masked_irq && !apu_native_interval_ready()) {
+    if (!masked_irq && !(transfer ? apu_native_transfer_ready() : apu_native_interval_ready())) {
         HR_COUNT(hr_refusal = HR_R_APU_OAMDMA + hr_apu_block_reason() - 1);
         return 0;
     }
     /* On extended SxROM, PPU A12 can also select CPU PRG/RAM signals. Such
      * boards need a bank-selection deadline before admitting CPU ROM reads. */
-    if (hw_cart.mapper == 1 && (hw_cart.m.ctrl & 0x10) &&
+    if ((hw_cart.mapper == 1 || hw_cart.mapper == 155) && (hw_cart.m.ctrl & 0x10) &&
         ((hw_cart.m.chr0 ^ hw_cart.m.chr1) & 0x1c)) HR_REFUSE(HR_R_BOARD);
     unsigned ppu_limit = ppu_native_interval_limit();
     unsigned limit = apu_native_interval_limit(ppu_limit);
+    if (limit > board) limit = board;
     /* The owner admission bound also makes its packed host tally exact. */
     assert(limit <= UINT16_MAX);
     if (!limit) HR_COUNT(hr_refusal = ppu_limit ? HR_R_APU_DMC : HR_R_PPU_BLANK + hr_ppu_reason(true));
@@ -296,33 +381,58 @@ unsigned hw_native_interval_limit(void)
 #undef HR_REFUSE
 }
 
+unsigned hw_native_interval_limit(void) { return native_limit(false); }
+
 void hw_native_begin(void)
 {
 #if NESRECOMP_NATIVE_PRG_GUARDS
     hw_native_interval.checked_prg = false;
 #endif
     hw_native_interval.ram = hw.ram;
+    /* The FDS PRG RAM is plain RAM (fds_cpu_read/fds_cpu_write: the value
+     * and the code watch, nothing else), so the cursor reads and stores it
+     * like CPU RAM; a watched byte stays a full bus cycle. A frame-PPU build
+     * keeps its mapper-write notification on every cartridge store. */
+    hw_native_interval.wram = hw_cart.wram;
+    hw_native_interval.wram_watch = hw_code_watch + HW_CODE_PRG_RAM;
+    hw_native_interval.wram_span = hw_cart.mapper == NES_FDS_MAPPER && hw_cart.wram && !NESRECOMP_PPU_FRAME
+        ? (uint16_t)(0xE000u - 0x6000u) : 0;
 #if NESRECOMP_ISOLATED_NATIVE
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
-        ((!hw_isolated && !hw_pal() && !hw_extra_timing.extra_scanlines)
-         || hw_isolated
-        ) &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-         hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !hw_prg_data_modified && !cyc_mod_rom_read_overrides &&
+        (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
-        !hw_pal() && !hw_extra_timing.extra_scanlines &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-         hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !hw_prg_data_modified && !cyc_mod_rom_read_overrides &&
+        !hw_pal() && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
+    HR_COUNT(hr_disabled = !NESRECOMP_NATIVE_INTERVALS ? HR_R_DISABLED : hw_isolated ? HR_R_DISABLED :
+             hw_pal() ? HR_R_REGION : hw_cart_native_decline() ? HR_R_BOARD : HR_R_DISABLED);
     /* Armed instruction hooks are safe: compiled code yields to dispatch,
      * which closes this cursor before the scheduler invokes any callback.
      * Operand observers close at cpu_ram_read_value; registered RTS observers
-     * close in the mod adapter. Unwrapped external RTS observers fall back. */
+     * close in the mod adapter. Unwrapped external RTS observers fall back.
+     * Cartridge data overlays and cheat read substitutions keep intervals on:
+     * native ROM reads take the live byte while hw_rom_reads_live is set
+     * (cpu6502.h), the same value hw_read_rom gives on the full clock. */
+}
+
+/* Why hw_native_begin would leave native intervals off for this session, or
+ * NULL when they can run. Mirrors hw_native_begin's conditions; for the path
+ * report (cyc_path_report.c), never on a hot path. */
+const char *hw_native_interval_block_reason(void)
+{
+    static char text[64];
+    if (!NESRECOMP_NATIVE_INTERVALS) return "not built: the title build qualified this board as ineligible";
+    if (cyc_trace_enabled) return "trace mode (a traced session or netplay trace)";
+    if (hw_pal()) return "PAL timing";
+    if (hw_extra_timing.extra_scanlines) return "extra scanlines";
+    if (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66) {
+        snprintf(text, sizeof text, "mapper %u not qualified", (unsigned)hw_cart.mapper);
+        return text;
+    }
+    if (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer) return "unwrapped RTS observer";
+    return NULL;
 }
 
 #if NESRECOMP_NATIVE_PRG_GUARDS
@@ -333,17 +443,11 @@ void hw_native_begin_checked_rom(void)
     hw_native_interval.checked_prg = true;
 #if NESRECOMP_ISOLATED_NATIVE
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !cyc_trace_enabled &&
-        ((!hw_isolated && !hw_pal() && !hw_extra_timing.extra_scanlines)
-         || hw_isolated
-        ) &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !cyc_mod_rom_read_overrides &&
+        (hw_isolated || !hw_pal()) && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
-        !hw_pal() && !hw_extra_timing.extra_scanlines &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !cyc_mod_rom_read_overrides &&
+        !hw_pal() && !hw_cart_native_decline() &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
     /* Unsupported mappers can encode RAM/open-bus flags in prg_off. Never
@@ -400,17 +504,14 @@ bool hw_native_prepare(void)
     HR_COUNT(hr_refusal = !hw_native_interval.enabled ? HR_R_DISABLED :
         (cpu.do_nmi | cpu.do_irq | cpu.do_reset) ? HR_R_INT_PENDING : HR_R_OBSERVER);
     if ((cpu.do_nmi | cpu.do_irq | cpu.do_reset) ||
-        (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer) ||
-        (hw_prg_data_modified
-#if NESRECOMP_NATIVE_PRG_GUARDS
-         && !hw_native_interval.checked_prg
-#endif
-        ) || cyc_mod_rom_read_overrides) return false;
+        (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer)) return false;
     hw_native_interval.credit = hw_native_interval_limit();
     hw_native_interval.irq_mask = hw_native_interval.credit && hw.irq_line ? &cpu.i : NULL;
     hw_native_interval.driven = hw.data_driven;
     return hw_native_interval.credit != 0;
 }
+
+static void native_apu_cycle(void) { apu_clock(); }
 
 void hw_native_interval_run(unsigned cycles)
 {
@@ -422,13 +523,89 @@ void hw_native_interval_run(unsigned cycles)
     }
 #endif
     ppu_native_interval_run(cycles, hw.align);
-    apu_native_interval_run(cycles);
+    if (hw_cart.watch_cpu) {
+        /* A CPU-clocked board (IRQ counter, expansion audio) keeps its clock
+         * at tick 0 of each cycle, in order with the APU's; its deadline
+         * proved that none of these clocks asserts /IRQ. */
+        uint64_t start = hw.cycles;
+        for (unsigned i = 0; i < cycles; ++i) {
+            ++hw.cycles;
+            hw_cart_cpu_clock();
+            if (!hw_extra_timing.active) apu_clock();
+        }
+        hw.cycles = start;
+    } else if (hw_cart.clock_late) {
+        /* The RAM Adapter (clocked at tick 11, before each access): its
+         * timer and drive advance event by event, its sound unit and the
+         * APU cycle by cycle in their order; its deadline proved no /IRQ. */
+        fds_native_run(cycles, hw_extra_timing.active ? NULL : native_apu_cycle);
+    } else if (!hw_extra_timing.active) apu_native_interval_run(cycles);   /* added lines freeze it */
     /* Both sampled inputs are proven constant throughout this interval. */
     cpu_nmi_input(ppu_nmi_output());
     apu_sample_irq();
     hw.cycles += cycles;
     hw_dma_stalls = 0;
 }
+
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+/* At tick 1 after a sprite-DMA cycle: run the transfer's steady stretches as
+ * one operation each. The bytes go straight from CPU RAM to OAM and the
+ * devices advance across the same cycles in one interval, under the interval
+ * contract (no observer, IRQ/NMI input or sample-DMA request inside it). The
+ * cycle cost, OAM contents, the CPU's data bus, the PPU's I/O latch and the
+ * stall count are what dma_cycle would leave. A cycle left to dma_cycle is
+ * counted by reason (HR_oam_dma). */
+static void native_oam_transfer(void)
+{
+#define OAM_DECLINE(reason) do { HR_COUNT(hr_oam_next = (reason)); return; } while (0)
+    for (;;) {
+        uint8_t page;
+        switch (apu_oam_transfer_status(&page)) {
+        case APU_OAM_NONE: return;
+        case APU_OAM_START: OAM_DECLINE(HR_OAM_START);
+        case APU_OAM_DMC: OAM_DECLINE(HR_OAM_DMC);
+        default: break;
+        }
+        /* A RAM page has no read side effects. A CPU holding $4000-$401F
+         * would see the 2A03's register decode on each get (hw_bus_read). */
+        if (page >= 0x20) OAM_DECLINE(HR_OAM_SOURCE);
+        if (hw.cpu_addr >= 0x4000 && hw.cpu_addr <= 0x401F) OAM_DECLINE(HR_OAM_HELD_IO);
+        if (hw_cart.mapper == 5) OAM_DECLINE(HR_OAM_BOARD_SNOOP);  /* MMC5 sees $2000-$4017 writes */
+        unsigned window = ppu_oam_store_window();
+        if (!window) OAM_DECLINE(HR_OAM_WINDOW);
+#if NESRECOMP_HEADROOM_COUNTERS
+        unsigned saved = hr_refusal;
+#endif
+        unsigned limit = native_limit(true);
+#if NESRECOMP_HEADROOM_COUNTERS
+        unsigned refusal = hr_refusal;
+        hr_refusal = saved;
+        if (!limit) { hr_oam_next = HR_OAM_N + refusal; return; }
+#else
+        if (!limit) return;
+#endif
+        if (limit > window) limit = window;
+        uint8_t stores[256], bus = 0;
+        unsigned count, first;
+        bool read = false;
+        int stalls = hw_dma_stalls;
+        unsigned n = apu_oam_transfer_run(limit, hw.ram, stores, &count, &first, &bus, &read);
+        /* Full dots before the first store: ticks 1-11 of its cycle run
+         * first (two at alignment 0, three otherwise), tick 0 after it. */
+        unsigned before = first ? 3u * (first - 1u) + (hw.align ? 3u : 2u) : 0;
+        ppu_oam_store_begin();
+        hw_native_interval_run(n);
+        ppu_oam_store_commit(stores, count, before, 3u * n);
+        if (read) hw.data_driven = 1;
+        hw.data_bus = hw.internal_bus = bus;
+        hw_dma_stalls = stalls + (int)n;
+        hw_native_oam_cycles += n;
+        ++hw_native_oam_spans;
+        HR_COUNT(hr_oam_native_cycles += n; ++hr_oam_native_spans);
+    }
+#undef OAM_DECLINE
+}
+#endif
 
 void hw_cycle_start(uint16_t addr, HwCycleKind kind)
 {
@@ -466,13 +643,22 @@ void hw_cycle_start(uint16_t addr, HwCycleKind kind)
         hw.tick = 0;
         if ((hw_pal() && !cpu_opcode_fetch) || !dma_wants_cycle()) return;
         /* RDY: a DMA takes this read cycle; the CPU holds its address. */
-        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) ++hr_dma_oam_cycles);
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) { ++hr_dma_oam_cycles;
+                 ++hr_oam_full[hr_oam_next]; hr_oam_next = HR_OAM_START; });
+#else
+        HR_COUNT(++hr_dma_cycles; if (hw_oam_dma_active()) { ++hr_dma_oam_cycles;
+                 ++hr_oam_full[HR_OAM_NOT_BUILT]; });
+#endif
         dma_cycle();
         dma_end_of_cycle();
         if (cyc_trace_enabled) cyc_trace_cycle_end(false, hw.data_bus);
         hw.cycles++;
         if (hw_pal()) run_pal_tick(hw.tick++); else run_tick(hw.tick++);
         hw_dma_stalls++;
+#if NESRECOMP_NATIVE_INTERVALS && NESRECOMP_NATIVE_OAM_DMA
+        if (hw_oam_dma_active()) native_oam_transfer();
+#endif
     }
 }
 
@@ -495,6 +681,17 @@ static inline uint8_t hw_rom_read_override(uint16_t addr, uint8_t value)
         } else if (t[i].addr == addr) return t[i].value;
     }
     return value;
+}
+
+bool hw_rom_reads_live;
+void hw_rom_reads_refresh(void)
+{
+    hw_rom_reads_live = hw_prg_data_modified || cyc_mod_rom_read_overrides != NULL;
+}
+
+uint8_t hw_native_rom_value(uint16_t addr, uint8_t folded)
+{
+    return hw_rom_read_override(addr, hw_prg_data_modified ? hw_cart_prg_read(addr) : folded);
 }
 
 uint8_t hw_read_rom(uint16_t addr, uint8_t value)
@@ -540,6 +737,18 @@ void hw_cycle_finish(bool instruction_done)
     } else {
         run_tick(hw.tick++);
     }
+#if NESRECOMP_PPU_NATIVE
+    /* An instruction can end here, and the scheduler then looks at
+     * hw_frame_done and hw_observe_hit. The dot machine has run every dot
+     * that starts on or before the tick just run (a register access ends
+     * past tick 0: $2000 writes at tick 2, reads at tick 7); the samples of
+     * run_tick_at only see dots before theirs. Bring a deadline on this tick
+     * in, so the frame ends at the same instruction boundary. */
+    if (ppu_native_on) {
+        uint64_t at = hw.cycles * (hw_pal() ? 16u : 12u) + hw.tick;
+        if (at >= ppu_native_deadline) ppu_native_service(at);
+    }
+#endif
 }
 
 bool hw_irq_line(void) { return hw.irq_line != 0; }
@@ -589,6 +798,11 @@ uint8_t hw_bus_read(uint16_t addr)
         }
         if (reg == 0x16 || reg == 0x17) {
             uint8_t value = (uint8_t)(apu_read_controller((int)reg - 0x16) | (hw.data_bus & 0xE0));
+#if NESRECOMP_PPU_NATIVE
+            /* The light sensor sees the picture drawn up to this access. */
+            if (hw_zapper.port == reg - 0x15 && ppu_native_on && !hw_isolated)
+                ppu_native_service((hw.cycles + 1) * 12 + hw.tick);
+#endif
             if (hw_zapper.port == reg - 0x15)
                 value = (uint8_t)((hw.data_bus & 0xE0) | (hw_zapper.trigger ? 0x10 : 0) |
                                   (hw_zapper.dots < hw_zapper.light_until ? 0 : 0x08));
@@ -610,13 +824,23 @@ void hw_bus_write(uint16_t addr, uint8_t value)
     if (cyc_trace_enabled) cyc_trace_access(addr, value, true);
     if (hw_cart.mapper==5 && addr<0x4020) hw_cart_cpu_write(addr,value);
     if (addr < 0x2000) hw_code_store(&hw.ram[addr & 0x7FF], addr & 0x7FF, value);
-    else if (addr < 0x4000) ppu_write(addr, value);
+    else if (addr < 0x4000) {
+        ppu_write(addr, value);
+        cyc_ring_push(CYC_EV_PPU_WRITE, (uint16_t)((addr & 7) | hw.tick << 8),
+                      (uint32_t)value | (uint32_t)ppu.dot << 8 | (uint32_t)ppu.scanline << 20);
+    }
     else if (addr <= 0x4017) apu_write(addr, value);
     else if (addr >= 0x4020) {
 #if NESRECOMP_PPU_FRAME
         frame_ppu_mapper_changed();
 #endif
+#if NESRECOMP_PPU_NATIVE
+        ppu_native_cart_write(addr, false);   /* draw with the old banks first */
+#endif
         hw_cart_cpu_write(addr, value);
+#if NESRECOMP_PPU_NATIVE
+        ppu_native_cart_write(addr, true);
+#endif
     }
     /* $4018-$401F: the 2A03's test registers, not connected on a console. */
     hw.data_bus = value;
@@ -705,6 +929,7 @@ bool cyc_load_ines(const uint8_t *image, size_t size)
     hw_cart.info = info;
     hw_prg_modified = false;
     hw_prg_data_modified = false;
+    hw_rom_reads_refresh();
     prg_hash_valid = false;
 #if NESRECOMP_NATIVE_PRG_GUARDS
     hw_prg_guard_load();
@@ -746,6 +971,7 @@ bool cyc_load_fds(const uint8_t *bios, size_t bios_size, const uint8_t *image, s
     nes_fds_cart_info(&hw_cart.info);
     hw_prg_modified = false;
     hw_prg_data_modified = false;
+    hw_rom_reads_refresh();
     prg_hash_valid = false;
     hw_cart.prg = prg;
     hw_cart.prg_len = NES_FDS_BIOS_BYTES;
@@ -786,6 +1012,7 @@ void cyc_power_on(uint8_t ppu_alignment)
     }
     memset(&hw_native_interval, 0, sizeof(hw_native_interval));
     hw_native_interval_cycles = hw_native_interval_spans = 0;
+    hw_native_oam_cycles = hw_native_oam_spans = 0;
     memset(&hw, 0, sizeof(hw));
     memset(&hw_extra_timing, 0, sizeof(hw_extra_timing));
     memset(&hw_region_timing, 0, sizeof(hw_region_timing));
@@ -960,6 +1187,11 @@ bool cyc_set_extra_scanlines(unsigned lines)
 {
     if (lines > 262 || (lines && !cyc_extra_scanlines_supported())) return false;
     hw_extra_timing.extra_scanlines = (uint16_t)lines;
+#if NESRECOMP_PPU_NATIVE
+    /* The native picture service's deadlines include the added lines' APU
+     * pause edges, computed from the setting: recompute them. */
+    ppu_native_deadline = 0;
+#endif
     return true;
 }
 
@@ -998,6 +1230,9 @@ const char *cyc_console_name(CycConsole console)
 
 uint64_t cyc_mem_state_hash(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     uint64_t h = cyc_mem_hash(hw.cycles, hw.ram, ppu.ciram, hw_cart.info.four_screen ? 4096 : 2048, ppu.oam, ppu.palette,
                         hw_cart.chr_ram_len ? hw_cart.chr + hw_cart.chr_ram_base : NULL, hw_cart.chr_ram_len, hw_cart.has_wram ? hw_cart.wram : NULL, hw_cart.wram_len,
                         hw_frame_index);
@@ -1011,6 +1246,9 @@ uint64_t cyc_mem_state_hash(void)
 
 void cyc_mem_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     cyc_mem_dump(file, hw.cycles, hw.ram, ppu.ciram, hw_cart.info.four_screen ? 4096 : 2048, ppu.oam, ppu.palette,
                  hw_cart.chr_ram_len ? hw_cart.chr + hw_cart.chr_ram_base : NULL, hw_cart.chr_ram_len, hw_cart.has_wram ? hw_cart.wram : NULL, hw_cart.wram_len, hw_frame_index);
     /* Cartridge-internal RAM that cyc_mem_state_hash also covers. */
@@ -1021,6 +1259,9 @@ void cyc_mem_state_dump(void *file)
 
 uint64_t cyc_hw_state_hash(void)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     uint64_t h = (uint64_t)ppu.scanline | (uint64_t)ppu.dot << 16 | (uint64_t)hw.tick << 32 |
                  (uint64_t)hw.align << 40;
     uint64_t acc = 0;
@@ -1048,6 +1289,9 @@ uint64_t cyc_hw_state_hash(void)
 
 void cyc_hw_state_dump(void *file)
 {
+#if NESRECOMP_PPU_NATIVE
+    ppu_native_observe();   /* the PPU's state at this instant */
+#endif
     FILE *f = (FILE *)file;
     fprintf(f, "hw.tick %02X\nhw.align %02X\nhw.cycles %llu\nhw.cpu_addr %04X\nhw.cpu_reading %02X\n"
                "hw.data_bus %02X\nhw.internal_bus %02X\nhw.data_driven %02X\nhw.irq_line %02X\n",
@@ -1063,8 +1307,8 @@ void cyc_hw_state_dump(void *file)
 
 #if NESRECOMP_HEADROOM_COUNTERS
 static const char *const hr_r_names[HR_R_N] = { "disabled", "int_pending", "observer", "tick_not_1", "board",
-    "irq_line", "mmc3_irq_out", "nmi_edge", "nmi_input", "apu_oamdma", "apu_dmc", "apu_frameirq", "apu_other",
-    "ppu_blank", "ppu_general", "ppu_unknown", "ppu_idle_end", "ppu_mmc3_a12", "ppu_line_249", "ppu_limit_nonzero" };
+    "irq_line", "board_deadline", "nmi_edge", "nmi_input", "apu_oamdma", "apu_dmc", "apu_frameirq", "apu_other",
+    "ppu_blank", "ppu_general", "ppu_unknown", "ppu_idle_end", "ppu_mmc3_a12", "ppu_line_249", "ppu_limit_nonzero", "region" };
 static const char *const hr_s_names[HR_S_N] = { "none", "ram_r", "ram_w", "rom_fold", "fetch_rom", "code_ram",
     "io_r", "io_w", "watch_w", "fetch_interp" };
 static const char *const hr_ior_names[10] = { "2002", "2007", "ppu_other", "4015", "4016_7", "apu_io_other",
@@ -1093,6 +1337,7 @@ static uint64_t hr_ctx_interval, hr_ctx_dma, hr_dma_ctx[3];
 unsigned hr_apu_block_reason(void);
 void hr_ppu_print(void);
 void hr_apu_print(void);
+void hr_wait_print(void);
 
 
 static uint64_t hr_owner_fetch_total(void)
@@ -1107,16 +1352,16 @@ static void hr_context_sync(void)
     uint64_t interval = hw_native_interval_cycles + (hw_isolated ? 0 : hw_native_pending_cycles());
     if (now >= hr_ctx_time) hr_cyc_ctx[hr_ctx] += now - hr_ctx_time;
     if (interval >= hr_ctx_interval) hr_iv_ctx[hr_ctx] += interval - hr_ctx_interval;
-    hr_dma_ctx[hr_ctx] += hr_dma_cycles - hr_ctx_dma;
+    hr_dma_ctx[hr_ctx] += hr_dma_cycles + hr_oam_native_cycles - hr_ctx_dma;
     hr_ins_ctx[hr_ctx] += hr_ins - hr_ctx_ins;
     hr_ctx_time = now; hr_ctx_ins = hr_ins;
-    hr_ctx_interval = interval; hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_interval = interval; hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
 }
 static inline void hr_classify(uint16_t addr, unsigned s)
 {
     switch (s) {
     case HR_S_RAM_R: case HR_S_RAM_W: case HR_S_ROM_FOLD: case HR_S_FETCH_ROM: case HR_S_CODE_RAM:
-        { unsigned r = hw_native_interval.enabled ? hr_refusal : HR_R_DISABLED;
+        { unsigned r = hw_native_interval.enabled ? hr_refusal : hr_disabled;
           ++hr_full_joint[s][r][hr_ppu_reason(false)]; }
         break;
     case HR_S_IO_R: {
@@ -1220,6 +1465,31 @@ void hr_dump(void)
     hr_print("HR_full cycles=%llu ctx_main=%llu ctx_nmi=%llu ctx_irq=%llu dma=%llu dma_oam=%llu\n",
            (unsigned long long)hr_full_cycles, (unsigned long long)hr_full_ctx[0], (unsigned long long)hr_full_ctx[1],
            (unsigned long long)hr_full_ctx[2], (unsigned long long)hr_dma_cycles, (unsigned long long)hr_dma_oam_cycles);
+    hr_print("HR_oam_dma native_cycles=%llu native_spans=%llu full_cycles=%llu",
+           (unsigned long long)hr_oam_native_cycles, (unsigned long long)hr_oam_native_spans,
+           (unsigned long long)hr_dma_oam_cycles);
+    for (unsigned i = 0; i < HR_OAM_N; ++i)
+        hr_print(" full_%s=%llu", hr_oam_names[i], (unsigned long long)hr_oam_full[i]);
+    for (unsigned i = 0; i < HR_R_N; ++i)
+        if (hr_oam_full[HR_OAM_N + i])
+            hr_print(" full_refused_%s=%llu", hr_r_names[i], (unsigned long long)hr_oam_full[HR_OAM_N + i]);
+    hr_print("\n");
+    { const char *decline = hw_cart_native_decline();
+      hr_print("HR_board mapper=%u name=%s intervals=%s decline=%s region=%s extra_lines=%u\n",
+               (unsigned)hw_cart.mapper, hw_cart_mapper_name(hw_cart.mapper),
+               !NESRECOMP_NATIVE_INTERVALS ? "not_built" : hw_pal() || decline ? "full_clock" : "deadline",
+               decline ? decline : "none", hw_pal() ? "pal_no_ppu_dot_schedule" : "ntsc",
+               (unsigned)hw_extra_timing.extra_scanlines); }
+    if (hw_cart.mapper == NES_FDS_MAPPER)
+        /* The RAM Adapter's deadline (hw_fds.c): cycles its timer and drive
+         * advanced inside intervals as quiet spans and as event clocks, and
+         * the board_deadline refusals by cause. */
+        hr_print("HR_fds interval_quiet=%llu interval_events=%llu deadline0_asserted=%llu deadline0_timer=%llu "
+                 "deadline0_drive=%llu\n",
+                 (unsigned long long)fds_native_quiet_cycles, (unsigned long long)fds_native_event_cycles,
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_ASSERTED],
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_TIMER],
+                 (unsigned long long)fds_native_refusals[FDS_NATIVE_REFUSE_DRIVE]);
     hr_print("HR_full_site");
     for (unsigned i = 0; i < HR_S_N; ++i) hr_print(" %s=%llu", hr_s_names[i], (unsigned long long)hr_full_site[i]);
     hr_print("\nHR_full_reason");
@@ -1239,6 +1509,7 @@ void hr_dump(void)
     for (unsigned i = 0; i < HR_R_N; ++i) { if (!hr_full_reason[i]) continue; hr_print("HR_x %s", hr_r_names[i]); for (unsigned j = 0; j < 7; ++j) hr_print(" %llu", (unsigned long long)hr_ppu_x[i][j]); hr_print("\n"); }
     hr_ppu_print();
     hr_apu_print();
+    hr_wait_print();
     fflush(stdout);
     const char *path = getenv("HR_PCHIST");
     if (path && *path && hr_pc_active && !hr_output) {
@@ -1250,6 +1521,40 @@ void hr_dump(void)
             fclose(f);
         }
     }
+}
+
+/* Full-clock CPU cycles attributed for reports: the refusal recorded when a
+ * memory access could have been native, device register accesses (which run
+ * on the clock by nature), DMA, interpreter fetches. Descending; up to max. */
+unsigned hr_clock_reasons(HrClockReason *out, unsigned max, uint64_t *full_cycles, uint64_t *dma_cycles)
+{
+    uint64_t by[HR_R_N + 4] = {0};
+    static const unsigned sites[] = { HR_S_RAM_R, HR_S_RAM_W, HR_S_ROM_FOLD, HR_S_FETCH_ROM, HR_S_CODE_RAM };
+    for (unsigned k = 0; k < sizeof(sites) / sizeof(sites[0]); ++k)
+        for (unsigned r = 0; r < HR_R_N; ++r)
+            for (unsigned p = 0; p < 7; ++p) by[r] += hr_full_joint[sites[k]][r][p];
+    for (unsigned k = 0; k < 10; ++k) by[HR_R_N] += hr_io_r[k];
+    for (unsigned k = 0; k < 21; ++k) by[HR_R_N] += hr_io_w[k];
+    by[HR_R_N + 1] = hr_full_site[HR_S_WATCH_W];
+    by[HR_R_N + 2] = hr_full_site[HR_S_FETCH_INTERP];
+    by[HR_R_N + 3] = hr_full_site[HR_S_NONE];
+    static const char *const extra[4] = { "device_io", "code_watch_write", "interpreter_fetch", "unannotated" };
+    uint64_t full = 0;
+    for (unsigned i = 0; i < HR_R_N + 4; ++i) full += by[i];
+    if (full_cycles) *full_cycles = full;
+    if (dma_cycles) *dma_cycles = hr_dma_cycles;
+    unsigned n = 0;
+    while (n < max) {
+        unsigned best = HR_R_N + 4;
+        for (unsigned i = 0; i < HR_R_N + 4; ++i)
+            if (by[i] && (best == HR_R_N + 4 || by[i] > by[best])) best = i;
+        if (best == HR_R_N + 4) break;
+        out[n].name = best < HR_R_N ? hr_r_names[best] : extra[best - HR_R_N];
+        out[n].cycles = by[best];
+        by[best] = 0;
+        ++n;
+    }
+    return n;
 }
 
 void hr_int_enter(uint16_t vector)
@@ -1284,7 +1589,7 @@ void hr_clock_resume(void)
     hr_ctx_time = hw.cycles + hw_native_pending_cycles();
     hr_ctx_ins = hr_ins;
     hr_ctx_interval = hw_native_interval_cycles;
-    hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
     hr_last_valid = 0;
 }
 void hr_start(void)
@@ -1304,6 +1609,6 @@ void hr_start(void)
     hr_ctx_time = hw.cycles + hw_native_pending_cycles();
     hr_ctx_ins = hr_ins;
     hr_ctx_interval = hw_native_interval_cycles;
-    hr_ctx_dma = hr_dma_cycles;
+    hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
 }
 #endif

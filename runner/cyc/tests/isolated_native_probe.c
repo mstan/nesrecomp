@@ -188,7 +188,7 @@ int main(int argc,char **argv)
             if(q&8)check(cyc_mod_set_rom_read_override(0x8124,0x6b),"read substitution");
             cyc_mod_set_ram_read_hook(q&16?operand:NULL);
             cyc_mod_set_return_hook(q&16?returned:NULL);cyc_mod_allow_isolated_hooks(true);
-            hw_prg_data_modified=(q&32)!=0;
+            hw_prg_data_modified=(q&32)!=0;hw_rom_reads_refresh();
             hw_native_begin_checked_rom();
             if(!reference && q==0 && mapper!=2) {
                 uint64_t saved_budget=hw_isolated_budget;
@@ -233,7 +233,7 @@ int main(int argc,char **argv)
             printf("%u %u %u %u %" PRIu64 " %016" PRIx64 "\n",mapper,align,pal,q,reads,state_hash());
             cyc_trace_enabled=false;
             cyc_mod_clear_rom_read_overrides();cyc_mod_set_ram_read_hook(NULL);cyc_mod_set_return_hook(NULL);
-            hw_prg_data_modified=false;cyc_mod_isolate_end();
+            hw_prg_data_modified=false;hw_rom_reads_refresh();cyc_mod_isolate_end();
             /* This fixture deliberately re-enables the normally muted trace
              * inside the scope. Undo its own diagnostic policy, which is not
              * part of the isolation snapshot, before comparing host state. */

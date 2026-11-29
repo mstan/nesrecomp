@@ -49,7 +49,10 @@ its headless fallback.
 Windows game repositories can call `tools/build_cycle_windows.ps1` with
 `-ProjectRoot`, `-Rom` and optional `-BuildDir`, `-EngineRoot`, `-RecompUi` and
 `-CMakeArgs`. It uses the installed CMake executable and hidden native
-processes, generates cycle code during configure and builds Release.
+processes, generates cycle code during configure and builds Release. It does
+not choose a PPU implementation: the title's CMakeLists selection, else the
+engine default (HLE), applies unless the caller passes `-PpuImplementation
+LLE|HLE|FRAME` (`--ppu-impl` for `build_cycle.py` and the Linux/macOS scripts).
 `tools/package_cycle_windows.ps1` adds `-Target` and `-Title` and creates a
 ROM-free ZIP with SDL2, launcher assets, pristine preloaded packages and
 licenses. `-SkipBuild` requires an existing cycle production cache. Games
@@ -345,8 +348,9 @@ Game repositories keep title identity, image profiles, assets and specialized
 release validation. Their build wrappers use `tools/build_cycle.py` or
 `tools/build_cycle_windows.ps1`; Linux/macOS wrappers source
 `tools/build_cycle_linux.sh` / `tools/build_cycle_macos.sh` with title configuration
-and optional staging/validation functions. These entry points select host-native
-HLE and retain bounded build parallelism.
+and optional staging/validation functions. These entry points keep the title's
+own PPU selection (engine default HLE) unless the caller asks for one, and
+retain bounded build parallelism.
 
 `tools/package_cycle_windows.ps1` owns clean runtime staging, dependency notices,
 licensed redistributable discovery and verified archive replacement. Title

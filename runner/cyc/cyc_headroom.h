@@ -29,6 +29,9 @@ void hr_clock_resume(void);
 void hr_dump(void);
 void hr_print(const char *format, ...);
 size_t hr_report(char *out, size_t size);
+/* Full-clock attribution for the path report (cyc_path_report.c). */
+typedef struct { const char *name; uint64_t cycles; } HrClockReason;
+unsigned hr_clock_reasons(HrClockReason *out, unsigned max, uint64_t *full_cycles, uint64_t *dma_cycles);
 static inline void hr_fetch(uint16_t pc) {
     if (hr_pc_active) hr_fetch_pc(pc);
 }

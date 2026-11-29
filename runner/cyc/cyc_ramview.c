@@ -244,8 +244,14 @@ void cyc_ramview_run(int index)
         frame_entries++;
         /* The SRAM view already proved its folded bytes and both read gates.
          * Share the ROM service's device deadlines; general accesses, mapper
-         * stores and all callbacks commit the cursor before observing state. */
-        bool native_cart = cart_ram && cpu.pc >= 0x6000 && cpu.pc < 0x8000;
+         * stores and all callbacks commit the cursor before observing state.
+         * The FDS PRG RAM ($6000-$DFFF) has no read gate; its views fold only
+         * bytes matches() proved, every store that can reach them is a full
+         * bus cycle that sets cyc_ram_code_dirty and exits, and the RAM
+         * Adapter states its deadlines (hw_fds.c), so its views run on the
+         * cursor too. */
+        bool native_cart = (cart_ram && cpu.pc >= 0x6000 && cpu.pc < 0x8000) ||
+                           (prg_ram && cpu.pc >= 0x6000 && cpu.pc < 0xE000);
         if (native_cart) hw_native_begin();
         cyc_native_ram_views[index]->fn();
         if (native_cart) hw_native_end();

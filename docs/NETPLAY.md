@@ -243,10 +243,15 @@ dirs, sram-sync/; executables pruned).
 
 ## Cycle APU operation profile
 
-`NESRECOMP_APU_OPERATION` remains experimental and OFF by default. Its NTSC
-mapper0/1/4/66 producer is eligible only with binary32/binary64, direct double
-evaluation and round-to-nearest at power-on. Other boards, regions, floating
-point environments and builds retain the portable cycle executor.
+`NESRECOMP_APU_OPERATION` is ON by default for every title and platform
+(`-DNESRECOMP_APU_OPERATION=OFF` is the per-cycle reference APU build). Its NTSC
+producer is eligible on every board that is not clocked per CPU cycle (no
+expansion audio or CPU-cycle counter: `watch_cpu`/`clock_late`), only with
+binary32/binary64, direct double evaluation and round-to-nearest at power-on.
+Those boards, PAL, other floating point environments and builds retain the
+portable cycle executor; the always-on `HR_apu_operation` counter line names
+the decline reason. Eligibility is fixed by the ROM's board, so same-build
+peers always agree on it.
 
 The bootstrap offers the build's base PPU profile plus its eligible APU variant.
 Bits16 and32 identify `cycle-lle-apu1-c2` and `cycle-hle-apu1-c2`. Bit8 is the
@@ -263,8 +268,10 @@ serialized machine state. Loading invalidates derived deadlines and mixer
 cache. Executor selection stays fixed through a match, returning to the
 build's offline policy only after shutdown.
 
-`NESRECOMP_NATIVE_WAIT_LOOPS` is a separate per-title build opt-in, OFF by
-default. Capability bit128 adds `wait1` to one fixed PPU/APU profile only when
+`NESRECOMP_NATIVE_WAIT_LOOPS` is ON by default for every title; the
+recompiler recognizes wait loops by shape and the runtime counts declined
+candidates by reason (`HR_wait_*`). `-DNESRECOMP_NATIVE_WAIT_LOOPS=OFF` is the
+reference build. Capability bit128 adds `wait1` to one fixed PPU/APU profile only when
 every occupied seat offers it. Missing support retains ordinary instruction
 execution for the whole match. The common selection is made once before
 frame0; it is not a backend control or a continuously negotiated setting.

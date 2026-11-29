@@ -47,7 +47,7 @@ bool cyc_mod_set_rom_read_override(uint16_t addr, uint8_t value)
     read_overrides[read_override_count].value = value;
     read_overrides[read_override_count].qualified = 0;
     read_override_count++;
-    cyc_mod_rom_read_overrides = read_overrides;
+    cyc_mod_rom_read_overrides = read_overrides; hw_rom_reads_refresh();
     return true;
 }
 
@@ -65,7 +65,7 @@ bool cyc_mod_set_prg_read_override(uint32_t offset, uint8_t compare, uint8_t val
     CycModReadOverride *entry = &read_overrides[read_override_count++];
     memset(entry, 0, sizeof *entry);
     entry->qualified = 1; entry->prg_offset = offset; entry->compare = compare; entry->value = value;
-    cyc_mod_rom_read_overrides = read_overrides;
+    cyc_mod_rom_read_overrides = read_overrides; hw_rom_reads_refresh();
     return true;
 }
 
@@ -75,6 +75,7 @@ bool cyc_mod_remove_prg_read_override(uint32_t offset)
         if (!read_overrides[i].qualified || read_overrides[i].prg_offset != offset) continue;
         memmove(&read_overrides[i], &read_overrides[i + 1], (read_override_count - i - 1) * sizeof read_overrides[0]);
         if (--read_override_count == 0) cyc_mod_rom_read_overrides = NULL;
+        hw_rom_reads_refresh();
         return true;
     }
     return false;
@@ -84,6 +85,7 @@ void cyc_mod_clear_rom_read_overrides(void)
 {
     read_override_count = 0;
     cyc_mod_rom_read_overrides = NULL;
+    hw_rom_reads_refresh();
 }
 
 bool cyc_background_enabled;
@@ -235,6 +237,7 @@ bool cyc_mod_apply_cart_data_payload(const uint8_t *payload, size_t size) {
     if (changed) {
         memcpy(hw_cart.prg, payload, hw_cart.prg_len);
         hw_prg_data_modified = true;
+        hw_rom_reads_refresh();
 #if NESRECOMP_NATIVE_PRG_GUARDS
         hw_prg_guard_write(false);
 #endif

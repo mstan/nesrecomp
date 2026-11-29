@@ -20,6 +20,7 @@
 
 #include "cyc_core.h"
 #include "cyc_trace.h"
+#include "cyc_ring.h"
 #include "hw.h"
 
 #include <float.h>
@@ -110,6 +111,8 @@ unsigned apu_operation_pending, apu_operation_deadline = 1;
 bool apu_operation_active;
 static bool operation_running;
 static bool operation_eligible;
+/* Why the operation is not engaged; host-only, never serialized. */
+static const char *operation_decline = "not_powered";
 #define APU_SYNC() apu_operation_sync()
 #else
 #define APU_SYNC() ((void)0)
@@ -168,7 +171,14 @@ static struct {
      * it before any serializer/snapshot may replace the channel state. */
     double   base_level;
     uint8_t  level_dirty, level_dmc;
+    /* Host policy bits (CYC_AUDIO_UNOBSERVED_*): nobody hears this output, so
+     * the console output stage (sampler, filters, PCM ring: the AOUT
+     * continuation, outside simulation digests) does no work. Tone
+     * generators, lengths, sweeps, envelopes, IRQs and DMC keep running:
+     * they are machine state and are hashed for netplay. */
+    unsigned unobserved;
 } audio;
+static uint64_t unobserved_output_cycles, unobserved_spans;
 
 static double audio_band_kernel[(AUDIO_BAND_PHASES + 1) * AUDIO_BAND_TAPS];
 static bool audio_band_kernel_ready;
@@ -422,6 +432,19 @@ static void audio_emit(double level)
 }
 
 void apu_debug_emit(double level) { APU_SYNC(); audio_emit(level); }
+
+void cyc_audio_output_unobserved(unsigned source, bool unobserved)
+{
+    unsigned next = unobserved ? (audio.unobserved | source) : (audio.unobserved & ~source);
+    if (next == audio.unobserved) return;
+    /* Pending operation clocks belong to the previous policy. */
+    APU_SYNC();
+    if (!audio.unobserved) ++unobserved_spans;
+    audio.unobserved = next;
+    /* The sampler restarts on a sample boundary rather than averaging the
+     * frozen partial sample with audible output. Filters keep their history. */
+    if (!next) { audio.phase = 0; audio.acc = 0; audio.count = 0; }
+}
 
 static void audio_band_flush(double position)
 {
@@ -697,6 +720,7 @@ static void audio_cycle(void)
 #endif
 
     level += hw_cart_audio_level();
+    if (audio.unobserved) { ++unobserved_output_cycles; return; }
     audio_output_cycle(level);
 }
 
@@ -1048,7 +1072,11 @@ void apu_cycle(void)
 bool apu_native_masked_irq_ready(void)
 {
 #if NESRECOMP_APU_OPERATION
-    if (apu_operation_active) return false;
+    /* The deferred operation holds no CPU-visible change before its
+     * deadline: bring it current when one is due, then judge the settled
+     * frame IRQ exactly as the per-cycle executor's state is judged. */
+    if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
+        apu_operation_sync();
 #endif
     return apu.frame_irq && apu.frame_irq_out && !apu.irq_inhibit && !apu.five_step &&
            !apu.frame_irq_clear && (apu.reset_delay & 0x80) &&
@@ -1057,7 +1085,7 @@ bool apu_native_masked_irq_ready(void)
              apu.implicit_abort | apu.implicit_abort_armed);
 }
 
-bool apu_native_interval_ready(void)
+static bool native_ready(uint8_t oam_dma)
 {
 #if NESRECOMP_APU_OPERATION
     if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
@@ -1066,7 +1094,7 @@ bool apu_native_interval_ready(void)
     /* No memory transfer may be requested during an independent run. The
      * DMC output unit can keep shifting its already-owned bytes normally.
      * The frame sequencer may clock envelopes/lengths, but cannot raise IRQ. */
-    return !(apu.oam_dma | apu.dmc_dma |
+    return !(oam_dma | apu.dmc_dma |
 #if NESRECOMP_APU_DMC_REFERENCE
              apu.dmc_bytes |
 #endif
@@ -1075,6 +1103,11 @@ bool apu_native_interval_ready(void)
              apu.frame_irq_out | apu.dmc_irq) &&
            (apu.irq_inhibit || (apu.five_step && !apu.frame_irq));
 }
+
+bool apu_native_interval_ready(void) { return native_ready(apu.oam_dma); }
+/* The sprite DMA itself is the interval's owner (hw_machine.c); every other
+ * condition, including a pending or requested sample DMA, still refuses. */
+bool apu_native_transfer_ready(void) { return native_ready(0); }
 
 /* The output shifter can run independently until it consumes its byte and
  * asks the memory reader for another. Leave the request cycle itself, all
@@ -1175,6 +1208,7 @@ static unsigned constant_output_limit(unsigned limit)
 #if NESRECOMP_APU_OPERATION
     if (operation_running) return limit;
 #endif
+    if (audio.unobserved) return limit;
     double room = audio.cycles_per_sample - audio.phase;
     if (!(room >= 2.0) || room > 2147483647.0) return 0;
     n = (unsigned)room - 1;
@@ -1204,7 +1238,9 @@ static void constant_output_run(unsigned cycles)
     apu.len[CH_PULSE2].halt = (apu.reg[4] & 0x20) != 0;
     apu.len[CH_TRIANGLE].halt = (apu.reg[8] & 0x80) != 0;
     apu.len[CH_NOISE].halt = (apu.reg[12] & 0x20) != 0;
-    if (audio.synthesis == CYC_AUDIO_SYNTH_BAND_LIMITED) {
+    if (audio.unobserved) {
+        unobserved_output_cycles += cycles;
+    } else if (audio.synthesis == CYC_AUDIO_SYNTH_BAND_LIMITED) {
         audio_band_advance(cycles);
     } else {
 #if NESRECOMP_APU_OPERATION && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53
@@ -1328,10 +1364,10 @@ void apu_native_interval_run(unsigned cycles)
     uint64_t hr_skipped = apu_native_event_cycles;
 #endif
 #if !NESRECOMP_APU_LEVEL_REFERENCE
-    /* The machine proved no DMA/IRQ deadline and no expansion device on these
-     * boards. Dense audible timers and short runs keep the simpler executor. */
-    if (cycles >= 8 && audio.on && !apu.strobe &&
-        (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
+    /* The machine proved no DMA/IRQ deadline; a board clocked per CPU cycle
+     * (expansion audio) never reaches here (hw_native_interval_run). Dense
+     * audible timers and short runs keep the simpler executor. */
+    if (cycles >= 8 && audio.on && !apu.strobe && !hw_cart.watch_cpu && !hw_cart.clock_late &&
         !(apu.len[CH_TRIANGLE].count && apu.tri_linear && apu.tri_period >= 2 && apu.tri_period < 8) &&
         !(apu.len[CH_NOISE].count && apu.noise_period < 8)) {
         while (cycles >= 4) {
@@ -1352,7 +1388,12 @@ void apu_sample_irq(void)
     if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
         apu_operation_sync();
 #endif
-    hw.irq_line = apu.frame_irq_out | apu.dmc_irq | (uint8_t)hw_cart_irq();
+    bool cart = hw_cart_irq();
+    uint8_t line = (uint8_t)(apu.frame_irq_out | apu.dmc_irq | (uint8_t)cart);
+    if (line && !hw.irq_line)
+        cyc_ring_push(CYC_EV_IRQ_EDGE, (uint16_t)((apu.frame_irq_out ? 1 : 0) | (apu.dmc_irq ? 2 : 0) | (cart ? 4 : 0)),
+                      (uint32_t)ppu.scanline << 16 | ppu.dot);
+    hw.irq_line = line;
     if (apu.frame_irq && !apu.irq_inhibit) apu.frame_irq_out = 1;
 }
 
@@ -1457,6 +1498,51 @@ void dma_cycle(void)
     }
 }
 
+/* In its steady phase a sprite DMA alternates a get (page:index) and a put
+ * ($2004) on the APU's put phase alone. With no sample DMA pending, that
+ * schedule is fixed, so the machine runs a stretch of it as one operation:
+ * this plans the stores, hw_machine.c advances the devices in one interval.
+ * The start and every sample-DMA collision stay on dma_cycle. */
+unsigned apu_oam_transfer_status(uint8_t *page)
+{
+    APU_SYNC();
+    *page = apu.oam_dma_page;
+    if (!apu.oam_dma) return APU_OAM_NONE;
+    if (apu.dmc_dma) return APU_OAM_DMC;
+    /* Unaligned after the first get only follows a sample fetch. */
+    if (apu.oam_dma_first || apu.oam_dma_halt || !apu.oam_dma_aligned)
+        return apu.oam_dma_index ? APU_OAM_DMC : APU_OAM_START;
+    return APU_OAM_STEADY;
+}
+
+unsigned apu_oam_transfer_run(unsigned cycles, const uint8_t *ram, uint8_t *stores, unsigned *count,
+                              unsigned *first, uint8_t *bus, bool *read)
+{
+    APU_SYNC();
+    bool put = apu.put != 0;
+    unsigned j = 0, n = 0;
+    *first = 0;
+    while (j < cycles) {
+        bool store = put ^ (j & 1u);
+        ++j;
+        if (store) {
+            if (!n) *first = j;
+            *bus = stores[n++] = apu.oam_dma_value;
+            *read = false;
+            if (++apu.oam_dma_index == 0) {
+                apu.oam_dma = 0;
+                apu.oam_dma_aligned = 0;
+                break;
+            }
+        } else {
+            *bus = apu.oam_dma_value = ram[(apu.oam_dma_page << 8 | apu.oam_dma_index) & 0x7FFu];
+            *read = true;
+        }
+    }
+    *count = n;
+    return j;
+}
+
 void dma_end_of_cycle(void)
 {
     /* The implicit abort's DMA only runs on the cycle right after it is
@@ -1489,9 +1575,14 @@ void apu_power_on(void)
     operation_running = false;
     operation_eligible = false;
 #if FLT_RADIX == 2 && FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && FLT_EVAL_METHOD == 0
-    operation_eligible = !NESRECOMP_APU_LEVEL_REFERENCE && fegetround() == FE_TONEAREST &&
-        !hw_pal() && (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
-        hw_cart.mapper == 4 || hw_cart.mapper == 66);
+    operation_decline = NESRECOMP_APU_LEVEL_REFERENCE ? "level_reference" :
+        fegetround() != FE_TONEAREST ? "rounding_mode" :
+        hw_pal() ? "region" :
+        (hw_cart.watch_cpu || hw_cart.clock_late) ? "board" :
+        NULL;
+    operation_eligible = operation_decline == NULL;
+#else
+    operation_decline = "float_format";
 #endif
     apu_operation_active = operation_eligible;
 #endif
@@ -1596,5 +1687,16 @@ void hr_apu_print(void)
            (unsigned long long)hr_apu_calls, (unsigned long long)hr_apu_iv_cycles,
            (unsigned long long)apu_native_event_cycles, (unsigned long long)apu_native_event_spans,
            (unsigned long long)hr_audio_cycles, (unsigned)apu.irq_inhibit, (unsigned)apu.five_step, (unsigned)apu.dmc_playing);
+#if NESRECOMP_APU_OPERATION
+    hr_print("HR_apu_operation built=1 eligible=%u active=%u decline=%s board=%u\n",
+             (unsigned)operation_eligible, (unsigned)apu_operation_active,
+             operation_eligible ? (apu_operation_active ? "none" : "session_policy") : operation_decline,
+             (unsigned)hw_cart.mapper);
+#else
+    hr_print("HR_apu_operation built=0 eligible=0 active=0 decline=reference_build board=%u\n",
+             (unsigned)hw_cart.mapper);
+#endif
+    hr_print("HR_unobserved audio_output_cycles=%llu spans=%llu now=%u picture=produced\n",
+             (unsigned long long)unobserved_output_cycles, (unsigned long long)unobserved_spans, audio.unobserved);
 }
 #endif

@@ -64,7 +64,7 @@ def main():
                                    creationflags=nested_build.NO_WINDOW, env=tc.environment())
         (out / 'codegen.log').write_text(generated.stdout + generated.stderr)
         if generated.returncode: raise RuntimeError(f'codegen exit {generated.returncode}')
-    cmake = ['cmake_minimum_required(VERSION 3.20)', 'project(prg_guards C)',
+    cmake = ['cmake_minimum_required(VERSION 3.20)', 'project(prg_guards C CXX)',
              'set(CMAKE_C_STANDARD 11)',
              'add_compile_definitions(NESRECOMP_NATIVE_PRG_GUARDS=1 NESRECOMP_NATIVE_INTERVALS=1 CYC_HOST_EXTRAS_STRONG)',
              f'include("{source.as_posix()}/cyc.cmake")',
@@ -84,10 +84,13 @@ def main():
                                 cwd=out, capture_output=True, text=True,
                                 creationflags=nested_build.NO_WINDOW, env=tc.environment())
         (out / ('coverage-' + case + '.log')).write_text(result.stdout + result.stderr)
-        assert (result.returncode == 0 if case == 'isolated' else result.returncode != 0), (case, result)
-        assert '[native coverage]' in result.stderr, (case, result)
+        # A modified image without a validated native view keeps running on
+        # the interpreter: announced once, counted, never fatal.
+        assert result.returncode == 0, (case, result)
+        assert '[native coverage]' in result.stderr and 'running the interpreter' in result.stderr, (case, result)
         assert 'interpreter_rom_cycles=0' in result.stderr, (case, result.stderr)
         assert ('pc=$8000' if case == 'escape' else 'pc=$C400') in result.stderr, (case, result.stderr)
+        assert 'PASS:' in result.stdout, (case, result.stdout)
         if case == 'isolated': assert 'preserves rollback' in result.stdout
     report = []
     for trace in (0, 1):

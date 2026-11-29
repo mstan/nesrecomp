@@ -49,17 +49,20 @@ int main(int argc, char **argv)
             check(cyc_mod_apply_cart_payload_guarded(image + 16, payload, sizeof(payload)),
                   "guarded code overlay accepted");
             check(cyc_native_has(0x8F00), "unmodified chunk still admitted");
-            check(!cyc_native_has(0xC400), "changed code needs native coverage");
+            check(!cyc_native_has(0xC400), "changed code has no native view");
             if (!strcmp(argv[6], "isolated")) {
+                /* $C400 now loops INC $03 / JMP ($8E00) forever: the call runs
+                 * the modified bytes on the interpreter until its budget. */
                 uint8_t before = cyc_cpu_ram()[0x10];
                 check(cyc_mod_isolate_begin(), "isolated coverage scope");
                 check(cyc_mod_poke(0x10, (uint8_t)(before ^ 0xff)), "isolated RAM write");
                 CycModRegs regs = {0};
-                check(!cyc_mod_call(0xC400, &regs), "uncovered isolated call reports failure");
+                check(!cyc_mod_call(0xC400, &regs), "non-returning isolated call reports failure");
+                check(cyc_run_overlay_interp_instructions > 0, "isolated call interpreted the overlay");
                 cyc_mod_isolate_end();
-                check(cyc_cpu_ram()[0x10] == before, "failed native call restores isolated RAM");
+                check(cyc_cpu_ram()[0x10] == before, "failed call restores isolated RAM");
                 check(cyc_mod_peek(0xC401) == 3, "host cartridge overlay is retained");
-                puts("PASS: isolated native coverage failure preserves rollback");
+                puts("PASS: isolated overlay call runs on the interpreter and preserves rollback");
                 return 0;
             }
         } else {
@@ -68,8 +71,22 @@ int main(int argc, char **argv)
             check(rw && size == sizeof(payload), "writable cartridge remains available");
             rw[0x4401] = 4;
         }
+        /* The modified image keeps running: uncovered ROM instructions are
+         * interpreted over the patched bytes, counted, never fatal. */
+        uint8_t inc_before = cyc_cpu_ram()[strcmp(argv[6], "code") ? 1 : 3];
         for (unsigned i = 0; i < 10; ++i) cyc_run_frame();
-        check(false, "uncovered modified ROM executed without a diagnostic");
+        check(cyc_run_overlay_interp_instructions > 0 && cyc_run_overlay_interp_cycles > 0,
+              "overlay fallback counted");
+        if (!strcmp(argv[6], "code")) {
+            /* The patched pointer reaches $C400, whose patched operand is $03. */
+            check(cyc_cpu_ram()[3] != inc_before, "patched instruction executed");
+        } else {
+            check(cyc_cpu_ram()[1] != inc_before, "escaped image keeps running");
+        }
+        printf("PASS: %s overlay ran %llu interpreted instructions (%llu cycles)\n", argv[6],
+               (unsigned long long)cyc_run_overlay_interp_instructions,
+               (unsigned long long)cyc_run_overlay_interp_cycles);
+        return 0;
     }
     uint64_t pcm = UINT64_C(1469598103934665603), samples = 0;
     uint64_t modified_native = 0, modified_intervals = 0;
