@@ -61,7 +61,19 @@ static struct {
 static uint64_t pn_hr_syncs, pn_hr_spans, pn_hr_services, pn_hr_lines_drawn, pn_hr_frames_drawn,
     pn_hr_frames_undrawn, pn_hr_a12_offers, pn_hr_predictions, pn_hr_lands, pn_hr_oam_read_approx,
     pn_hr_fallback_powerons, pn_hr_hdpack_frames, pn_hr_interval_cycles, pn_hr_reads, pn_hr_writes,
-    pn_hr_cart_syncs, pn_hr_pipe_approx, pn_hr_a12_prg_edges;
+    pn_hr_cart_syncs, pn_hr_pipe_approx, pn_hr_a12_prg_edges, pn_hr_switches;
+
+/* An HD pack records per-fetch tile data, which only the dot machine
+ * produces: while one records, the reference serves the picture, switched
+ * at VBlank and counted. */
+static inline bool pn_hdpack_wanted(void)
+{
+#ifdef NESRECOMP_CYCLE_HDPACK
+    return hdpack_recording() != 0;
+#else
+    return false;
+#endif
+}
 
 /* ---- time ---- */
 
@@ -333,9 +345,11 @@ static inline bool pn_rise_deadlines(void)
 
 /* ---- presentation ---- */
 
+/* A frame is drawn unless the host said nobody will see it; the Zapper's
+ * light sensor reads pixels, so with one attached every frame is drawn. */
 static bool pn_draw_wanted(void)
 {
-    return true;
+    return !picture_unobserved || hw_zapper.port;
 }
 
 static void pn_object_row(void)
@@ -831,15 +845,84 @@ static uint64_t pn_next_event(void)
 static void pn_refresh_deadline(void)
 {
     if (!ppu_native_on) { ppu_native_deadline = PN_NEVER; return; }
+    if (pn_hdpack_wanted()) { ppu_native_deadline = 0; return; }   /* hand over at VBlank */
     uint64_t e = pn_next_event();
     ppu_native_deadline = e == PN_NEVER ? PN_NEVER : pn_clock_tick(e) + 1;
 }
 
+static void pn_to_reference(void);
+static void pn_classify(void);
 void ppu_native_service(uint64_t master)
 {
     HR_COUNT(++pn_hr_services);
     if (!hw_isolated) pn_sync(pn_target(master));
+    /* Hand over only on tick 0 (its dot is already done here; the reference
+     * takes every later one) and inside VBlank. */
+    if (pn_hdpack_wanted() && !hw_isolated && master % pn_tpc() == 1 && !hw_extra_timing.active &&
+        ppu.scanline >= 241 && ppu.scanline < (unsigned)hw_prerender_line()) {
+        pn_to_reference();
+        return;
+    }
     pn_refresh_deadline();
+}
+
+/* Switches between this service and the reference dot machine, at VBlank
+ * where neither carries pipeline state the other needs. */
+static void pn_to_reference(void)
+{
+    for (unsigned k = 0; k < PN_LANDS; ++k)
+        if (ppu.nat.land_at[k] != PN_NEVER) pn_land(k);
+    uint64_t rel = ppu.nat.synced - 1 - ppu.nat.frame_base;
+    ppu.scanline = (uint16_t)pn_phys((unsigned)(rel / PN_LINE), pn_extra());
+    ppu.dot = (uint16_t)(rel % PN_LINE);
+    ppu.instant_bg = ppu.eval_bg = ppu.show_bg;
+    ppu.instant_spr = ppu.eval_spr = ppu.show_spr;
+    ppu.render_count = pn_rendering() ? 5 : 0;
+    ppu.w2001_delay = ppu.w2001_oam_delay = ppu.w2001_emph_delay = ppu.w2005_delay = ppu.w2006_delay = 0;
+    ppu.rd_sr = ppu.wr_sr = ppu.pd_rb = ppu.rd_ale = ppu.wr_ale = ppu.db_par = ppu.tstep_latch = 0;
+    memset(ppu.rl, 0, sizeof(ppu.rl)); memset(ppu.wl, 0, sizeof(ppu.wl));
+    ppu.rl[1] = ppu.rl[3] = ppu.wl[1] = ppu.wl[3] = 1;
+    ppu.vset = ppu.vblank_pending = ppu.read2002 = 0;
+    ppu.vset_latch1 = 1; ppu.vset_latch2 = 0;
+    ppu.s0hit_pending1 = ppu.s0hit_pending2 = ppu.oam2_reset = ppu.commit = 0;
+    ppu.oamc_disabled = ppu.oamc_disabled_now = ppu.oamc_pending = ppu.palc_disabled = ppu.palc_v_left = 0;
+    memset(ppu.spr_x, 0, 8); memset(ppu.spr_lo, 0, 8); memset(ppu.spr_hi, 0, 8);
+    ppu.io_decay_clock = ppu.nat.synced;
+    ppu.io_decay_next = UINT64_MAX;
+    for (unsigned i = 0; i < 8; ++i)
+        if (ppu.io_decay_deadline[i] > ppu.io_decay_clock && ppu.io_decay_deadline[i] < ppu.io_decay_next)
+            ppu.io_decay_next = ppu.io_decay_deadline[i];
+    hw_ppu_raster.on = 0;
+    ppu_native_on = false;
+    ppu.nat.active = 0;
+    ppu_native_deadline = PN_NEVER;
+    reference_ppu_state_reloaded();
+    if (!pn.fallback) fprintf(stderr, "[ppu native] HD pack recording: reference picture while it records; counted on HR_ppu_native\n");
+    pn.fallback = "hdpack";
+    HR_COUNT(++pn_hr_switches);
+}
+
+static void pn_from_reference(void)
+{
+    unsigned extra = hw_extra_timing.extra_scanlines;
+    ppu.nat.extra = (uint16_t)extra;
+    ppu.nat.frame_base = ppu.nat.synced - 1 - ((241u + extra) * PN_LINE + 1);
+    ppu.nat.vblank_done = 1;
+    ppu.nat.vblank_suppress = 0;
+    ppu.nat.s0_at = ppu.s0hit ? 0 : PN_NEVER;
+    ppu.nat.ovf_at = ppu.overflow ? 0 : PN_NEVER;
+    for (unsigned k = 0; k < PN_LANDS; ++k) ppu.nat.land_at[k] = PN_NEVER;
+    ppu.nat.cur_n = ppu.nat.next_n = ppu.nat.cur_s0 = ppu.nat.next_s0 = 0;
+    ppu.nat.a12 = hw_cart.m.a12;
+    for (unsigned i = 0; i < 8; ++i)
+        if (ppu.io_decay_deadline[i] > ppu.io_decay_clock)
+            ppu.io_decay_deadline[i] = ppu.nat.synced + (ppu.io_decay_deadline[i] - ppu.io_decay_clock);
+    hw_ppu_raster.on = 0;
+    ppu_native_on = true;
+    ppu.nat.active = 1;
+    pn_classify();
+    ppu_native_deadline = 0;
+    HR_COUNT(++pn_hr_switches);
 }
 
 void ppu_native_observe(void)
@@ -873,9 +956,14 @@ void ppu_native_cart_write(uint16_t addr, bool after)
 
 const char *cyc_ppu_implementation(void) { return "NATIVE"; }
 
+static void pn_from_reference(void);
 void ppu_dot(void)
 {
-    if (!ppu_native_on) reference_ppu_dot();
+    if (ppu_native_on) return;
+    reference_ppu_dot();
+    ++ppu.nat.synced;   /* the clock index runs on under the reference too */
+    if (ppu.nat.mode && ppu.scanline == 241 && ppu.dot == 1 && !hw_extra_timing.active && !pn_hdpack_wanted())
+        pn_from_reference();
 }
 void ppu_half_dot(void)
 {
@@ -1099,11 +1187,10 @@ static const char *pn_unsupported(void)
     case 153: case 157: return "ppu_address_prg_lines";
     default: break;
     }
-#ifdef NESRECOMP_CYCLE_HDPACK
-    if (hdpack_recording()) return "hdpack";
-#endif
     return NULL;
 }
+
+
 
 static void pn_classify(void)
 {
@@ -1128,8 +1215,9 @@ void ppu_power_on(void)
     for (unsigned i = 0; i < 8; ++i) ppu.io_decay_deadline[i] = 0;
     ppu.nat.extra = hw_extra_timing.extra_scanlines;
     pn.fallback = pn_unsupported();
-    ppu_native_on = pn.fallback == NULL;
-    ppu.nat.mode = ppu_native_on;
+    ppu.nat.mode = pn.fallback == NULL;
+    if (ppu.nat.mode && pn_hdpack_wanted()) pn.fallback = "hdpack";
+    ppu_native_on = ppu.nat.active = pn.fallback == NULL;
     if (!ppu_native_on) {
         ++pn_hr_fallback_powerons;
         fprintf(stderr, "[ppu native] mapper %u: reference picture for this cartridge (%s); counted on HR_ppu_native\n",
@@ -1143,7 +1231,7 @@ void ppu_power_on(void)
 void ppu_state_reloaded(void)
 {
     reference_ppu_state_reloaded();
-    ppu_native_on = ppu.nat.mode != 0;
+    ppu_native_on = ppu.nat.active != 0;
     pn_classify();
     if (hw_ppu_raster.synced != ppu.nat.synced) hw_ppu_raster.on = 0;
     ppu_native_deadline = ppu_native_on ? 0 : PN_NEVER;
@@ -1160,7 +1248,7 @@ static void pn_hr_print(void)
 {
     hr_print("HR_ppu_native on=%d fallback=%s fallback_powerons=%llu syncs=%llu spans=%llu services=%llu reads=%llu writes=%llu "
              "cart_syncs=%llu lands=%llu frames_drawn=%llu frames_undrawn=%llu lines_drawn=%llu a12_offers=%llu "
-             "irq_predictions=%llu interval_cycles=%llu oam_read_approx=%llu hdpack_frames_unserved=%llu pipe_approx=%llu a12_prg_edges=%llu\n",
+             "irq_predictions=%llu interval_cycles=%llu oam_read_approx=%llu hdpack_frames_unserved=%llu pipe_approx=%llu a12_prg_edges=%llu hdpack_switches=%llu\n",
              ppu_native_on ? 1 : 0, pn.fallback ? pn.fallback : "none", (unsigned long long)pn_hr_fallback_powerons,
              (unsigned long long)pn_hr_syncs, (unsigned long long)pn_hr_spans, (unsigned long long)pn_hr_services,
              (unsigned long long)pn_hr_reads, (unsigned long long)pn_hr_writes, (unsigned long long)pn_hr_cart_syncs,
@@ -1168,6 +1256,6 @@ static void pn_hr_print(void)
              (unsigned long long)pn_hr_frames_undrawn, (unsigned long long)pn_hr_lines_drawn,
              (unsigned long long)pn_hr_a12_offers, (unsigned long long)pn_hr_predictions,
              (unsigned long long)pn_hr_interval_cycles, (unsigned long long)pn_hr_oam_read_approx,
-             (unsigned long long)pn_hr_hdpack_frames, (unsigned long long)pn_hr_pipe_approx, (unsigned long long)pn_hr_a12_prg_edges);
+             (unsigned long long)pn_hr_hdpack_frames, (unsigned long long)pn_hr_pipe_approx, (unsigned long long)pn_hr_a12_prg_edges, (unsigned long long)pn_hr_switches);
 }
 #endif

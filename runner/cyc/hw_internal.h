@@ -446,7 +446,8 @@ typedef struct {
         uint8_t  next_attr[8], next_x[8], next_lo[8], next_hi[8];
         /* Opacity of the (up to three) background tiles under sprite 0. */
         uint8_t  cur_s0k, next_s0k, cur_s0m[3], next_s0m[3];
-        uint8_t  mode;            /* 1: this power-on runs the native service */
+        uint8_t  mode;            /* 1: the cartridge can be served natively */
+        uint8_t  active;          /* 1: the native service runs now (else the reference) */
         uint8_t  phase0;          /* PAL: the PPU divider phase at power-on */
     } nat;
 #endif

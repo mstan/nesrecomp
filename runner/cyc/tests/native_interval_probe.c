@@ -301,6 +301,31 @@ static void idle_output_cases(bool reference)
     cpu.nmi_edge = 0;
 }
 
+#if NESRECOMP_PPU_NATIVE
+/* Unobserved pictures: the same stimulus with and without drawing leaves
+ * identical CPU-visible machine state; only the picture buffers differ. */
+static void unobserved_cases(void)
+{
+    CycSnapshot *snapshot = cyc_snapshot_new();
+    check(snapshot != NULL, "snapshot");
+    cyc_zapper_attach(0);   /* a Zapper keeps every picture drawn */
+    access_bus(0x2001, 0x1e, true);
+    cyc_snapshot_take(snapshot);
+    uint64_t hashes[2], pictures[2];
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        if (pass) cyc_snapshot_restore(snapshot);
+        cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_REPLAY, pass == 1);
+        for (unsigned i = 1; i <= 120000; ++i) stimulus(i);
+        hashes[pass] = cyc_hw_state_hash();
+        pictures[pass] = cyc_mem_state_hash();
+    }
+    cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_REPLAY, false);
+    check(hashes[0] == hashes[1], "unobserved frames keep CPU-visible PPU state");
+    check(pictures[0] != pictures[1], "unobserved frames are not drawn");
+    cyc_snapshot_free(snapshot);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     cursor_count_boundary();
@@ -326,6 +351,9 @@ int main(int argc, char **argv)
             check(cyc_zapper_attach(2), "idle Zapper");
             cyc_set_zapper(120, 100, true);
             idle_output_cases(reference);
+#if NESRECOMP_PPU_NATIVE
+            unobserved_cases();
+#endif
             cyc_power_on((uint8_t)align);
             check(cyc_audio_enable(align & 1 ? 48000 : 44100), "audio");
             check(cyc_zapper_attach(2), "Zapper");

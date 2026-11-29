@@ -68,6 +68,14 @@ uint16_t hw_frame_index[256 * 240];
 CycLine  hw_frame_lines[240];
 uint8_t  hw_frame_bg[256 * 240];
 
+/* cyc_core.h: only the native picture service acts on it. */
+static unsigned picture_unobserved;
+void cyc_picture_unobserved(unsigned source, bool unobserved)
+{
+    if (unobserved) picture_unobserved |= source;
+    else picture_unobserved &= ~source;
+}
+
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
 const uint8_t *cyc_frame_bg_opaque(void) { return hw_frame_bg; }
 
