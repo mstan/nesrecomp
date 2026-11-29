@@ -45,6 +45,15 @@ static uint32_t random32(void) { rng ^= rng<<13; rng ^= rng>>17; rng ^= rng<<5; 
 static void capability_contract(void) {
     assert(nes_netplay_cycle_profile("LLE")==1);assert(nes_netplay_cycle_profile("HLE")==4);
     assert(nes_netplay_cycle_profile("FRAME")==8);
+    assert(nes_netplay_cycle_profile("NATIVE")==256);
+    assert(!strcmp(nes_netplay_cycle_contract("NATIVE"),"cycle-native-c1"));
+    assert(nes_netplay_apu_profile(256)==512);
+    assert(!strcmp(nes_netplay_profile_contract(512|NES_NET_CAP_NATIVE_WAIT),"cycle-native-apu1-wait1-c1"));
+    assert(nes_netplay_profile_compatible(256,256|512,256));
+    assert(!nes_netplay_profile_compatible(256,256,4));
+    assert(!nes_netplay_profile_compatible(256|4,260,260));
+    assert(nes_netplay_profile_choose(256,256|512|NES_NET_CAP_NATIVE_WAIT)==(512|NES_NET_CAP_NATIVE_WAIT));
+    assert(nes_netplay_profile_choose(256,256)==256);
     assert(!nes_netplay_cycle_profile(NULL));assert(!nes_netplay_cycle_profile("unknown"));
     assert(!strcmp(nes_netplay_cycle_contract("LLE"),"cycle-lle-c2"));
     assert(!strcmp(nes_netplay_cycle_contract("HLE"),"cycle-hle-c2"));

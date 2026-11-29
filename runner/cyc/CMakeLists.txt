@@ -548,11 +548,13 @@ add_test(NAME cyc_region_test COMMAND cyc_region_test)
 
 # Compile PPU/APU services twice; the rest of the exact machine is shared.
 # General execution and per-cycle output remain independent reference paths.
+# The dot-machine probes below exercise the per-dot PPU; the NATIVE service
+# has none (its fallback is the HLE build's dot machine, covered there).
 add_library(cyc_ppu_span_runtime OBJECT cpu6502.c cpu6502_interp.c hw_machine.c
     ${CYC_TEST_BOARD_SOURCES} hw_palette.c cyc_trace.c cyc_ring.c
     ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
 target_include_directories(cyc_ppu_span_runtime PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
-if(NOT NESRECOMP_PPU_IMPL STREQUAL "FRAME")
+if(NOT NESRECOMP_PPU_IMPL STREQUAL "FRAME" AND NOT NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
 foreach(kind candidate reference)
     add_executable(cyc_ppu_span_${kind} tests/ppu_span_probe.c hw_ppu.c hw_apu.c
         $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
@@ -620,7 +622,7 @@ if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
     target_include_directories(cyc_frame_ppu_state_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
     target_link_libraries(cyc_frame_ppu_state_test PRIVATE ${NESRECOMP_CYC_LIBRARIES})
     add_test(NAME cyc_frame_ppu_state COMMAND cyc_frame_ppu_state_test)
-else()
+elseif(NOT NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
 add_executable(cyc_raster_interval_probe tests/raster_interval_probe.c hw_ppu.c hw_apu.c
     $<TARGET_OBJECTS:cyc_ppu_span_runtime>)
 target_include_directories(cyc_raster_interval_probe PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})

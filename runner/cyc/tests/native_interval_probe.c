@@ -192,6 +192,9 @@ static void sprite_output_cases(bool reference)
         unsigned limit = 0, wait;
         for (wait = 0; wait < 100000; ++wait) {
             limit = hw_native_interval_limit();
+#if NESRECOMP_PPU_NATIVE
+            ppu_native_observe(); /* the position is derived, not stepped */
+#endif
             if (limit >= 12 && ppu.scanline < 240) break;
             access_bus(0, 0, false);
         }
@@ -225,7 +228,7 @@ static void sprite_output_cases(bool reference)
                (unsigned long long)cyc_mem_state_hash());
     }
     if (!reference) {
-#if !NESRECOMP_PPU_FRAME
+#if !NESRECOMP_PPU_FRAME && !NESRECOMP_PPU_NATIVE
         check(ppu_native_sprite_spans > 10, "prepared sprite output exercised");
 #endif
         check(apu_native_event_spans > 10, "APU event spans exercised");
@@ -253,6 +256,9 @@ static void idle_output_cases(bool reference)
             if (cpu.nmi_edge) { ++edges; cpu.nmi_edge = 0; }
             unsigned n = hw_native_interval_limit();
             if (n > 2048 - i) n = 2048 - i;
+#if NESRECOMP_PPU_NATIVE
+            ppu_native_observe();
+#endif
             if (n && ppu.scanline >= 240) {
                 if (!decay && n >= 3) {
                     /* Cross two actual decay deadlines within this span. */
@@ -283,7 +289,13 @@ static void idle_output_cases(bool reference)
     if (idle_spans <= 10 || high_spans <= 10)
         fprintf(stderr, "idle coverage mapper=%u align=%u spans=%u high=%u edges=%u\n",
                 hw_cart.mapper, hw.align, idle_spans, high_spans, edges);
+#if NESRECOMP_PPU_NATIVE
+    /* One native span covers a whole settled VBlank (to the pre-render
+     * deadline), so each frame contributes one or two high spans. */
+    check(idle_spans > 10 && high_spans >= 4, "settled VBlank and high NMI exercised");
+#else
     check(idle_spans > 10 && high_spans > 10, "settled VBlank and high NMI exercised");
+#endif
     check(decay, "idle decay deadlines exercised");
     access_bus(0x2000, 0, true);
     cpu.nmi_edge = 0;
@@ -351,7 +363,11 @@ int main(int argc, char **argv)
                 stimulus(i);
                 unsigned n = hw_native_interval_limit();
                 if (n) {
-#if NESRECOMP_PPU_FRAME
+#if NESRECOMP_PPU_NATIVE
+                    /* The native service has no phase boundary at all: its
+                     * credit runs to the next CPU-observable PPU deadline. */
+                    check(n <= UINT16_MAX, "bounded native credit");
+#elif NESRECOMP_PPU_FRAME
                     /* A native row has no fetch/shifter phase boundary. Its
                      * credit still stops before the next scanline. The exact
                      * hardware/PCM comparison below verifies IRQ/NMI events. */
@@ -381,7 +397,7 @@ int main(int argc, char **argv)
                         hw_cart.m.irq_out = 1;
                         check(!hw_native_interval_limit(), "unsampled mapper IRQ refusal");
                         hw_cart.m.irq_out = saved_out;
-#if !NESRECOMP_PPU_FRAME
+#if !NESRECOMP_PPU_FRAME && !NESRECOMP_PPU_NATIVE
                         uint8_t saved_table = ppu.bg_table, saved_a12 = hw_cart.m.a12;
                         ppu.bg_table = 1; hw_cart.m.a12 = 0;
                         if (ppu.scanline < 240)
