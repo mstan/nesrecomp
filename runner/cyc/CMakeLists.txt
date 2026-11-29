@@ -699,6 +699,8 @@ add_test(NAME cyc_ram_policy_test COMMAND cyc_ram_policy_test)
 set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "${NESRECOMP_PPU_IMPL}")
 if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
     set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "LLE")
+elseif(NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
+    set(NESRECOMP_PPU_REFERENCE_TEST_IMPL "HLE")
 endif()
 
 # Declared SNROM copies: byte-validated native SRAM, stable read gates, every

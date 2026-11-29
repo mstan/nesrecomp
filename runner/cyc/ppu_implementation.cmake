@@ -1,4 +1,4 @@
-set(NESRECOMP_PPU_IMPL "HLE" CACHE STRING "Cycle PPU implementation (NATIVE, HLE, LLE or experimental FRAME)")
+set(NESRECOMP_PPU_IMPL "NATIVE" CACHE STRING "Cycle PPU implementation (NATIVE native picture service; LLE, HLE or FRAME dot machines)")
 set_property(CACHE NESRECOMP_PPU_IMPL PROPERTY STRINGS NATIVE LLE HLE FRAME)
 if(NESRECOMP_PPU_IMPL STREQUAL "LLE")
     add_compile_definitions(NESRECOMP_PPU_HLE=0)

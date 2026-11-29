@@ -1,7 +1,17 @@
 #ifndef NESRECOMP_PPU_IMPLEMENTATION_H
 #define NESRECOMP_PPU_IMPLEMENTATION_H
 
-/* Fixed by the build, never by an environment variable or player setting. */
+/* Fixed by the build, never by an environment variable or player setting.
+ * With nothing configured the native picture service is selected (its
+ * counted fallback is the HLE dot machine); defining NESRECOMP_PPU_HLE or
+ * NESRECOMP_PPU_FRAME selects a dot machine instead. */
+#ifndef NESRECOMP_PPU_NATIVE
+#if defined(NESRECOMP_PPU_HLE) || defined(NESRECOMP_PPU_FRAME)
+#define NESRECOMP_PPU_NATIVE 0
+#else
+#define NESRECOMP_PPU_NATIVE 1
+#endif
+#endif
 #ifndef NESRECOMP_PPU_HLE
 #define NESRECOMP_PPU_HLE 1
 #endif
@@ -20,9 +30,6 @@
  * CPU-visible PPU behavior comes from timestamps and the picture from spans
  * rasterized at catch-up points. The HLE dot machine stays compiled as the
  * counted fallback for cartridges or modes the service does not serve. */
-#ifndef NESRECOMP_PPU_NATIVE
-#define NESRECOMP_PPU_NATIVE 0
-#endif
 #if NESRECOMP_PPU_NATIVE != 0 && NESRECOMP_PPU_NATIVE != 1
 #error "NESRECOMP_PPU_NATIVE must be 0 or 1"
 #endif

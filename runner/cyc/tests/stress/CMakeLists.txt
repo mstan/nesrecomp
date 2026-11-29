@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
 # Deliberate mid-cycle PPU latch corruption remains a reference-provider test.
-if(NESRECOMP_PPU_IMPL STREQUAL "FRAME")
+if(NESRECOMP_PPU_IMPL STREQUAL "FRAME" OR NESRECOMP_PPU_IMPL STREQUAL "NATIVE")
     set(NESRECOMP_PPU_IMPL "LLE" CACHE STRING "Hardware suite reference PPU" FORCE)
     message(STATUS "CycStress: routing experimental FRAME request to LLE")
 endif()
