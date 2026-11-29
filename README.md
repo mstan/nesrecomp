@@ -7,7 +7,11 @@
 **A beta static-recompilation framework for NES and Famicom games.**
 NESRecomp translates 6502 code into native C and supplies the PPU, APU,
 mapper, input and save systems around it. Each port integrates and validates
-its own cartridge or disk revision.
+its own cartridge revision.
+
+**Famicom Disk System support lives in [fdsrecomp](https://github.com/mstan/fdsrecomp).**
+That separate engine uses nesrecomp as a submodule for shared NES hardware,
+compilation and host code. Start there for FDS disk-image projects.
 
 The ecosystem includes **four-player Mario co-op with rollback netplay,
 adaptive ultrawide views, optional voxel presentation, runtime translations
@@ -78,9 +82,10 @@ Screenshot provenance and feature qualifications are recorded in
   --output "C:\Projects\MyGameRecomp"
 ```
 
-Cartridge projects need no BIOS. Famicom Disk System projects require their
-own supported disk-system BIOS. The output folder contains generated C source, a
-proposed `game.toml`, CMake files, and build scripts.
+Cartridge projects need no BIOS. For Famicom Disk System projects, use
+[fdsrecomp](https://github.com/mstan/fdsrecomp) with a supported disk-system BIOS.
+The cartridge CLI's output folder contains generated C source, a proposed
+`game.toml`, CMake files, and build scripts.
 
 To check that the generated source compiles:
 
@@ -153,8 +158,9 @@ they are not advertised here as public releases.
 
 Public examples exercise NROM (Mario and Duck Hunt), MMC1 (Zelda,
 Metroid, Dr. Mario, Faxanadu and Yoshi), MMC3 (Yoshi's Cookie and Mega Man 3),
-GxROM (Gumshoe), and the Famicom Disk System path. A mapper implementation
-does not automatically qualify every board or game using it; follow the
+and GxROM (Gumshoe). Famicom Disk System support is maintained in
+[fdsrecomp](https://github.com/mstan/fdsrecomp). A mapper implementation does not
+automatically qualify every board or game using it; follow the
 selected port's ROM and region requirements.
 
 ### Voxel 3D presentation
