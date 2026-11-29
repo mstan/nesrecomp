@@ -1480,16 +1480,19 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #endif
     if(!gpu_texture)pic=picture(&w,&h);
 #ifdef CYC_WITH_RECOMP_UI
-    /* Rewind captures refresh their exact preview above the presentation step.
-     * A paused menu also needs the current preview. Ordinary GPU presents do
-     * not need a second CPU composition of the same frame. */
-    if(gpu_texture){
-        if(menu_open()){
+    /* The rewind/save-state preview is downscaled only when something will
+     * keep it: a rewind capture refreshes it just before the snapshot (frame
+     * loop, when cyc_state_ui_capture_due), opening the state browser
+     * refreshes it, and while a menu or the browser is open (a save there
+     * takes the live preview) every present refreshes it. Ordinary presents
+     * between captures do no thumbnail work, CPU or GPU path. */
+    if(menu_open()){
+        if(gpu_texture){
             int preview_w,preview_h;
             const uint32_t *preview=state_picture(&preview_w,&preview_h);
             cyc_state_ui_picture(preview,preview_w,preview_h);
-        }
-    }else cyc_state_ui_picture(pic,w,h);
+        }else cyc_state_ui_picture(pic,w,h);
+    }
 #endif
     if (!ensure_texture(w, h)) return;
 #ifndef CYC_WITH_RECOMP_UI
