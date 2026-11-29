@@ -22,7 +22,11 @@ set(NESRECOMP_CYC_DIR ${CMAKE_CURRENT_LIST_DIR})
 include("${NESRECOMP_CYC_DIR}/../recomp_net.cmake")
 include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 
-option(NESRECOMP_APU_OPERATION "Experimental timestamped native APU operation" OFF)
+# The native timestamped APU operation is the default for every title and
+# platform; it engages at power-on wherever its runtime eligibility holds
+# (hw_apu.c apu_power_on) and counts why it declines (HR_apu_operation).
+# OFF is the deliberate reference build: the per-cycle APU executor only.
+option(NESRECOMP_APU_OPERATION "Native timestamped APU operation (OFF: per-cycle reference APU)" ON)
 option(NESRECOMP_NATIVE_WAIT_LOOPS "Enable qualified native CPU wait operations for this title" OFF)
 if(NESRECOMP_NATIVE_WAIT_LOOPS)
     add_compile_definitions(NESRECOMP_NATIVE_WAIT_LOOPS=1)

@@ -243,10 +243,12 @@ dirs, sram-sync/; executables pruned).
 
 ## Cycle APU operation profile
 
-`NESRECOMP_APU_OPERATION` remains experimental and OFF by default. Its NTSC
-mapper0/1/4/66 producer is eligible only with binary32/binary64, direct double
-evaluation and round-to-nearest at power-on. Other boards, regions, floating
-point environments and builds retain the portable cycle executor.
+`NESRECOMP_APU_OPERATION` is ON by default for every title and platform
+(`-DNESRECOMP_APU_OPERATION=OFF` is the per-cycle reference APU build). Its
+NTSC mapper0/1/4/66 producer is eligible only with binary32/binary64, direct
+double evaluation and round-to-nearest at power-on. Other boards, regions,
+floating point environments and builds retain the portable cycle executor;
+the always-on `HR_apu_operation` counter line names the decline reason.
 
 The bootstrap offers the build's base PPU profile plus its eligible APU variant.
 Bits16 and32 identify `cycle-lle-apu1-c2` and `cycle-hle-apu1-c2`. Bit8 is the
