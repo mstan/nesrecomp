@@ -212,6 +212,7 @@ if(SDL2_FOUND)
         endforeach()
         target_compile_definitions(cyc_ui_launcher_hd_test PRIVATE NESRECOMP_CYCLE_HDPACK)
     endif()
+    if(NESRECOMP_DISK_SOURCES)
     add_test(NAME cyc_window_run
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_window.py
                 --window $<TARGET_FILE:cyc_window> --dev-window $<TARGET_FILE:cyc_window_dev> ${window_ui}
@@ -233,6 +234,7 @@ if(SDL2_FOUND)
             --interpolation-window $<TARGET_FILE:cyc_window_interpolation> --interpolation-only
             --out ${CMAKE_CURRENT_BINARY_DIR}/window_interpolation)
         set_tests_properties(cyc_window_interpolation_run PROPERTIES TIMEOUT 120)
+    endif()
     endif()
     # The always-on diagnostic replay (cyc_replay.h): a hidden window records,
     # tools/cyc/replay_diagnostic.py replays headless with exact per-frame hash
@@ -789,4 +791,12 @@ if(TARGET SDL2::SDL2)
         target_link_libraries(cyc_chat_online_test PRIVATE ws2_32)
     endif()
     add_test(NAME cyc_chat_online COMMAND cyc_chat_online_test)
+endif()
+
+# Shared host tests exercise disk scenarios only when the disk engine supplies
+# their fixtures. Cartridge-only builds keep their cartridge cases.
+if(NESRECOMP_DISK_TOOLS_DIR)
+    get_property(shared_tests DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${shared_tests} PROPERTIES ENVIRONMENT
+        "NESRECOMP_TEST_DISK_TOOLS=${NESRECOMP_DISK_TOOLS_DIR};NESRECOMP_ROOT=${NESRECOMP_ROOT};NESRECOMP_TEST_RUNTIME=${NESRECOMP_DISK_RUNTIME_DIR}")
 endif()

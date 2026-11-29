@@ -142,7 +142,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     here = Path(__file__).resolve().parent
     source = Path(args.source or os.environ.get('NESRECOMP_TEST_RUNTIME') or here.parents[1] / 'runner' / 'cyc').resolve()
-    run([sys.executable, here / 'fds_ramview_fixtures.py', '--out', out], out, out / 'fixtures.log')
+    run([sys.executable, Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', here)) / 'fds_ramview_fixtures.py', '--out', out], out, out / 'fixtures.log')
     expect = {int(a, 16): int(v, 16) for a, v in (l.split() for l in (out / 'expect.txt').read_text().splitlines())}
     layout = {n: int(a, 16) for n, a in (l.split() for l in (out / 'layout.txt').read_text().splitlines())}
 

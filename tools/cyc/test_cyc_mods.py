@@ -115,7 +115,7 @@ def main():
     args.source_ = Path(args.source or os.environ.get('NESRECOMP_TEST_RUNTIME') or here.parents[1] / 'runner' / 'cyc').resolve()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    run([sys.executable, here / 'fds_mod_fixtures.py', '--out', out], out, out / 'fixtures.log')
+    run([sys.executable, Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', here)) / 'fds_mod_fixtures.py', '--out', out], out, out / 'fixtures.log')
     layout = {n: int(a, 16) for n, a in (l.split() for l in (out / 'layout.txt').read_text().splitlines())}
 
     # ---- codegen: keys ----

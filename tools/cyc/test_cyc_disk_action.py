@@ -114,7 +114,7 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     fx = out / 'fx'
-    subprocess.run([sys.executable, str(HERE / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
+    subprocess.run([sys.executable, str(Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', HERE)) / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
                    capture_output=True, creationflags=NO_WINDOW)
     exe, bios = args.interp.resolve(), fx / 'bios' / 'hle.rom'
     disk2, disk4 = fx / 'disk2_2.fds', fx / 'disk4_7.fds'

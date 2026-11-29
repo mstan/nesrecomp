@@ -150,7 +150,7 @@ def main():
     vrc6 = next(c for c in expansion_fixtures() if c[0] == 'exp_tone_24_pulse')[1]
     (out / 'tones.nes').write_bytes(tones)
     (out / 'vrc6.nes').write_bytes(vrc6)
-    run([sys.executable, HERE / 'fds_audio_fixtures.py', '--out', out / 'fds'], out, out / 'fds_fixtures.log')
+    run([sys.executable, Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', HERE)) / 'fds_audio_fixtures.py', '--out', out / 'fds'], out, out / 'fds_fixtures.log')
     programs = {'tones': [out / 'tones.nes'], 'vrc6': [out / 'vrc6.nes'],
                 'fds': [out / 'fds' / 'pcm.fds', '--fds-bios', out / 'fds' / 'bios' / 'pcm.rom']}
 
