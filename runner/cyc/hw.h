@@ -116,6 +116,8 @@ const uint8_t *hw_prg_guard_image(size_t *size);
 #endif
 void hw_native_end(void);
 void hw_native_flush(void);
+/* NULL when this session can run native intervals, else why not (report only). */
+const char *hw_native_interval_block_reason(void);
 bool hw_native_prepare(void);
 /* Reference selection for masked-IRQ intervals; flushes pending work first. */
 void hw_native_set_masked_irq(bool enabled);

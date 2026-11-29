@@ -57,6 +57,10 @@ extern uint64_t cyc_run_interp_other_cycles;   /* $2000-$5FFF: open bus, registe
  * instructions it ran. Nonzero means a mod is running on the interpreter. */
 extern uint64_t cyc_run_overlay_interp_cycles;
 extern uint64_t cyc_run_overlay_interp_instructions;
+/* Interpreted instruction starts: ROM dispatch misses (no compiled view of
+ * that bank/slot) and RAM code (CPU RAM or cartridge RAM). Always counted. */
+extern uint64_t cyc_run_interp_rom_instructions;
+extern uint64_t cyc_run_interp_ram_instructions;
 
 /* CPU power-on (after cyc_power_on). */
 void cyc_run_power_on(void);

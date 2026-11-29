@@ -175,6 +175,9 @@
 
 #ifndef CYC_ORACLE
 #include "cyc_diagnostics.h"
+#ifndef CYC_ORACLE
+#include "cyc_path_report.h"
+#endif
 #include "cyc_hooks.h"
 #include "cyc_mod.h"
 #include "cyc_ramview.h"
@@ -1553,6 +1556,8 @@ session_restart:
         cyc_diagnostics_note("image %08X accepted; not the compiled image, running the cycle interpreter", cyc_prg_hash());
         fprintf(stderr, "accepted image %08X is not the image this build compiled; running on the cycle-accurate interpreter\n",
                 cyc_prg_hash());
+        cyc_path_report_fallback("alternate image %08X (compiled %08X): the whole run is interpreted",
+                                 cyc_prg_hash(), cyc_native_prg_hash);
     }
 #endif
     /* Windowed cartridges use the same save convention as disk games.
@@ -1677,6 +1682,9 @@ session_restart:
         fprintf(stderr, "--replay-video: invalid geometry\n"); return 2;
     }
     cyc_diagnostics_note("game presentation ready");
+    /* Providers are settled (netplay chose its profile above): report them
+     * before frame 0, in the session log of every build. */
+    cyc_path_report_print(stdout, "startup");
 
 #endif
 
@@ -2076,6 +2084,7 @@ int main(int argc, char **argv)
     cyc_diagnostics_startup();
 #endif
     int result = host_main(argc, argv);
+    cyc_path_report_print(stdout, "exit");
     cyc_diagnostics_exit(result);
     return result;
 }

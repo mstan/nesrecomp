@@ -289,6 +289,21 @@ void hr_wait_print(void)
 #endif
 }
 #endif
+void cyc_native_wait_stats(CycNativeWaitStats *out)
+{
+    memset(out, 0, sizeof *out);
+#if NESRECOMP_NATIVE_WAIT_LOOPS
+    out->built = true;
+    out->active = native_wait_active;
+    out->cycles = wait_cycles;
+    out->iterations = wait_iterations;
+    out->spans = wait_spans;
+    for (unsigned i = 0; i < 3; ++i) {
+        out->attempts += wait_attempts[i];
+        out->entries += wait_entries[i];
+    }
+#endif
+}
 
 bool cyc_native_wait_available(void)
 {
