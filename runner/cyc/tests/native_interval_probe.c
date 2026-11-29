@@ -7,6 +7,7 @@
 #include "cyc_state.h"
 #include "cyc_mod.h"
 #include "cyc_trace.h"
+#include "hw_fds.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,133 @@ static void access_bus(uint16_t addr, uint8_t value, bool write)
     hw_cycle_start(addr, write ? HW_WRITE : HW_READ);
     if (write) hw_write(addr, value); else (void)hw_read(addr);
     hw_cycle_finish(false);
+}
+
+/* The FDS RAM Adapter (hw_fds.c): a one-side disk with a header, a file
+ * table, one file header and a 1 KiB file, and a BIOS image that is only
+ * bytes (no CPU code runs here). The stimulus drives the timer IRQ (one-shot
+ * and repeating), the drive in read mode with and without transfer IRQs, in
+ * write mode (the disk changes), with the head parked, spinning up and
+ * clocking bytes, a host eject and insert, and the sound unit, so the board
+ * deadline (fds_native_deadline) and the event-by-event advance
+ * (fds_native_run) meet every drive and timer state against the coupled
+ * clock, PCM included. */
+static uint8_t fds_bios[8192], fds_disk[16 + 65500];
+static struct { bool gap, disk_irq, timer_irq; uint32_t position; } fds_seen;
+static void fds_seen_update(void);
+static bool load_fds_fixture(void)
+{
+    for (size_t i = 0; i < sizeof(fds_bios); ++i) fds_bios[i] = (uint8_t)(i * 29u + 3);
+    memset(fds_disk, 0, sizeof(fds_disk));
+    memcpy(fds_disk, "FDS\032", 4);
+    fds_disk[4] = 1;
+    uint8_t *s = fds_disk + 16;
+    s[0] = 0x01; memcpy(s + 1, "*NINTENDO-HVC*", 14);
+    for (unsigned i = 15; i < 56; ++i) s[i] = (uint8_t)(i * 7u);
+    s[56] = 0x02; s[57] = 0x01;
+    uint8_t *h = s + 58;
+    h[0] = 0x03; memcpy(h + 3, "PROBEFIL", 8); h[11] = 0x00; h[12] = 0x60; h[13] = 0x00; h[14] = 0x04;
+    s[74] = 0x04;
+    for (unsigned i = 0; i < 1024; ++i) s[75 + i] = (uint8_t)(i * 13u + 1);
+    return cyc_load_fds(fds_bios, sizeof(fds_bios), fds_disk, sizeof(fds_disk), NULL);
+}
+
+static void fds_stimulus(unsigned i)
+{
+    unsigned phase = i % 257;
+    uint8_t lo = (uint8_t)(i >> 3);
+    if (i == 1) {
+        /* the sound unit: a wavetable, the volume envelope, the modulator */
+        access_bus(0x4023, 0x83, true);
+        access_bus(0x4089, 0x80, true);
+        for (unsigned k = 0; k < 64; ++k) access_bus((uint16_t)(0x4040 + k), (uint8_t)((k * 5u) & 0x3f), true);
+        access_bus(0x4089, 0x00, true);
+        access_bus(0x408a, 0x10, true);
+        access_bus(0x4082, 0x40, true);
+        access_bus(0x4083, 0x02, true);
+        access_bus(0x4087, 0x80, true);
+        for (unsigned k = 0; k < 32; ++k) access_bus(0x4088, (uint8_t)(k & 7), true);
+        access_bus(0x4086, 0x20, true);
+        access_bus(0x4087, 0x01, true);
+        access_bus(0x4084, 0x83, true);
+    }
+    if (i % 997 == 5) access_bus(0x4080, (uint8_t)((i & 1024) ? 0xa0 : (0x40 | (lo & 7))), true);
+    /* the timer: reload, enable (repeating every other round), disable */
+    if (phase == 20) { access_bus(0x4020, lo, true); access_bus(0x4021, 0, true); }
+    if (phase == 21) access_bus(0x4022, (uint8_t)((i & 2048) ? 0x03 : 0x02), true);
+    if (phase == 26) { access_bus(0x4022, 0, true); access_bus(0x4030, 0, false); }
+    /* the drive: motor off (head parked), a rewind and spin-up into one long
+     * read through the lead-in gap and the blocks, with transfer IRQs on and
+     * off in turns; a write run with its CRC bytes; the disk out and back in
+     * (another rewind); the motor off again */
+    uint8_t irq = (i & 4096) ? 0x80 : 0;
+    if (i == 50) access_bus(0x4025, 0x06, true);
+    if (i >= 60 && i < 46000 && i % 4096 == 60) access_bus(0x4025, (uint8_t)(0x45 | irq), true);
+    if (i == 34000) {
+        access_bus(0x4024, (uint8_t)i, true);
+        access_bus(0x4025, (uint8_t)(0x41 | irq), true);   /* write mode, CRC enabled */
+    }
+    if (i == 34400) access_bus(0x4025, (uint8_t)(0x51 | irq), true);   /* the CRC bytes */
+    if (i == 34420) access_bus(0x4025, (uint8_t)(0x45 | irq), true);   /* back to reading */
+    if (i == 40000) cyc_fds_eject();
+    if (i == 40300) cyc_fds_insert(0);
+    if (i == 46000) access_bus(0x4025, 0x06, true);
+    /* acknowledge a disk IRQ the way the BIOS does: read the data */
+    if (hw_cart.m.fds.disk_irq && (i & 3) == 0) access_bus(0x4031, 0, false);
+    if (i % 53 == 0) access_bus(0x4032, 0, false);
+    fds_seen_update();
+}
+
+static void fds_seen_update(void)
+{
+    fds_seen.gap |= hw_cart.m.fds.gap_ended;
+    fds_seen.disk_irq |= hw_cart.m.fds.disk_irq;
+    fds_seen.timer_irq |= hw_cart.m.fds.timer_irq;
+    if (hw_cart.m.fds.position > fds_seen.position) fds_seen.position = hw_cart.m.fds.position;
+}
+
+/* One long disk session in maximal intervals (the stimulus loop's short
+ * spans never get through the 3537-byte lead-in): spin-up, the lead-in, the
+ * gap end and the blocks with transfer IRQs on and off, a write run and its
+ * CRC bytes, an eject and insert, a repeating timer. Scripted accesses fall
+ * on 4096-cycle checkpoints; IRQs are acknowledged on the cycle after they
+ * rise, which is a full-clock cycle in both modes (the deadline ends every
+ * interval before it). */
+static void fds_drive_cases(bool reference)
+{
+    access_bus(0x2001, 0x1e, true);
+    for (unsigned i = 0; i < 300u * 4096u;) {
+        if (i % 4096 == 0) {
+            unsigned step = i / 4096;
+            if (step == 0) { access_bus(0x4023, 0x83, true); access_bus(0x4025, 0x06, true); }
+            if (step == 1) access_bus(0x4025, 0xc5, true);
+            if (step >= 150 && step < 200 && step % 8 == 0) access_bus(0x4025, 0x45, true);
+            if (step >= 150 && step < 200 && step % 8 == 4) access_bus(0x4025, 0xc5, true);
+            if (step == 200) { access_bus(0x4024, 0x5a, true); access_bus(0x4025, 0xc1, true); }
+            if (step == 201) access_bus(0x4025, 0xd1, true);
+            if (step == 202) access_bus(0x4025, 0xc5, true);
+            if (step == 230) cyc_fds_eject();
+            if (step == 232) cyc_fds_insert(0);
+            if (step == 260) { access_bus(0x4020, 0x90, true); access_bus(0x4021, 0x01, true); access_bus(0x4022, 0x03, true); }
+            if (step == 280) access_bus(0x4022, 0, true);
+            printf("fds-drive %u %016llx %016llx\n", i,
+                   (unsigned long long)cyc_hw_state_hash(), (unsigned long long)cyc_mem_state_hash());
+        }
+        fds_seen_update();
+        if (hw_cart.m.fds.disk_irq) access_bus(0x4031, 0, false);
+        if (hw_cart.m.fds.timer_irq) access_bus(0x4030, 0, false);
+        unsigned n = hw_native_interval_limit();
+        if (!n || reference) { access_bus(0, 0, false); ++i; continue; }
+        unsigned checkpoint = 4096 - i % 4096;
+        if (n > checkpoint) n = checkpoint;
+        uint8_t line_before = hw.irq_line;
+        hw.cpu_addr = 0; hw.cpu_reading = 1;
+        hw.data_driven = 1; hw.data_bus = hw.internal_bus = hw.ram[0];
+        hw_native_interval_run(n);
+        check(hw.irq_line == line_before && !hw_cart_irq(), "FDS IRQ outside every admitted interval");
+        i += n;
+    }
+    access_bus(0x4025, 0x06, true);
 }
 
 /* CPU-clocked IRQ counters: program each board's counter to fire within a
@@ -111,6 +239,7 @@ static void board_irq_stimulus(unsigned i)
 
 static void stimulus(unsigned i)
 {
+    if (hw_cart.mapper == 20) fds_stimulus(i);
     board_irq_stimulus(i);
     if (hw_cart.mapper == 4) {
         switch (i % 257) {
@@ -156,10 +285,22 @@ static void cursor_stimulus(unsigned i)
     if (hw_native_interval.pending) check(hw_dma_stalls == 0, "fast cycle has no DMA stalls");
     value = cpu_ram_read_value(0x8123, addr, value);
     cpu_write(addr, (uint8_t)(value + i), CYC_DONE);
+    if (hw_cart.mapper == 20) {
+        /* the FDS PRG RAM on the cursor: reads, stores, and stores to bytes
+         * a compiled view folds (watched: they must stay full bus cycles so
+         * the code watch sees them, counted by code_watch_write) */
+        uint16_t w = (uint16_t)(0x6000u + ((i * 773u) & 0x7fffu));
+        uint8_t v = cpu_read(w, 0);
+        cpu_write(w, (uint8_t)(v ^ i), 0);
+        cpu_write((uint16_t)(0x6000u + (i & 63u)), (uint8_t)i, 0);
+    }
     (void)cpu_read_rom(0x8124, 0x8c, CYC_POLL | CYC_DONE);
     if (i % 17 == 0 && cyc_cpu_rts_observer) cyc_cpu_rts_observer();
     if (i % 37 == 0) stimulus(i);
 }
+
+static unsigned code_watch_writes;
+static void code_watch_write(unsigned phys, uint8_t value) { (void)phys; (void)value; ++code_watch_writes; }
 
 static void return_observer(void)
 {
@@ -419,6 +560,7 @@ static void oam_transfer_cases(void)
 int main(int argc, char **argv)
 {
     cursor_count_boundary();
+    void (*const default_code_write)(unsigned, uint8_t) = hw_code_write;
     bool reference = argc > 1 && strstr(argv[1], "reference") != NULL;
     bool cursor = argc > 1 && strstr(argv[1], "cpu") != NULL;
     cyc_set_audio_synthesis(argc > 1 && strstr(argv[1], "band") != NULL
@@ -427,7 +569,7 @@ int main(int argc, char **argv)
     /* The first four run every case at every alignment; the rest (plain
      * discrete boards and CPU-clocked IRQ counters/expansion audio) run the
      * idle, OAM and stimulus cases at two alignments. */
-    static const unsigned mappers[] = { 0, 1, 4, 66, 2, 3, 7, 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73 };
+    static const unsigned mappers[] = { 0, 1, 4, 66, 2, 3, 7, 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73, 20 };
     memcpy(image, "NES\032", 4);
     for (size_t i = 16; i < sizeof(image); ++i) image[i] = (uint8_t)(i * 37u + (i >> 3));
     for (unsigned board = 0; board < sizeof(mappers) / sizeof(mappers[0]); ++board) {
@@ -438,9 +580,11 @@ int main(int argc, char **argv)
         image[7] = (uint8_t)(mapper & 0xf0);
         bool core = board < 4;
         board_irq_edges = 0;
+        memset(&fds_seen, 0, sizeof(fds_seen));
         for (unsigned align = 0; align < 4; ++align) {
             if (!core && (align == 1 || align == 2)) continue;
-            check(cyc_load_ines(image, 16u + image[4] * 16384u + image[5] * 8192u), "load fixture");
+            check(mapper == 20 ? load_fds_fixture() : cyc_load_ines(image, 16u + image[4] * 16384u + image[5] * 8192u),
+                  "load fixture");
             check(cyc_set_region(CYC_REGION_NTSC), "region");
             cyc_power_on((uint8_t)align);
             check(cyc_audio_enable(align & 1 ? 48000 : 44100), "idle audio");
@@ -467,6 +611,15 @@ int main(int argc, char **argv)
                 dmc_deadline_cases(reference);
                 sprite_output_cases(reference);
                 apu_five_step_cases(reference);
+            } else if (mapper == 20) {
+                fds_drive_cases(reference);
+            }
+            memset(hw_code_watch, 0, HW_CODE_BYTES);
+            hw_code_write = default_code_write;
+            if (cursor && mapper == 20) {
+                for (unsigned k = 0; k < 32; ++k) hw_code_watch[HW_CODE_PRG_RAM + k] = 1;
+                hw_code_write = code_watch_write;
+                code_watch_writes = 0;
             }
             if (cursor && !reference) hw_native_begin();
             for (unsigned i = 1; i <= 50000; ++i) {
@@ -474,10 +627,10 @@ int main(int argc, char **argv)
                     cursor_stimulus(i);
                     if (i % 127 == 0) {
                         hw_native_end();
-                        printf("%u %016llx %016llx %u%u%u\n", i,
+                        printf("%u %016llx %016llx %u%u%u %u\n", i,
                                (unsigned long long)cyc_hw_state_hash(),
                                (unsigned long long)cyc_mem_state_hash(),
-                               cpu.do_irq, cpu.do_nmi, cpu.nmi_edge);
+                               cpu.do_irq, cpu.do_nmi, cpu.nmi_edge, code_watch_writes);
                         if (!reference) hw_native_begin();
                     }
                     continue;
@@ -582,6 +735,7 @@ int main(int argc, char **argv)
                 hash = (hash ^ (uint8_t)((uint16_t)pcm[i] >> 8)) * UINT64_C(1099511628211);
             }
             printf("pcm %zu %016llx\n", count, (unsigned long long)hash);
+            if (mapper == 20) continue;   /* the Famicom Disk System has no PAL machine */
             check(cyc_set_region(CYC_REGION_PAL), "set PAL");
             cyc_power_on((uint8_t)align);
             check(hw_pal(), "PAL active");
@@ -592,11 +746,45 @@ int main(int argc, char **argv)
             if (!board_irq_edges) fprintf(stderr, "mapper %u: no IRQ edge\n", mapper);
             check(board_irq_edges > 0, "board IRQ counter exercised");
         }
+        /* The RAM Adapter met a block's gap end, both IRQ sources and the
+         * blocks past the lead-in, all inside compared intervals. */
+        if (!cursor && mapper == 20) {
+            fprintf(stderr, "fds: gap_end=%d disk_irq=%d timer_irq=%d max_position=%u quiet=%llu events=%llu\n",
+                    fds_seen.gap, fds_seen.disk_irq, fds_seen.timer_irq, (unsigned)fds_seen.position,
+                    (unsigned long long)fds_native_quiet_cycles, (unsigned long long)fds_native_event_cycles);
+            check(fds_seen.gap && fds_seen.disk_irq && fds_seen.timer_irq && fds_seen.position > 4000,
+                  "FDS drive and timer exercised");
+            if (!reference) check(fds_native_quiet_cycles > 100000 && fds_native_event_cycles > 1000,
+                                  "FDS advanced by deadline inside intervals");
+        }
+        if (cursor && mapper == 20) check(code_watch_writes > 100, "watched FDS PRG RAM stores reached the code watch");
+        memset(hw_code_watch, 0, HW_CODE_BYTES);
+        hw_code_write = default_code_write;
+    }
+    /* The RAM Adapter admits intervals unless its disk-ID observation would
+     * miss a folded anchor fetch: an anchor the program did not compile as
+     * observed bus cycles keeps it on the full clock, named. */
+    check(load_fds_fixture(), "FDS fixture");
+    check(cyc_set_region(CYC_REGION_NTSC), "region");
+    {
+        CycFdsHle hle;
+        memset(&hle, 0, sizeof(hle));
+        cyc_fds_hle_configure(&hle);
+        cyc_power_on(0);
+        check(hw_cart_native_decline() == NULL, "FDS without an anchor admits intervals");
+        hle.id_check = 0xE445;
+        cyc_fds_hle_configure(&hle);
+        check(hw_cart_native_decline() != NULL && !hw_native_interval_limit(), "FDS anchor not compiled: declined");
+        hle.id_check_observed = true;
+        cyc_fds_hle_configure(&hle);
+        check(hw_cart_native_decline() == NULL, "FDS anchor compiled observed: admitted");
+        memset(&hle, 0, sizeof(hle));
+        cyc_fds_hle_configure(&hle);
     }
     /* Boards that cannot state a deadline yet stay on the full clock. */
     check(cyc_set_region(CYC_REGION_NTSC), "region");
     cyc_power_on(0);
-    static const unsigned declined[] = { 5, 20, 48, 64, 118, 119, 153, 158 };
+    static const unsigned declined[] = { 5, 48, 64, 118, 119, 153, 158 };
     for (unsigned k = 0; k < sizeof(declined) / sizeof(declined[0]); ++k) {
         uint16_t saved = hw_cart.mapper;
         hw_cart.mapper = (uint16_t)declined[k];

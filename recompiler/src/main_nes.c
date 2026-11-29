@@ -564,7 +564,9 @@ static int fds_stream(const char *path, const char *side_arg, const char *out_pa
 
 /* The identity bios/disksys.toml records ([program] size, crc32) for the BIOS
  * at bios_path (<stem>.toml beside it); the known disksys.rom otherwise. */
-static void fds_bios_identity(const char *bios_path, uint32_t *crc, uint32_t *size, char *source, size_t n) {
+static void fds_bios_identity(const char *bios_path, uint32_t *crc, uint32_t *size, char *source, size_t n,
+                              uint16_t *anchor) {
+    *anchor = 0;
     *crc = NES_FDS_BIOS_CRC32;
     *size = NES_FDS_BIOS_BYTES;
     snprintf(source, n, "built-in (disksys.rom)");
@@ -585,6 +587,11 @@ static void fds_bios_identity(const char *bios_path, uint32_t *crc, uint32_t *si
         if (c.ok) { *crc = (uint32_t)strtoul(c.u.s, NULL, 16); free(c.u.s); snprintf(source, n, "%s", toml); }
         toml_datum_t z = toml_int_in(prog, "size");
         if (z.ok) *size = (uint32_t)z.u.i;
+        /* The disk-ID anchor of a BIOS without a built-in one (common/nes_fds_hle.h),
+         * compiled as bus-observed cycles; the host reads the same key. */
+        toml_datum_t h = toml_string_in(prog, "hle_id_check");
+        if (h.ok) { *anchor = (uint16_t)strtoul(h.u.s, NULL, 16); free(h.u.s); }
+        else { toml_datum_t hi = toml_int_in(prog, "hle_id_check"); if (hi.ok) *anchor = (uint16_t)hi.u.i; }
     }
     toml_free(root);
 }
@@ -621,7 +628,8 @@ static bool fds_program(const char *image_path, const char *bios_arg, const Game
     }
     uint32_t want_crc, want_size;
     char source[1024];
-    fds_bios_identity(bios_path, &want_crc, &want_size, source, sizeof(source));
+    uint16_t anchor;
+    fds_bios_identity(bios_path, &want_crc, &want_size, source, sizeof(source), &anchor);
     uint32_t crc = nes_crc32(0, bios, n);
     if (n != want_size || !nes_fds_bios_matches(bios, n, want_crc)) {
         fprintf(stderr, "[NESRecomp] FDS: '%s' is not the expected BIOS (%zu bytes, CRC32 %08X; %s expects "
@@ -649,6 +657,7 @@ static bool fds_program(const char *image_path, const char *bios_arg, const Game
     snprintf(prog->hle, sizeof(prog->hle), "%s", cfg->fds_hle);
     if (cfg->fds_hle[0]) printf("[NESRecomp] FDS HLE default: %s\n", cfg->fds_hle);
     prog->bios_crc32 = crc;
+    prog->hle_id_check = anchor;
     absolute_path(bios_path, prog->bios_path, sizeof(prog->bios_path));
     absolute_path(image_path, prog->image_path, sizeof(prog->image_path));
     printf("[NESRecomp] FDS BIOS: %s (CRC32 %08X, identity from %s)\n", bios_path, crc, source);

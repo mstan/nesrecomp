@@ -23,6 +23,7 @@ typedef struct {
     char     bios_path[1024];    /* absolute */
     char     image_path[1024];   /* absolute, or empty */
     char     hle[128];           /* game.toml [fds] hle, checked; empty = none */
+    uint16_t hle_id_check;       /* the BIOS identity's hle_id_check (0: none declared) */
 } CycFdsProgram;
 
 bool cyc_codegen_emit(const NESRom *rom, const GameConfig *cfg, const char *output_prefix,

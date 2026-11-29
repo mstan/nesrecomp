@@ -23,6 +23,20 @@ bool     fds_cpu_read(uint16_t addr, uint8_t *value);
 /* One CPU cycle of the timer and the drive, before the cycle's access. */
 void     fds_cpu_clock(void);
 bool     fds_irq(void);
+/* Native device intervals (hw_fds.c): the RAM Adapter's clocks from now that
+ * cannot assert /IRQ (0: one is asserted or due on the next clock), and
+ * `cycles` CPU cycles of the timer, drive and sound unit advanced as the
+ * per-cycle clock would, after_cycle (the machine's APU clock, or NULL) run
+ * after each in that clock's order.
+ * fds_native_decline() names why the board cannot use intervals, or NULL.
+ * Counters (always on, read by the run summary): cycles advanced as quiet
+ * spans and as event clocks, deadline refusals by cause, anchor accesses. */
+unsigned fds_native_deadline(void);
+void     fds_native_run(unsigned cycles, void (*after_cycle)(void));
+const char *fds_native_decline(void);
+enum { FDS_NATIVE_REFUSE_ASSERTED, FDS_NATIVE_REFUSE_TIMER, FDS_NATIVE_REFUSE_DRIVE, FDS_NATIVE_REFUSALS };
+extern uint64_t fds_native_quiet_cycles, fds_native_event_cycles;
+extern uint64_t fds_native_refusals[FDS_NATIVE_REFUSALS];
 /* Build the side streams from a disk image (cyc_load_fds, hw_machine.c). */
 bool     cyc_fds_load_media(const uint8_t *image, size_t size, const CycFdsOptions *options);
 uint64_t fds_state_hash(uint64_t acc);

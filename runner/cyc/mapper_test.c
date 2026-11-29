@@ -1082,11 +1082,15 @@ static void test_native_deadlines(void)
             hw.cycles += 2;
         }
     }
-    static const int declined[] = { 5, 20, 48, 64, 118, 119, 153, 157, 158 };
+    static const int declined[] = { 5, 48, 64, 118, 119, 153, 157, 158 };
     for (unsigned b = 0; b < sizeof(declined) / sizeof(declined[0]); ++b) {
         hw_cart.mapper = (uint16_t)declined[b];
         CHECK(hw_cart_native_decline() != NULL);
     }
+    /* The RAM Adapter states deadlines (cyc_fds_board_test checks them); it
+     * declines only for an anchor not compiled observed (native interval probe). */
+    hw_cart.mapper = 20;
+    CHECK(hw_cart_native_decline() == NULL);
     cart(2, 128, 8);
     CHECK(hw_cart_native_decline() == NULL && hw_cart_native_deadline() == 65535);
 }

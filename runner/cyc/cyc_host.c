@@ -1492,6 +1492,15 @@ session_restart:
         NesFdsHleAnchor anchor = hle_anchor(bios_path, crc);
         hle_core.id_check = anchor.id_check;
         hle_core.id_pointer = anchor.id_pointer;
+        /* The anchor's fetch and operand read must be compiled as observed
+         * bus cycles for native intervals to run around them. */
+        {
+            unsigned seen = 0;
+            for (unsigned i = 0; i < cyc_native_observed_read_count; ++i)
+                seen += cyc_native_observed_reads[i] == anchor.id_check ||
+                        cyc_native_observed_reads[i] == (uint16_t)(anchor.id_check + 1);
+            hle_core.id_check_observed = anchor.id_check && seen == 2;
+        }
         hle_req.is_fds = true;
         hle_req.have_anchor = anchor.id_check != 0;
         hle_req.sides = cyc_fds_side_count();

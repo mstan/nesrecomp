@@ -735,14 +735,40 @@ region and medium through one contract instead of a board list: each board
 states how many CPU cycles it can run before its next CPU-visible event
 (`hw_cart_native_deadline`: an IRQ its CPU-cycle counter would assert, for
 VRC3/4/6/7, FME-7, N163, H3001, Sunsoft-3, SS88006, Bandai FCG and board 40;
-MMC3's A12 deadline stays in the PPU limit) or names why it cannot yet
-(`hw_cart_native_decline`: the FDS drive/timer and BIOS fetch snoop, MMC5,
-TC0690, RAMBO-1, the MMC3 variants 118/119, Bandai 153/157). CPU-clocked
+the FDS timer and drive, below; MMC3's A12 deadline stays in the PPU limit)
+or names why it cannot yet (`hw_cart_native_decline`: MMC5, TC0690,
+RAMBO-1, the MMC3 variants 118/119, Bandai 153/157). CPU-clocked
 boards keep their clock and expansion audio cycle by cycle, in order with the
 APU, inside the interval. Added blank lines freeze the APU across them; PAL
 stays on the full clock because the PPU's interval executors have no PAL dot
 schedule. The run summary's `HR_board` line names the board and any decline;
 `HR_full_reason` counts `board`, `board_deadline` and `region`.
+
+The FDS RAM Adapter (`hw_fds.c` `fds_native_deadline`, `fds_native_run`)
+is a set of deadlines rather than a per-cycle clock. All the program can
+observe of its timer and drive between two register accesses is /IRQ (a
+register access is an ordinary bus cycle, which publishes the interval
+first), so the deadline is the number of clocks before the timer reaches its
+IRQ or, with `$4025.7` set, before the drive's next byte (the rewind clock
+plus the spin-up, then each byte period). Inside an interval the timer and
+the drive advance in quiet spans (the counter and the byte delay counted down
+in one step) with a full clock only at each event (a rewind, a byte, the end
+of the side); the sound unit stays on every cycle in order with the APU,
+which samples it. The state at any access is exactly the per-cycle clock's.
+The BIOS's disk-ID observation ([The HLE tier](#the-hle-tier-hw_fds_hlec-commonnes_fds_hleh))
+reads the anchor's fetch on the bus: the recompiler compiles the anchor's
+opcode fetch and first operand read as full bus cycles
+(`cpu_fetch_rom_observed`, listed in `cyc_native_observed_reads`) and every
+other access around them stays native. A BIOS whose anchor the program did
+not compile that way keeps the board on the full clock
+(`decline=fds_id_anchor_not_compiled_observed`). The program's own code runs
+from the PRG RAM ($6000-$DFFF) as compiled RAM views, and those views open
+the same cursor (`cyc_ramview_run`); the cursor also reads and stores the PRG
+RAM itself like CPU RAM (it has no side effect but the code watch), while a
+store to a byte some view folds stays a full bus cycle so the watch sees it.
+`HR_fds` counts the cycles
+advanced as quiet spans and as event clocks and the zero deadlines by cause
+(asserted, timer, drive).
 
 ### PPU (`hw_ppu.c`)
 

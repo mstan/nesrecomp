@@ -47,7 +47,7 @@ def main():
                 if before != after:
                     raise AssertionError(f'{reference_probe} {modes}: first divergence at row {index}: {before!r} != {after!r}')
             assert len(outputs[0]) == len(outputs[1]), 'different checkpoint counts'
-    print('PASS: active NROM/MMC1/MMC3/GxROM (all cases) and UxROM/CNROM/AxROM/FME-7/VRC4/VRC6/VRC7/N163/H3001/Sunsoft-3/SS88006/FCG/40/VRC3 (board-deadline) intervals, four NTSC alignments, device/bus/memory/'
+    print('PASS: active NROM/MMC1/MMC3/GxROM (all cases) and UxROM/CNROM/AxROM/FME-7/VRC4/VRC6/VRC7/N163/H3001/Sunsoft-3/SS88006/FCG/40/VRC3/FDS (board-deadline) intervals, four NTSC alignments, device/bus/memory/'
           'picture checkpoints and PCM match; DMA, IRQ, delayed-register edges, '
           'trace and PAL refusal, CPU RAM/folded-ROM cursor and snapshot replay, '
           'settled VBlank, held-high NMI and idle bus-decay deadlines exercised; '
