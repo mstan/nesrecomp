@@ -263,8 +263,10 @@ serialized machine state. Loading invalidates derived deadlines and mixer
 cache. Executor selection stays fixed through a match, returning to the
 build's offline policy only after shutdown.
 
-`NESRECOMP_NATIVE_WAIT_LOOPS` is a separate per-title build opt-in, OFF by
-default. Capability bit128 adds `wait1` to one fixed PPU/APU profile only when
+`NESRECOMP_NATIVE_WAIT_LOOPS` is ON by default for every title; the
+recompiler recognizes wait loops by shape and the runtime counts declined
+candidates by reason (`HR_wait_*`). `-DNESRECOMP_NATIVE_WAIT_LOOPS=OFF` is the
+reference build. Capability bit128 adds `wait1` to one fixed PPU/APU profile only when
 every occupied seat offers it. Missing support retains ordinary instruction
 execution for the whole match. The common selection is made once before
 frame0; it is not a backend control or a continuously negotiated setting.
