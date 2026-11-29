@@ -1071,7 +1071,11 @@ void apu_cycle(void)
 bool apu_native_masked_irq_ready(void)
 {
 #if NESRECOMP_APU_OPERATION
-    if (apu_operation_active) return false;
+    /* The deferred operation holds no CPU-visible change before its
+     * deadline: bring it current when one is due, then judge the settled
+     * frame IRQ exactly as the per-cycle executor's state is judged. */
+    if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
+        apu_operation_sync();
 #endif
     return apu.frame_irq && apu.frame_irq_out && !apu.irq_inhibit && !apu.five_step &&
            !apu.frame_irq_clear && (apu.reset_delay & 0x80) &&
