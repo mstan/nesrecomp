@@ -116,7 +116,6 @@ static bool wait_common_declined(unsigned kind, uint16_t pc, unsigned last_low, 
     if (hw_isolated) return wait_decline(kind, WD_ISOLATED);
     if (cyc_trace_enabled) return wait_decline(kind, WD_TRACE);
     if (ram_policy && cyc_cpu_ram_read_policy) return wait_decline(kind, WD_RAM_POLICY);
-    if (hw_prg_modified || hw_prg_data_modified) return wait_decline(kind, WD_PRG_MODIFIED);
     if (cpu.do_nmi | cpu.do_irq | cpu.do_reset) return wait_decline(kind, WD_INTERRUPT);
     return false;
 }

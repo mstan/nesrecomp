@@ -309,20 +309,21 @@ void hw_native_begin(void)
         ) &&
         (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
          hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !hw_prg_data_modified && !cyc_mod_rom_read_overrides &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
         !hw_pal() && !hw_extra_timing.extra_scanlines &&
         (hw_cart.mapper == 0 || hw_cart.mapper == 1 ||
          hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !hw_prg_data_modified && !cyc_mod_rom_read_overrides &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
     /* Armed instruction hooks are safe: compiled code yields to dispatch,
      * which closes this cursor before the scheduler invokes any callback.
      * Operand observers close at cpu_ram_read_value; registered RTS observers
-     * close in the mod adapter. Unwrapped external RTS observers fall back. */
+     * close in the mod adapter. Unwrapped external RTS observers fall back.
+     * Cartridge data overlays and cheat read substitutions keep intervals on:
+     * native ROM reads take the live byte while hw_rom_reads_live is set
+     * (cpu6502.h), the same value hw_read_rom gives on the full clock. */
 }
 
 #if NESRECOMP_NATIVE_PRG_GUARDS
@@ -337,13 +338,11 @@ void hw_native_begin_checked_rom(void)
          || hw_isolated
         ) &&
         (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !cyc_mod_rom_read_overrides &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #else
     hw_native_interval.enabled = NESRECOMP_NATIVE_INTERVALS && !hw_isolated && !cyc_trace_enabled &&
         !hw_pal() && !hw_extra_timing.extra_scanlines &&
         (hw_cart.mapper == 0 || hw_cart.mapper == 1 || hw_cart.mapper == 4 || hw_cart.mapper == 66) &&
-        !cyc_mod_rom_read_overrides &&
         (!cyc_cpu_rts_observer || cyc_cpu_rts_observer == cyc_mod_return_observer);
 #endif
     /* Unsupported mappers can encode RAM/open-bus flags in prg_off. Never
@@ -400,12 +399,7 @@ bool hw_native_prepare(void)
     HR_COUNT(hr_refusal = !hw_native_interval.enabled ? HR_R_DISABLED :
         (cpu.do_nmi | cpu.do_irq | cpu.do_reset) ? HR_R_INT_PENDING : HR_R_OBSERVER);
     if ((cpu.do_nmi | cpu.do_irq | cpu.do_reset) ||
-        (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer) ||
-        (hw_prg_data_modified
-#if NESRECOMP_NATIVE_PRG_GUARDS
-         && !hw_native_interval.checked_prg
-#endif
-        ) || cyc_mod_rom_read_overrides) return false;
+        (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer)) return false;
     hw_native_interval.credit = hw_native_interval_limit();
     hw_native_interval.irq_mask = hw_native_interval.credit && hw.irq_line ? &cpu.i : NULL;
     hw_native_interval.driven = hw.data_driven;
@@ -495,6 +489,17 @@ static inline uint8_t hw_rom_read_override(uint16_t addr, uint8_t value)
         } else if (t[i].addr == addr) return t[i].value;
     }
     return value;
+}
+
+bool hw_rom_reads_live;
+void hw_rom_reads_refresh(void)
+{
+    hw_rom_reads_live = hw_prg_data_modified || cyc_mod_rom_read_overrides != NULL;
+}
+
+uint8_t hw_native_rom_value(uint16_t addr, uint8_t folded)
+{
+    return hw_rom_read_override(addr, hw_prg_data_modified ? hw_cart_prg_read(addr) : folded);
 }
 
 uint8_t hw_read_rom(uint16_t addr, uint8_t value)
@@ -705,6 +710,7 @@ bool cyc_load_ines(const uint8_t *image, size_t size)
     hw_cart.info = info;
     hw_prg_modified = false;
     hw_prg_data_modified = false;
+    hw_rom_reads_refresh();
     prg_hash_valid = false;
 #if NESRECOMP_NATIVE_PRG_GUARDS
     hw_prg_guard_load();
@@ -746,6 +752,7 @@ bool cyc_load_fds(const uint8_t *bios, size_t bios_size, const uint8_t *image, s
     nes_fds_cart_info(&hw_cart.info);
     hw_prg_modified = false;
     hw_prg_data_modified = false;
+    hw_rom_reads_refresh();
     prg_hash_valid = false;
     hw_cart.prg = prg;
     hw_cart.prg_len = NES_FDS_BIOS_BYTES;
