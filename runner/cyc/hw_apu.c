@@ -20,6 +20,7 @@
 
 #include "cyc_core.h"
 #include "cyc_trace.h"
+#include "cyc_ring.h"
 #include "hw.h"
 
 #include <float.h>
@@ -1352,7 +1353,12 @@ void apu_sample_irq(void)
     if (apu_operation_active && apu_operation_pending >= apu_operation_deadline)
         apu_operation_sync();
 #endif
-    hw.irq_line = apu.frame_irq_out | apu.dmc_irq | (uint8_t)hw_cart_irq();
+    bool cart = hw_cart_irq();
+    uint8_t line = (uint8_t)(apu.frame_irq_out | apu.dmc_irq | (uint8_t)cart);
+    if (line && !hw.irq_line)
+        cyc_ring_push(CYC_EV_IRQ_EDGE, (uint16_t)((apu.frame_irq_out ? 1 : 0) | (apu.dmc_irq ? 2 : 0) | (cart ? 4 : 0)),
+                      (uint32_t)ppu.scanline << 16 | ppu.dot);
+    hw.irq_line = line;
     if (apu.frame_irq && !apu.irq_inhibit) apu.frame_irq_out = 1;
 }
 

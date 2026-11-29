@@ -141,6 +141,20 @@ typedef enum {
     /* The diagnostic replay recorder (cyc_replay.h): addr = CYC_REPLAY_EV_*,
      * value = the segment number (or the evicted one), length = the frame. */
     CYC_EV_REPLAY,
+    /* CPU interrupt inputs and PPU register writes (cpu6502.c, hw_apu.c,
+     * hw_machine.c), so a picture or timing difference between two PPU
+     * implementations can be located after the fact. The PPU position is
+     * where that implementation stands at the event (the native picture
+     * service: its synced clock); the cycle and tick are the comparable key.
+     *   NMI_EDGE   the CPU's edge detector latched a rising /NMI: addr =
+     *              hw.tick of the sample, value = scanline << 16 | dot
+     *   IRQ_EDGE   the IRQ line rose at its sample: addr = sources (1 APU
+     *              frame, 2 DMC, 4 cartridge), value = scanline << 16 | dot
+     *   PPU_WRITE  a CPU write to $2000-$3FFF: addr = register (0-7) |
+     *              hw.tick << 8, value = byte | dot << 8 | scanline << 20 */
+    CYC_EV_NMI_EDGE,
+    CYC_EV_IRQ_EDGE,
+    CYC_EV_PPU_WRITE,
     CYC_EV_KINDS
 } CycRingKind;
 

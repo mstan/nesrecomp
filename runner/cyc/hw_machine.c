@@ -62,6 +62,11 @@ static void clock_cpu_devices(void)
 /* ------------------------------------------------------------------------- */
 
 /* Tick 4: the CPU samples /NMI (the PPU's output) into its edge detector. */
+void hw_ring_nmi_edge(void)
+{
+    cyc_ring_push(CYC_EV_NMI_EDGE, hw.tick, (uint32_t)ppu.scanline << 16 | ppu.dot);
+}
+
 static inline void sample_nmi(void)
 {
     cpu_nmi_input(ppu_nmi_output());
@@ -679,7 +684,11 @@ void hw_bus_write(uint16_t addr, uint8_t value)
     if (cyc_trace_enabled) cyc_trace_access(addr, value, true);
     if (hw_cart.mapper==5 && addr<0x4020) hw_cart_cpu_write(addr,value);
     if (addr < 0x2000) hw_code_store(&hw.ram[addr & 0x7FF], addr & 0x7FF, value);
-    else if (addr < 0x4000) ppu_write(addr, value);
+    else if (addr < 0x4000) {
+        ppu_write(addr, value);
+        cyc_ring_push(CYC_EV_PPU_WRITE, (uint16_t)((addr & 7) | hw.tick << 8),
+                      (uint32_t)value | (uint32_t)ppu.dot << 8 | (uint32_t)ppu.scanline << 20);
+    }
     else if (addr <= 0x4017) apu_write(addr, value);
     else if (addr >= 0x4020) {
 #if NESRECOMP_PPU_FRAME
