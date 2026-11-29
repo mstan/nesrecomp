@@ -459,8 +459,12 @@ void    hw_native_interval_run(unsigned cycles);
  * CPU cycles from tick 1. Begin snapshots the CPU I/O latch; commit stores the
  * bytes and replays the latch exactly as $2004 writes 6 dots apart would leave
  * it (first store `first` dots into the `dots`-long interval). */
+/* The transfer's store window and latch replay are defined on the dot-machine
+ * PPU selections. Under the native picture service the transfer stays on the
+ * coupled clock (counted as HR_oam_dma full_not_built) until it has its own
+ * window there; the service removes most of that clock's cost by itself. */
 #ifndef NESRECOMP_NATIVE_OAM_DMA
-#define NESRECOMP_NATIVE_OAM_DMA 1
+#define NESRECOMP_NATIVE_OAM_DMA (!NESRECOMP_PPU_NATIVE)
 #endif
 unsigned ppu_oam_store_window(void);
 void    ppu_oam_store_begin(void);
