@@ -1950,11 +1950,17 @@ static void emit_umbrella(const Program *p, const char *path, const char *prefix
     for (unsigned i = 0; i < p->observed_count; i++) fprintf(f, "%s 0x%04X", i ? "," : "", p->observed[i]);
     fprintf(f, "%s };\nconst unsigned cyc_native_observed_read_count = %uu;\n", p->observed_count ? "" : " 0",
             p->observed_count);
-    fputs("const char *cyc_native_fds_bios_path = ", f);
+    /* The build machine's input paths are headless/development defaults; a
+     * release build (NESRECOMP_BUILD_INPUT_PATHS=0, cyc.cmake) carries none. */
+    fputs("#ifndef NESRECOMP_BUILD_INPUT_PATHS\n#define NESRECOMP_BUILD_INPUT_PATHS 1\n#endif\n"
+          "#if NESRECOMP_BUILD_INPUT_PATHS\n"
+          "const char *cyc_native_fds_bios_path = ", f);
     emit_c_string(f, fds ? fds->bios_path : NULL);
     fputs(";\nconst char *cyc_native_fds_image_path = ", f);
     emit_c_string(f, fds ? fds->image_path : NULL);
-    fputs(";\nconst char *cyc_native_fds_hle = ", f);
+    fputs(";\n#else\nconst char *cyc_native_fds_bios_path = NULL;\n"
+          "const char *cyc_native_fds_image_path = NULL;\n#endif\n"
+          "const char *cyc_native_fds_hle = ", f);
     emit_c_string(f, fds ? fds->hle : NULL);
     fputs(";\nconst char *cyc_native_display_name = ", f);
     emit_c_string(f, display_name && *display_name ? display_name : NULL);
@@ -2830,6 +2836,35 @@ static int ram_emit(const Program *p, const RamProgram *r, const char *prefix) {
     return files;
 }
 
+/* The code map, for release tools (tools/check_embedded_data.py): every byte
+ * run the program compiled as instructions (opcode and operands), PRG by
+ * physical offset and RAM views by CPU address. A binary may carry these
+ * bytes as compiled code; any other image byte found verbatim in it is data.
+ * It holds game bytes, so it stays in the build tree like the C files. */
+static void emit_code_map(const Program *p, const RamProgram *r, const char *prefix) {
+    char path[512];
+    snprintf(path, sizeof(path), "generated/%s_cyc_code.txt", prefix);
+    FILE *f = open_out(path);
+    fprintf(f, "# NESRecomp code map 1: runs compiled as instructions. prg <offset> <hex>; ram <address> <hex>\n");
+    for (uint32_t i = 0; i < p->prg_len;) {
+        if (!prg_code_byte(p, i)) { ++i; continue; }
+        uint32_t start = i;
+        fprintf(f, "prg %06X ", start);
+        for (; i < p->prg_len && prg_code_byte(p, i); ++i) fprintf(f, "%02X", p->rom->prg_data[i]);
+        fputc('\n', f);
+    }
+    for (int i = 0; r && i < r->nview; ++i) {
+        const RamView *v = &r->view[i];
+        uint32_t at = 0;
+        for (uint32_t run = 0; run < v->run_count; ++run) {
+            fprintf(f, "ram %04X ", v->runs[2 * run]);
+            for (uint32_t k = 0; k < v->runs[2 * run + 1]; ++k) fprintf(f, "%02X", v->bytes[at++]);
+            fputc('\n', f);
+        }
+    }
+    fclose(f);
+}
+
 static void ram_emit_table(FILE *f, const RamProgram *r) {
     int n = r ? r->nview : 0;
     for (int i = 0; i < n; ++i) fprintf(f, "extern const CycRamView cyc_rv%d;\n", i);
@@ -3061,6 +3096,7 @@ bool cyc_codegen_emit(const NESRom *rom, const GameConfig *cfg, const char *outp
         files++;
     }
     int ram_files = ram_emit(p, ram, output_prefix);
+    emit_code_map(p, ram, output_prefix);
     snprintf(path, sizeof(path), "generated/%s_cyc.c", output_prefix);
     emit_umbrella(p, path, output_prefix, fds, ram, cfg->console, cfg->display_name);
 

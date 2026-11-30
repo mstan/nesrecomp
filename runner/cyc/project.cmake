@@ -144,6 +144,7 @@ function(nesrecomp_add_cycle_game target)
     # Every board builds the interval executor in; each board states its
     # deadlines or declines at runtime (hw_cart_native_deadline/_decline).
     target_compile_definitions(${target} PRIVATE NESRECOMP_NATIVE_INTERVALS=${CYC_PROJECT_NATIVE_INTERVALS})
+    target_compile_definitions(${target} PRIVATE NESRECOMP_BUILD_INPUT_PATHS=$<BOOL:${NESRECOMP_BUILD_INPUT_PATHS}>)
     if(NOT CYC_HOST_EXTRAS)
         target_compile_definitions(${target} PRIVATE CYC_HOST_EXTRAS_STRONG=1)
     endif()

@@ -128,6 +128,10 @@ set(NESRECOMP_CYC_SCHEDULER_SOURCES
     ${NESRECOMP_CYC_DIR}/../src/mod_savestate.c
 )
 option(NESRECOMP_DEV_UI "Window developer surface: FDS drive bar, dev keys (F1-F4, F6+), coverage title" OFF)
+# Generated programs keep the build machine's disk image and BIOS paths as
+# headless/development defaults. Release packages turn this off so the
+# program carries no path of the machine that built it.
+option(NESRECOMP_BUILD_INPUT_PATHS "Compile the build machine's input paths in as headless defaults (OFF for releases)" ON)
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")
 if(UNIX)

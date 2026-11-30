@@ -156,7 +156,10 @@ def main():
                          ('CYC_PROJECT_ROM', [rom]), ('CYC_PROJECT_ROM_SHA256', [digest(rom)]),
                          ('CYC_PROJECT_LAUNCHER_SHA256', [launcher_digest(rom)]),
                          ('CYC_PROJECT_NATIVE_INTERVALS', [native_interval_board(rom, fds)]),
-                         ('CYC_PROJECT_MOD_CRC32', [mod_identity(rom)])]:
+                         ('CYC_PROJECT_MOD_CRC32', [mod_identity(rom)]),
+                         # Release checks (tools/check_embedded_data.py) read these.
+                         ('CYC_PROJECT_FDS_BIOS', [bios] if fds else []),
+                         ('CYC_PROJECT_CODE_MAP', sorted((folder / 'generated').glob('game_cyc_code.txt')))]:
         manifest += 'set(' + name + '\n' + ''.join('  ' + cmake_quote(p.as_posix() if isinstance(p, Path) else p) + '\n' for p in values) + ')\n'
     (out / 'sources.cmake').write_text(manifest, encoding='utf-8', newline='\n')
 

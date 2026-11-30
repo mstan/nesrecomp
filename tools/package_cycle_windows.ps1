@@ -27,7 +27,7 @@ $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $ProjectRoot $BuildDir }
 if (-not $SkipBuild) {
     if (-not $Rom) { throw 'Supply -Rom with the original ROM path.' }
-    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs $CMakeArgs -PpuImplementation $PpuImplementation
+    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation
 }
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
 if ($cache -notmatch '(?m)^NESRECOMP_BACKEND:STRING=cycle\r?$') { throw 'Refusing to package a legacy build.' }
@@ -175,6 +175,11 @@ $GameNotes
                    (Get-Content -LiteralPath $_.FullName -Raw) -ceq $AuthoredModState))
     })
     if ($forbidden.Count) { throw 'Player or ROM data found in release staging.' }
+    # The program may carry the image's compiled code, never its other bytes
+    # (graphics, tables, text, BIOS data) or the build machine's paths.
+    $python = Cache-Path 'Python3_EXECUTABLE' 'python'
+    & $python (Join-Path $PSScriptRoot 'check_embedded_data.py') --exe (Join-Path $stage "$Target.exe") --build-dir $build
+    if ($LASTEXITCODE -ne 0) { throw 'Release program carries image data or a build input path (check_embedded_data.py).' }
     if (-not $ArchiveName) { $ArchiveName = "$Target-windows-x64.zip" }
     if ([IO.Path]::GetFileName($ArchiveName) -ne $ArchiveName) { throw 'ArchiveName must be a filename.' }
     $zip = Join-Path $out $ArchiveName
