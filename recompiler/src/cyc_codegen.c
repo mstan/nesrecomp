@@ -1770,6 +1770,34 @@ static uint32_t emit_cross_table(FILE *f, const Program *p) {
     return count;
 }
 
+/* Physical PRG byte dependencies, including operands, across ALL compiled
+ * mappings: every byte some compiled instruction was decoded from. Computed
+ * once per program; the umbrella's guards and the code map share it. */
+static uint8_t *s_prg_code_bits;
+static const Program *s_prg_code_bits_for;
+static const uint8_t *prg_code_bits(const Program *p) {
+    if (s_prg_code_bits_for == p && s_prg_code_bits) return s_prg_code_bits;
+    free(s_prg_code_bits);
+    size_t size = ((size_t)p->prg_len + 7u) / 8u;
+    s_prg_code_bits = (uint8_t *)calloc(size ? size : 1u, 1);
+    if (!s_prg_code_bits) { fprintf(stderr, "[cyc] out of memory emitting PRG dependencies\n"); exit(1); }
+    for (uint32_t bank = 0; bank < p->banks; bank++)
+        for (uint32_t slot = 0; slot < SLOT_COUNT; slot++)
+            for (uint32_t k = 0; k < SLOT_SIZE; k++) {
+                if (!p->is_insn[POS_PACK(bank, slot, k)]) continue;
+                unsigned length = op_length(prg_byte(p, bank, k));
+                for (unsigned j = 0; j < length; j++) {
+                    uint32_t offset = prg_insn_offset(p, bank, slot, k, j);
+                    if (offset < p->prg_len) s_prg_code_bits[offset >> 3] |= (uint8_t)(1u << (offset & 7));
+                }
+            }
+    s_prg_code_bits_for = p;
+    return s_prg_code_bits;
+}
+static bool prg_code_byte(const Program *p, uint32_t offset) {
+    return offset < p->prg_len && ((prg_code_bits(p)[offset >> 3] >> (offset & 7)) & 1);
+}
+
 static void emit_umbrella(const Program *p, const char *path, const char *prefix, const CycFdsProgram *fds,
                           const RamProgram *ram, uint8_t console, const char *display_name) {
     FILE *f = open_out(path);
@@ -1820,61 +1848,69 @@ static void emit_umbrella(const Program *p, const char *path, const char *prefix
     /* Physical byte dependencies, including operands, across ALL compiled
      * mappings. Trusted data overlays may never change one of these bytes. */
     size_t dependency_size = ((size_t)p->prg_len + 7u) / 8u;
-    uint8_t *dependency = (uint8_t *)calloc(dependency_size, 1);
-    if (!dependency) { fprintf(stderr, "[cyc] out of memory emitting PRG dependencies\n"); exit(1); }
-    for (uint32_t bank = 0; bank < p->banks; bank++)
-        for (uint32_t slot = 0; slot < SLOT_COUNT; slot++)
-            for (uint32_t k = 0; k < SLOT_SIZE; k++) {
-                if (!p->is_insn[POS_PACK(bank, slot, k)]) continue;
-                unsigned length = op_length(prg_byte(p, bank, k));
-                for (unsigned j = 0; j < length; j++) {
-                    uint32_t offset = prg_insn_offset(p, bank, slot, k, j);
-                    if (offset < p->prg_len) dependency[offset >> 3] |= (uint8_t)(1u << (offset & 7));
-                }
-            }
+    const uint8_t *dependency = prg_code_bits(p);
     fprintf(f, "static const uint8_t PRG_CODE_BYTES[%zu] = {", dependency_size);
     for (size_t i = 0; i < dependency_size; i++) {
         if (!(i % 32)) fputc('\n', f);
         fprintf(f, "0x%02X,", dependency[i]);
     }
-    free(dependency);
     fprintf(f, "\n};\nbool cyc_native_prg_code_byte(uint32_t offset) {\n"
                "    return offset < %uu && ((PRG_CODE_BYTES[offset >> 3] >> (offset & 7)) & 1);\n}\n\n", p->prg_len);
 
-    /* Optional exact-byte admission for atomic mod payloads. The physical
-     * dependency union is conservative across all slot views. Each chunk's
-     * two-byte tail includes operands crossing its1KiB boundary. */
+    /* Exact-byte admission for atomic mod payloads. The physical dependency
+     * union is conservative across all slot views. Each 1KiB window also
+     * covers the two-byte tail of operands crossing its boundary. The program
+     * never carries the PRG image: the runtime compares the current image
+     * byte-for-byte with the image as loaded (hw_prg_guard_reference), and a
+     * window is admitted only while that reference's code bytes hash to the
+     * FNV-1a-64 of the compiled code bytes recorded here. */
+    uint32_t windows = (p->prg_len + (1u << CHUNK_SHIFT) - 1) >> CHUNK_SHIFT;
     fprintf(f, "#if NESRECOMP_NATIVE_PRG_GUARDS\n"
-               "static const uint8_t PRG_EXPECTED[%u] = {", p->prg_len);
-    for (uint32_t i = 0; i < p->prg_len; ++i) {
-        if (!(i % 32)) fputc('\n', f);
-        fprintf(f, "0x%02X,", p->rom->prg_data[i]);
+               "#define PRG_GUARD_LEN %uu\n"
+               "static const uint64_t PRG_GUARD_HASH[%u] = {", p->prg_len, windows ? windows : 1u);
+    for (uint32_t w = 0; w < windows; ++w) {
+        uint32_t begin = w << CHUNK_SHIFT, end = begin + (1u << CHUNK_SHIFT) + 2;
+        uint32_t bank_end = (begin / SLOT_SIZE + 1) * SLOT_SIZE;
+        if (end > bank_end) end = bank_end;
+        if (end > p->prg_len) end = p->prg_len;
+        uint64_t h = UINT64_C(14695981039346656037);
+        for (uint32_t i = begin; i < end; ++i)
+            if (prg_code_byte(p, i)) h = (h ^ p->rom->prg_data[i]) * UINT64_C(1099511628211);
+        fprintf(f, "%s0x%016llXull,", (w % 4) ? " " : "\n    ", (unsigned long long)h);
     }
+    if (!windows) fprintf(f, " 0");
     fprintf(f, "\n};\n"
                "static uint64_t prg_guard_epoch[%u];\n"
                "static uint8_t prg_guard_valid[%u];\n"
                "bool cyc_native_prg_guard_available(void) {\n"
-               "    size_t size; return hw_prg_guard_image(&size) && size == sizeof(PRG_EXPECTED);\n"
+               "    size_t size, reference;\n"
+               "    return hw_prg_guard_image(&size) && size == PRG_GUARD_LEN &&\n"
+               "           hw_prg_guard_reference(&reference) && reference == PRG_GUARD_LEN;\n"
                "}\n"
                "static bool guarded_chunk_matches(unsigned bank, unsigned k) {\n"
-               "    size_t size; const uint8_t *image = hw_prg_guard_image(&size);\n"
-               "    if (!image || size != sizeof(PRG_EXPECTED)) return false;\n"
+               "    size_t size, reference_size; const uint8_t *image = hw_prg_guard_image(&size);\n"
+               "    const uint8_t *reference = hw_prg_guard_reference(&reference_size);\n"
+               "    if (!image || !reference || size != PRG_GUARD_LEN || reference_size != PRG_GUARD_LEN) return false;\n"
                "    unsigned begin = bank * %uu + (k & ~%uu);\n"
-               "    if (begin >= sizeof(PRG_EXPECTED)) return false;\n"
+               "    if (begin >= PRG_GUARD_LEN) return false;\n"
                "    unsigned index = begin >> %u;\n"
                "    if (prg_guard_epoch[index] == hw_prg_guard_epoch) return prg_guard_valid[index] != 0;\n"
                "    unsigned end = begin + %uu;\n"
                "    unsigned bank_end = (bank + 1) * %uu;\n"
                "    if (end > bank_end) end = bank_end;\n"
-               "    if (end > sizeof(PRG_EXPECTED)) end = sizeof(PRG_EXPECTED);\n"
+               "    if (end > PRG_GUARD_LEN) end = PRG_GUARD_LEN;\n"
+               "    uint64_t h = UINT64_C(14695981039346656037);\n"
                "    bool valid = true;\n"
-               "    for (unsigned i = begin; i < end; ++i)\n"
-               "        if (((PRG_CODE_BYTES[i >> 3] >> (i & 7)) & 1) && image[i] != PRG_EXPECTED[i]) { valid = false; break; }\n"
+               "    for (unsigned i = begin; i < end; ++i) {\n"
+               "        if (!((PRG_CODE_BYTES[i >> 3] >> (i & 7)) & 1)) continue;\n"
+               "        h = (h ^ reference[i]) * UINT64_C(1099511628211);\n"
+               "        if (image[i] != reference[i]) valid = false;\n"
+               "    }\n"
+               "    valid = valid && h == PRG_GUARD_HASH[index];\n"
                "    prg_guard_valid[index] = valid; prg_guard_epoch[index] = hw_prg_guard_epoch;\n"
                "    return valid;\n"
                "}\n#endif\n\n",
-               (p->prg_len + (1u << CHUNK_SHIFT) - 1) >> CHUNK_SHIFT,
-               (p->prg_len + (1u << CHUNK_SHIFT) - 1) >> CHUNK_SHIFT,
+               windows ? windows : 1u, windows ? windows : 1u,
                SLOT_SIZE, (1u << CHUNK_SHIFT) - 1, CHUNK_SHIFT,
                (1u << CHUNK_SHIFT) + 2, SLOT_SIZE);
 
@@ -3037,6 +3073,9 @@ bool cyc_codegen_emit(const NESRom *rom, const GameConfig *cfg, const char *outp
     if (ram_files) printf(" + %d RAM view file%s", ram_files, ram_files == 1 ? "" : "s");
     printf("\n");
     ram_free(ram);
+    free(s_prg_code_bits);
+    s_prg_code_bits = NULL;
+    s_prg_code_bits_for = NULL;
     free(p->is_insn);
     free(p->seen);
     free(p);

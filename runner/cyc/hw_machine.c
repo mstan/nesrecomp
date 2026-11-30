@@ -890,6 +890,20 @@ void hw_prg_guard_load(void)
     prg_guard_untracked = false;
     hw_prg_guard_write(false); /* never reuse an epoch from a previous image */
 }
+static uint8_t *prg_guard_reference;
+static size_t prg_guard_reference_len;
+static void prg_guard_reference_take(const uint8_t *prg, size_t len)
+{
+    free(prg_guard_reference);
+    prg_guard_reference = len ? (uint8_t *)malloc(len) : NULL;
+    prg_guard_reference_len = prg_guard_reference ? len : 0;
+    if (prg_guard_reference) memcpy(prg_guard_reference, prg, len);
+}
+const uint8_t *hw_prg_guard_reference(size_t *size)
+{
+    *size = prg_guard_reference_len;
+    return prg_guard_reference;
+}
 const uint8_t *hw_prg_guard_image(size_t *size)
 {
     *size = hw_cart.prg_len;
@@ -937,6 +951,9 @@ bool cyc_load_ines(const uint8_t *image, size_t size)
     hw_cart.prg = prg;
     hw_cart.prg_len = info.prg_size;
     hw_cart.prg_slots = prg_alloc / 4096;
+#if NESRECOMP_NATIVE_PRG_GUARDS
+    prg_guard_reference_take(prg, info.prg_size);
+#endif
     hw_cart.chr = chr;
     hw_cart.chr_len = chr_len;
     hw_cart.chr_pages = chr_alloc / 1024;
