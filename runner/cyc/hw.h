@@ -120,6 +120,10 @@ extern uint64_t hw_prg_guard_epoch;
 void hw_prg_guard_write(bool untracked);
 void hw_prg_guard_load(void);
 const uint8_t *hw_prg_guard_image(size_t *size);
+/* The image as loaded, before any mod wrote it: the guard's byte-exact
+ * reference. Generated code checks it against per-window hashes of the
+ * compiled image, so the program never carries the image itself. */
+const uint8_t *hw_prg_guard_reference(size_t *size);
 #endif
 void hw_native_end(void);
 void hw_native_flush(void);
