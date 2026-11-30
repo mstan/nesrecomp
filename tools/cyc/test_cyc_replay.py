@@ -349,7 +349,7 @@ def scenario_nes(exe, out):
 
 def scenario_fds(exe, out):
     fx = out / 'fds-fixtures'
-    subprocess.run([sys.executable, str(HERE / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
+    subprocess.run([sys.executable, str(Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', HERE)) / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
                    stdout=subprocess.DEVNULL, creationflags=NO_WINDOW)
     image, bios = fx / 'disk2_2.fds', fx / 'bios' / 'hle.rom'
     w = Window(exe, image, out, 'fds', args=('--fds-bios', str(bios)))
@@ -626,6 +626,9 @@ def main():
                      ('overflow', scenario_overflow), ('video', scenario_video), ('off', scenario_off), ('cap', scenario_cap),
                      ('mods', lambda e, o: scenario_mods(e, args.window_mods.resolve(), o))):
         if args.only and name not in args.only.split(','):
+            continue
+        if name == 'fds' and not os.environ.get('NESRECOMP_TEST_DISK_TOOLS'):
+            check(not args.only, '--only fds needs the FDS engine fixtures')
             continue
         if name == 'mods' and not args.window_mods:
             check(not args.only, '--only mods needs --window-mods')

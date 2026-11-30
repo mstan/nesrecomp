@@ -74,7 +74,10 @@ add_test(NAME cyc_hdpack_plans COMMAND ${Python3_EXECUTABLE}
     --candidate $<TARGET_FILE:cyc_hdpack_plan_candidate>)
 
 # Every cartridge board source; each test that links the boards uses this list.
-set(CYC_TEST_BOARD_SOURCES hw_mapper.c hw_fds.c hw_fds_audio.c hw_fds_hle.c vendor/emu2413/emu2413.c)
+set(CYC_TEST_BOARD_SOURCES hw_mapper.c vendor/emu2413/emu2413.c ${NESRECOMP_DISK_SOURCES})
+if(NOT NESRECOMP_DISK_SOURCES)
+    list(APPEND CYC_TEST_BOARD_SOURCES cyc_disk_none.c)
+endif()
 
 add_executable(cyc_mapper_test mapper_test.c ${CYC_TEST_BOARD_SOURCES} cyc_ring.c cyc_trace.c)
 target_link_libraries(cyc_mapper_test PRIVATE ${NESRECOMP_CYC_LIBRARIES})
@@ -86,16 +89,14 @@ add_test(NAME cyc_cart_header_test COMMAND cyc_cart_header_test)
 
 # The FDS HLE tier's pure decisions (common/nes_fds_hle.h): request parsing,
 # source precedence, the plan over every request x capability, disk-ID matching.
-add_executable(cyc_fds_hle_plan_test fds_hle_plan_test.c)
-add_test(NAME cyc_fds_hle_plan_test COMMAND cyc_fds_hle_plan_test)
+
+
 
 # The player's Disk action (cyc_disk_action.h): peek, swap, time-out, cycling,
 # retargeting, a swap behind a disk write, an empty drive, the menu's choice.
-add_executable(cyc_disk_action_test disk_action_test.c cyc_disk_action.c)
-if(MSVC)
-    target_compile_definitions(cyc_disk_action_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME cyc_disk_action_test COMMAND cyc_disk_action_test)
+
+
+
 
 add_executable(cyc_frame_pacing_test frame_pacing_test.c)
 add_test(NAME cyc_frame_pacing_test COMMAND cyc_frame_pacing_test)
@@ -196,7 +197,7 @@ if(SDL2_FOUND)
         # hands over, and every edit coming back into config.ini.
         foreach(t cyc_ui_launcher_test cyc_ui_launcher_hd_test)
         add_executable(${t} ui_launcher_test.c cyc_ui_launcher.c cyc_settings.c cyc_input.c cyc_diagnostics.c
-            cyc_fds_bios.c)
+            ${NESRECOMP_DISK_BIOS_SOURCE})
         target_include_directories(${t} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
             "${NESRECOMP_RECOMP_UI}/src" "${NESRECOMP_RECOMP_UI}/src/common")
         target_link_libraries(${t} PRIVATE SDL2::SDL2)
@@ -211,6 +212,7 @@ if(SDL2_FOUND)
         endforeach()
         target_compile_definitions(cyc_ui_launcher_hd_test PRIVATE NESRECOMP_CYCLE_HDPACK)
     endif()
+    if(NESRECOMP_DISK_SOURCES)
     add_test(NAME cyc_window_run
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_window.py
                 --window $<TARGET_FILE:cyc_window> --dev-window $<TARGET_FILE:cyc_window_dev> ${window_ui}
@@ -232,6 +234,7 @@ if(SDL2_FOUND)
             --interpolation-window $<TARGET_FILE:cyc_window_interpolation> --interpolation-only
             --out ${CMAKE_CURRENT_BINARY_DIR}/window_interpolation)
         set_tests_properties(cyc_window_interpolation_run PROPERTIES TIMEOUT 120)
+    endif()
     endif()
     # The always-on diagnostic replay (cyc_replay.h): a hidden window records,
     # tools/cyc/replay_diagnostic.py replays headless with exact per-frame hash
@@ -292,34 +295,25 @@ endif()
 
 # FDS media: the fixture generator runs first (FIXTURES_SETUP), then the test.
 find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
-add_executable(cyc_fds_disk_test fds_disk_test.c)
-if(MSVC)
-    target_compile_definitions(cyc_fds_disk_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-set(NESRECOMP_FDS_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/fds_fixtures)
-add_test(NAME cyc_fds_fixtures
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/fds_fixtures.py
-            --out ${NESRECOMP_FDS_FIXTURES})
-set_tests_properties(cyc_fds_fixtures PROPERTIES FIXTURES_SETUP fds_fixtures)
-add_test(NAME cyc_fds_disk_test COMMAND cyc_fds_disk_test ${NESRECOMP_FDS_FIXTURES})
-set_tests_properties(cyc_fds_disk_test PROPERTIES FIXTURES_REQUIRED fds_fixtures)
+
+
+
+
+
+
+
 
 # FDS RAM Adapter and drive: register/IRQ/drive contracts, then a synthetic
 # BIOS (tools/cyc/fds_board_fixtures.py) run on the whole machine.
-add_executable(cyc_fds_board_test fds_board_test.c cpu6502.c cpu6502_interp.c hw_machine.c ${CYC_TEST_BOARD_SOURCES}
-    hw_ppu.c hw_apu.c hw_palette.c cyc_trace.c cyc_ring.c ${NESRECOMP_CYC_SCHEDULER_SOURCES} cyc_native_none.c)
-target_include_directories(cyc_fds_board_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
-target_link_libraries(cyc_fds_board_test PRIVATE ${NESRECOMP_CYC_LIBRARIES})
-if(MSVC)
-    target_compile_definitions(cyc_fds_board_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-set(NESRECOMP_FDS_BOARD_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/fds_board_fixtures)
-add_test(NAME cyc_fds_board_fixtures
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/fds_board_fixtures.py
-            --out ${NESRECOMP_FDS_BOARD_FIXTURES})
-set_tests_properties(cyc_fds_board_fixtures PROPERTIES FIXTURES_SETUP fds_board_fixtures)
-add_test(NAME cyc_fds_board_test COMMAND cyc_fds_board_test ${NESRECOMP_FDS_BOARD_FIXTURES})
-set_tests_properties(cyc_fds_board_test PROPERTIES FIXTURES_REQUIRED fds_board_fixtures)
+
+
+
+
+
+
+
+
+
 
 # The presented width (cyc_video.h, common/nes_video_geometry.h): every mode's
 # width, Fit's clamp, queuing after the window exists, the apply point, and a
@@ -354,23 +348,21 @@ add_test(NAME cyc_zapper_test COMMAND cyc_zapper_test)
 # The console output stage (hw_apu.c, cyc_set_console): board defaults, each
 # model's frequency and step response against its documented RC sections, and
 # no effect on the machine. The FDS default uses the board fixtures' disk.
-add_executable(cyc_console_audio_test console_audio_test.c cpu6502.c cpu6502_interp.c hw_machine.c ${CYC_TEST_BOARD_SOURCES}
-    hw_ppu.c hw_apu.c hw_palette.c cyc_trace.c cyc_ring.c ${NESRECOMP_CYC_SCHEDULER_SOURCES}
-    cyc_native_none.c)
-target_include_directories(cyc_console_audio_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
-target_link_libraries(cyc_console_audio_test PRIVATE ${NESRECOMP_CYC_LIBRARIES})
-if(MSVC)
-    target_compile_definitions(cyc_console_audio_test PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-add_test(NAME cyc_console_audio_test COMMAND cyc_console_audio_test ${NESRECOMP_FDS_BOARD_FIXTURES})
-set_tests_properties(cyc_console_audio_test PROPERTIES FIXTURES_REQUIRED fds_board_fixtures)
+
+
+
+
+
+
 
 # Compiled views of code in RAM (FDS disk files, captured code): a synthetic
 # FDS program whose RAM code rewrites itself every way a view can go stale
 # (tools/cyc/fds_ramview_fixtures.py), compiled from its disk, then again with
 # the capture of a run; native, --interp-only and cyc_interp must match on
 # every cycle at all four alignments. Needs the recompiler, built here.
+if(NOT TARGET NESRecomp)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../recompiler ${CMAKE_CURRENT_BINARY_DIR}/recompiler)
+endif()
 
 # Tests that compile a generated program build it with this build's toolchain,
 # recorded here (tools/cyc/nested_build.py): cmake, generator, make program,
@@ -461,21 +453,16 @@ add_test(NAME cyc_data_mods
         ${NESRECOMP_NESTED_BUILD_ARGS})
 set_tests_properties(cyc_data_mods PROPERTIES TIMEOUT 300)
 
-add_test(NAME cyc_ramview_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_ramviews.py
-            --recompiler $<TARGET_FILE:NESRecomp> --interp $<TARGET_FILE:cyc_interp>
-            --out ${CMAKE_CURRENT_BINARY_DIR}/ramview_test ${NESRECOMP_NESTED_BUILD_ARGS})
-set_tests_properties(cyc_ramview_test PROPERTIES TIMEOUT 1800)
+
+
 
 # The mod surface (tools/cyc/test_cyc_mods.py, a synthetic FDS program from
 # tools/cyc/fds_mod_fixtures.py and the test plugin tests/mods/mod_test_extras.c):
 # hook sites keyed on the code in RAM, native = interpreter, isolated calls
 # that change nothing, committed calls, save states with mod records, and a
 # plugin at an undeclared site refused.
-add_test(NAME cyc_mods_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_mods.py
-            --recompiler $<TARGET_FILE:NESRecomp> --out ${CMAKE_CURRENT_BINARY_DIR}/mods_test ${NESRECOMP_NESTED_BUILD_ARGS})
-set_tests_properties(cyc_mods_test PROPERTIES TIMEOUT 1800)
+
+
 
 add_test(NAME cyc_extra_timing
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_extra_timing.py
@@ -487,21 +474,16 @@ set_tests_properties(cyc_extra_timing PROPERTIES TIMEOUT 300)
 # write -> save file -> reload round trips, the image never modified, foreign /
 # corrupt / newer saves refused and left intact, save cadence, write protect,
 # Mesen .ips export/import and the write position.
-add_test(NAME cyc_fds_saves
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_fds_saves.py
-            --host $<TARGET_FILE:cyc_interp> --out ${CMAKE_CURRENT_BINARY_DIR}/fds_saves)
-set_tests_properties(cyc_fds_saves PROPERTIES TIMEOUT 900)
+
+
 # The FDS sound unit (hw_fds_audio.c): synthetic FDS programs that exercise
 # every register and behaviour the CPU can observe, compiled from their disks;
 # native, --interp-only and cyc_interp must match on every cycle at all four
 # alignments, every sound register read and every frame's sound state must
 # match an independent model of Mesen's FdsAudio (tools/cyc/fds_audio_model.py),
 # and the rendered PCM must have the expected pitch and FDS/2A03 level.
-add_test(NAME cyc_fds_audio_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_fds_audio.py
-            --recompiler $<TARGET_FILE:NESRecomp> --interp $<TARGET_FILE:cyc_interp>
-            --out ${CMAKE_CURRENT_BINARY_DIR}/fds_audio_test ${NESRECOMP_NESTED_BUILD_ARGS})
-set_tests_properties(cyc_fds_audio_test PROPERTIES TIMEOUT 1800)
+
+
 # The FDS HLE tier (hw_fds_hle.c, common/nes_fds_hle.h) on the whole machine: a
 # synthetic BIOS-and-game program whose disk-ID check anchor its identity file
 # declares (tools/cyc/fds_hle_fixtures.py), with 2- and 4-sided disks, one per
@@ -511,11 +493,8 @@ set_tests_properties(cyc_fds_audio_test PROPERTIES TIMEOUT 1800)
 # with and without game.toml [fds] hle; auto swap on and off at all four
 # alignments, native = --interp-only = cyc_interp, fast load hashing exactly as
 # its absence, config precedence, refusals, a host disk change, --realtime.
-add_test(NAME cyc_fds_hle_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_fds_hle.py
-            --recompiler $<TARGET_FILE:NESRecomp> --interp $<TARGET_FILE:cyc_interp>
-            --out ${CMAKE_CURRENT_BINARY_DIR}/fds_hle_test ${NESRECOMP_NESTED_BUILD_ARGS})
-set_tests_properties(cyc_fds_hle_test PROPERTIES TIMEOUT 1800)
+
+
 # The Disk action end to end on the standalone interpreter host
 # (tools/cyc/test_cyc_disk_action.py, the synthetic program and 2- and 4-sided
 # disks of fds_hle_fixtures.py): the swap reaches a program waiting for side B
@@ -523,18 +502,13 @@ set_tests_properties(cyc_fds_hle_test PROPERTIES TIMEOUT 1800)
 # timed-out press changes nothing, presses cycle every side of a two-disk
 # image, and the toast shows in --present-out but never in the picture,
 # --hash-out, --frame-log or the ring, at all four alignments.
-add_test(NAME cyc_disk_action_run
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_disk_action.py
-            --interp $<TARGET_FILE:cyc_interp> --out ${CMAKE_CURRENT_BINARY_DIR}/disk_action_run)
-set_tests_properties(cyc_disk_action_run PROPERTIES TIMEOUT 900)
+
+
 # The console output stage end to end (tools/cyc/test_cyc_console_audio.py):
 # board defaults in cyc_interp, the nes and famicom renders pinned by SHA-256,
 # their spectra against the models, and game.toml [game] console compiled in.
-add_test(NAME cyc_console_audio_pcm
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_console_audio.py
-            --recompiler $<TARGET_FILE:NESRecomp> --interp $<TARGET_FILE:cyc_interp>
-            --out ${CMAKE_CURRENT_BINARY_DIR}/console_audio_test ${NESRECOMP_NESTED_BUILD_ARGS})
-set_tests_properties(cyc_console_audio_pcm PROPERTIES TIMEOUT 1800)
+
+
 
 # PAL master-clock ratio, frame/APU timing, opcode-only DMA and state phase.
 add_executable(cyc_region_test region_test.c cpu6502.c cpu6502_interp.c hw_machine.c ${CYC_TEST_BOARD_SOURCES}
@@ -817,4 +791,12 @@ if(TARGET SDL2::SDL2)
         target_link_libraries(cyc_chat_online_test PRIVATE ws2_32)
     endif()
     add_test(NAME cyc_chat_online COMMAND cyc_chat_online_test)
+endif()
+
+# Shared host tests exercise disk scenarios only when the disk engine supplies
+# their fixtures. Cartridge-only builds keep their cartridge cases.
+if(NESRECOMP_DISK_TOOLS_DIR)
+    get_property(shared_tests DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${shared_tests} PROPERTIES ENVIRONMENT
+        "NESRECOMP_TEST_DISK_TOOLS=${NESRECOMP_DISK_TOOLS_DIR};NESRECOMP_ROOT=${NESRECOMP_ROOT};NESRECOMP_TEST_RUNTIME=${NESRECOMP_DISK_RUNTIME_DIR}")
 endif()

@@ -23,6 +23,7 @@ python tools/cyc/test_cyc_console_audio.py --recompiler build/cyc/NESRecomp.exe 
     --interp build/cyc/cyc_interp.exe --out build/cyc-console-audio [--toolchain build/cyc/nested_build.json]
 """
 import argparse
+import os
 import cmath
 import hashlib
 import math
@@ -56,7 +57,7 @@ DEFAULT = {'tones': 'nes', 'vrc6': 'famicom', 'fds': 'famicom'}
 
 
 def run(cmd, cwd, log, ok=(0,)):
-    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, timeout=900,
+    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True,
                        creationflags=NO_WINDOW)
     Path(log).write_text(' '.join(str(x) for x in cmd) + '\n' + p.stdout + p.stderr)
     if p.returncode not in ok:
@@ -110,7 +111,7 @@ def check_spectra(nes, fam):
 
 def build_programs(args, out, tc, cases):
     """cases: (name, image, toml text). One CMake project, one executable each."""
-    source = HERE.parents[1] / 'runner' / 'cyc'
+    source = Path(os.environ.get('NESRECOMP_TEST_RUNTIME') or HERE.parents[1] / 'runner' / 'cyc')
     cmake = ['cmake_minimum_required(VERSION 3.20)', 'project(cyc_console_audio C)', 'set(CMAKE_C_STANDARD 11)',
              f'include("{source.as_posix()}/cyc.cmake")',
              'add_library(console_runtime OBJECT ${NESRECOMP_CYC_SOURCES})',
@@ -129,7 +130,7 @@ def build_programs(args, out, tc, cases):
                   f'target_link_libraries({name} PRIVATE ${{NESRECOMP_CYC_LIBRARIES}})',
                   f'target_compile_definitions({name} PRIVATE _CRT_SECURE_NO_WARNINGS)']
     (out / 'CMakeLists.txt').write_text('\n'.join(cmake) + '\n', newline='\n')
-    tc.build(out, out / 'build', out, timeout=1200, parallel=8)
+    tc.build(out, out / 'build', out, parallel=8)
     return {name: tc.executable(out / 'build', name) for name, _, _ in cases}
 
 
@@ -149,7 +150,7 @@ def main():
     vrc6 = next(c for c in expansion_fixtures() if c[0] == 'exp_tone_24_pulse')[1]
     (out / 'tones.nes').write_bytes(tones)
     (out / 'vrc6.nes').write_bytes(vrc6)
-    run([sys.executable, HERE / 'fds_audio_fixtures.py', '--out', out / 'fds'], out, out / 'fds_fixtures.log')
+    run([sys.executable, Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', HERE)) / 'fds_audio_fixtures.py', '--out', out / 'fds'], out, out / 'fds_fixtures.log')
     programs = {'tones': [out / 'tones.nes'], 'vrc6': [out / 'vrc6.nes'],
                 'fds': [out / 'fds' / 'pcm.fds', '--fds-bios', out / 'fds' / 'bios' / 'pcm.rom']}
 

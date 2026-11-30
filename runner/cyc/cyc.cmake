@@ -73,13 +73,11 @@ _nesrecomp_path_source(WAIT "${CMAKE_CURRENT_LIST_FILE}"
     "^option[(]NESRECOMP_NATIVE_WAIT_LOOPS \"[^\"]*\" (ON|OFF)[)]" "${NESRECOMP_NATIVE_WAIT_LOOPS}")
 
 set(NESRECOMP_CYC_SOURCES
+    ${NESRECOMP_DISK_SOURCES}
     ${NESRECOMP_CYC_DIR}/cpu6502.c
     ${NESRECOMP_CYC_DIR}/cpu6502_interp.c
     ${NESRECOMP_CYC_DIR}/hw_machine.c
     ${NESRECOMP_CYC_DIR}/hw_mapper.c
-    ${NESRECOMP_CYC_DIR}/hw_fds.c
-    ${NESRECOMP_CYC_DIR}/hw_fds_audio.c
-    ${NESRECOMP_CYC_DIR}/hw_fds_hle.c
     ${NESRECOMP_CYC_DIR}/vendor/emu2413/emu2413.c
     ${NESRECOMP_CYC_DIR}/hw_ppu.c
     ${NESRECOMP_CYC_DIR}/hw_apu.c
@@ -93,9 +91,7 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_path_report.c
     ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
     ${NESRECOMP_CYC_DIR}/cyc_png.c
-    ${NESRECOMP_CYC_DIR}/cyc_disk_action.c
     ${NESRECOMP_CYC_DIR}/cyc_overlay.c
-    ${NESRECOMP_CYC_DIR}/cyc_fds_bios.c
     # Game additions (cyc_host_extras.h, cyc_session.h), mod hook sites
     # (cyc_hooks.h), the machine as mods see it (cyc_mod.h), save states
     # (cyc_state.h) and the presented picture (cyc_video.h, cyc_render.h).
@@ -114,7 +110,11 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/../src/mod_savestate.c
     ${NESRECOMP_CYC_DIR}/../src/rollback/nes_session_config.c
 )
-set(NESRECOMP_CYC_INCLUDE_DIRS ${NESRECOMP_CYC_DIR} ${NESRECOMP_CYC_DIR}/../include)
+if(NOT NESRECOMP_DISK_SOURCES)
+    set(NESRECOMP_DISK_BIOS_SOURCE "${NESRECOMP_CYC_DIR}/cyc_disk_none.c")
+    list(APPEND NESRECOMP_CYC_SOURCES ${NESRECOMP_CYC_DIR}/cyc_disk_none.c)
+endif()
+set(NESRECOMP_CYC_INCLUDE_DIRS ${NESRECOMP_CYC_DIR} ${NESRECOMP_CYC_DIR}/../include ${NESRECOMP_DISK_INCLUDE_DIRS})
 # The scheduler and what it runs besides the machine (hook sites, isolated
 # mod calls and the snapshot they are undone with), for tests that link the
 # machine without a host.

@@ -31,3 +31,9 @@ if(MSVC)
     # misreads multibyte chars and can swallow the newline ending a // comment.
     target_compile_options(NESRecomp PRIVATE /W3 /WX- /utf-8)
 endif()
+
+if(NESRECOMP_DISK_INCLUDE_DIRS)
+    target_compile_definitions(NESRecomp PRIVATE NESRECOMP_HAS_FDS=1)
+    target_include_directories(NESRecomp PRIVATE ${NESRECOMP_DISK_INCLUDE_DIRS})
+    set_target_properties(NESRecomp PROPERTIES OUTPUT_NAME FDSRecomp)
+endif()

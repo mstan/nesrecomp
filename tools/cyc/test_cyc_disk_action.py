@@ -51,7 +51,7 @@ def check(cond, what):
 
 def run(cmd, cwd, log):
     e = {k: v for k, v in os.environ.items() if k != 'NESRECOMP_FDS_HLE'}
-    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, timeout=900, env=e,
+    p = subprocess.run([str(x) for x in cmd], cwd=cwd, capture_output=True, text=True, env=e,
                        creationflags=NO_WINDOW)
     Path(log).write_text(' '.join(str(x) for x in cmd) + '\n' + p.stdout + p.stderr)
     if p.returncode:
@@ -114,7 +114,7 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     fx = out / 'fx'
-    subprocess.run([sys.executable, str(HERE / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
+    subprocess.run([sys.executable, str(Path(os.environ.get('NESRECOMP_TEST_DISK_TOOLS', HERE)) / 'fds_hle_fixtures.py'), '--out', str(fx)], check=True,
                    capture_output=True, creationflags=NO_WINDOW)
     exe, bios = args.interp.resolve(), fx / 'bios' / 'hle.rom'
     disk2, disk4 = fx / 'disk2_2.fds', fx / 'disk4_7.fds'

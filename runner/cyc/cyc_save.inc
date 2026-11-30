@@ -84,3 +84,42 @@ static bool save_write(const char *path, unsigned region)
     if (!ok) fprintf(stderr,"cannot write save %s; previous file retained\n",path);
     free(buffer); return ok;
 }
+
+#ifdef _WIN32
+#include <direct.h>
+#define cyc_save_mkdir(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define cyc_save_mkdir(p) mkdir((p), 0755)
+#endif
+static bool default_save_path(const char *image_path, const char *extension, char *out, size_t cap)
+{
+    char dir[900] = ".";
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+    if (n == 0 || n >= sizeof(dir)) strcpy(dir, ".");
+#else
+    /* The executable lives inside a read-only mount when launched through
+     * AppImage. Keep saves beside the outer image. */
+    const char *image = getenv("APPIMAGE");
+    if (image && image[0] == '/' && strlen(image) < sizeof(dir)) {
+        snprintf(dir, sizeof(dir), "%s", image);
+    } else {
+        ssize_t n = readlink("/proc/self/exe", dir, sizeof(dir) - 1);
+        if (n > 0) dir[n] = 0; else strcpy(dir, ".");
+    }
+#endif
+    char *cut = strrchr(dir, '/'), *bcut = strrchr(dir, '\\');
+    if (bcut > cut) cut = bcut;
+    if (cut) *cut = 0;
+    const char *base = image_path, *s1 = strrchr(image_path, '/'), *s2 = strrchr(image_path, '\\');
+    if (s1 && s1 + 1 > base) base = s1 + 1;
+    if (s2 && s2 + 1 > base) base = s2 + 1;
+    const char *dot = strrchr(base, '.');
+    int stem = (int)(dot ? (size_t)(dot - base) : strlen(base));
+    char saves[1000];
+    snprintf(saves, sizeof(saves), "%s/saves", dir);
+    if (cyc_save_mkdir(saves) != 0 && errno != EEXIST) return false;
+    int written = snprintf(out, cap, "%s/%.*s.%s", saves, stem, base, extension);
+    return written >= 0 && (size_t)written < cap;
+}
