@@ -8,6 +8,10 @@
 #   target_link_libraries(MyGame SDL2::SDL2)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NesSharedRuntime.cmake")
+# Legacy titles generate into their build or an ignored generated/ folder;
+# refuse a source tree that tracks recompiler output.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NesGeneratedCodePolicy.cmake")
+nesrecomp_reject_tracked_generated_code("${CMAKE_CURRENT_SOURCE_DIR}")
 
 set(NESRECOMP_RUNNER_ROOT ${CMAKE_CURRENT_LIST_DIR})
 

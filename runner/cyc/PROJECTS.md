@@ -33,7 +33,10 @@ The cycle backend now has a CMake entry point for existing game checkouts.
 It uses their ROM and game configuration and builds the cartridge hardware
 documented in [MAPPERS.md](MAPPERS.md), including the new mapper families.
 All generated code stays in the build directory. The original game's source,
-ROM, generated files and submodule checkout are read only.
+ROM, generated files and submodule checkout are read only. Generated code is
+never committed: configuration stops when git tracks recompiler output in the
+game's source tree (a file under `generated/`, or a C source carrying the
+recompiler's header), naming the files (`cmake/NesGeneratedCodePolicy.cmake`).
 
 Requires CMake 3.20+, a C11 compiler and Python 3.11+. The host recompiler is
 built automatically during configure. Cross builds must supply an already
