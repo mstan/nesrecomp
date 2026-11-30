@@ -29,6 +29,8 @@ bool fds_cpu_read(uint16_t addr, uint8_t *value) { return false; }
 void fds_cpu_clock(void) {  }
 bool fds_irq(void) { return false; }
 bool cyc_fds_load_media(const uint8_t *image, size_t size, const CycFdsOptions *options) { return false; }
+/* Replay listens for host disk changes; without a drive none occur. */
+void (*cyc_fds_change_hook)(char action, unsigned side);
 /* Native intervals: without a RAM Adapter, board 20 is never loaded, so it
  * declines and its counters stay zero. An interval run still clocks the
  * machine's per-cycle work (after_cycle) in order, as the provider does. */
