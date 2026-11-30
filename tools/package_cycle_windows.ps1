@@ -177,7 +177,7 @@ $GameNotes
     if ($forbidden.Count) { throw 'Player or ROM data found in release staging.' }
     # The program may carry the image's compiled code, never its other bytes
     # (graphics, tables, text, BIOS data) or the build machine's paths.
-    $python = Cache-Path 'Python3_EXECUTABLE' 'python'
+    $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
     & $python (Join-Path $PSScriptRoot 'check_embedded_data.py') --exe (Join-Path $stage "$Target.exe") --build-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'Release program carries image data or a build input path (check_embedded_data.py).' }
     if (-not $ArchiveName) { $ArchiveName = "$Target-windows-x64.zip" }
