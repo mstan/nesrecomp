@@ -422,13 +422,13 @@ void hw_native_begin(void)
  * report (cyc_path_report.c), never on a hot path. */
 const char *hw_native_interval_block_reason(void)
 {
-    static char text[64];
+    static char text[96];
     if (!NESRECOMP_NATIVE_INTERVALS) return "not built: the title build qualified this board as ineligible";
     if (cyc_trace_enabled) return "trace mode (a traced session or netplay trace)";
     if (hw_pal()) return "PAL timing";
-    if (hw_extra_timing.extra_scanlines) return "extra scanlines";
-    if (hw_cart.mapper != 0 && hw_cart.mapper != 1 && hw_cart.mapper != 4 && hw_cart.mapper != 66) {
-        snprintf(text, sizeof text, "mapper %u not qualified", (unsigned)hw_cart.mapper);
+    const char *board = hw_cart_native_decline();
+    if (board) {
+        snprintf(text, sizeof text, "mapper %u declines: %s", (unsigned)hw_cart.mapper, board);
         return text;
     }
     if (cyc_cpu_rts_observer && cyc_cpu_rts_observer != cyc_mod_return_observer) return "unwrapped RTS observer";
