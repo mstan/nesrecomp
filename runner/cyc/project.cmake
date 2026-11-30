@@ -1,5 +1,8 @@
 # Opt-in cycle backend for existing game projects. See PROJECTS.md.
 include_guard(GLOBAL)
+# Generated code is never committed; refuse a source tree that tracks it.
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesGeneratedCodePolicy.cmake")
+nesrecomp_reject_tracked_generated_code("${CMAKE_CURRENT_SOURCE_DIR}")
 option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dumps before opening the launcher" OFF)
 set(NESRECOMP_GAME_VERSION "development" CACHE STRING "Game release version in diagnostic logs")
 set(NESRECOMP_BUILD_REVISION "unknown" CACHE STRING "Source revision in diagnostic logs")
@@ -57,6 +60,7 @@ function(nesrecomp_add_cycle_game target)
     if(CYC_UNPARSED_ARGUMENTS OR NOT CYC_ROM)
         message(FATAL_ERROR "nesrecomp_add_cycle_game requires ROM; unknown arguments: ${CYC_UNPARSED_ARGUMENTS}")
     endif()
+    nesrecomp_reject_tracked_generated_code("${CMAKE_CURRENT_SOURCE_DIR}")
     set(cyc_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     get_filename_component(root "${cyc_dir}/../.." ABSOLUTE)
     find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
