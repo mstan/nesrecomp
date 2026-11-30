@@ -4,6 +4,7 @@
 #include "hw_fds.h"
 #include "cyc_fds_bios.h"
 #include "cyc_disk_action.h"
+#include "hw_internal.h"
 
 void cyc_fds_default_options(CycFdsOptions *o) { memset(o, 0, sizeof(*o)); o->boot_side = -1; }
 bool cyc_is_fds(void) { return false; }
@@ -28,6 +29,22 @@ bool fds_cpu_read(uint16_t addr, uint8_t *value) { return false; }
 void fds_cpu_clock(void) {  }
 bool fds_irq(void) { return false; }
 bool cyc_fds_load_media(const uint8_t *image, size_t size, const CycFdsOptions *options) { return false; }
+/* Native intervals: without a RAM Adapter, board 20 is never loaded, so it
+ * declines and its counters stay zero. An interval run still clocks the
+ * machine's per-cycle work (after_cycle) in order, as the provider does. */
+uint64_t fds_native_quiet_cycles, fds_native_event_cycles;
+uint64_t fds_native_refusals[FDS_NATIVE_REFUSALS];
+const char *fds_native_decline(void) { return "no_disk_system_provider_in_this_build"; }
+unsigned fds_native_deadline(void) { return 0; }
+void fds_native_run(unsigned cycles, void (*after_cycle)(void))
+{
+    uint64_t start = hw.cycles;
+    for (unsigned i = 0; i < cycles; ++i) {
+        hw.cycles = start + i + 1;
+        if (after_cycle) after_cycle();
+    }
+    hw.cycles = start;
+}
 uint64_t fds_state_hash(uint64_t acc) { return 0; }
 void fds_audio_set_profile(CycFdsProfile profile) {  }
 void fds_audio_power_on(void) {  }
