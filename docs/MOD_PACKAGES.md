@@ -180,7 +180,7 @@ simulation state, hash, save-state or netplay compatibility identity.
 Precedence: `NESRECOMP_REPLAY_RECORD=0` always forces recording off. Otherwise
 a catalog that carries the feature decides (the selection committed at PLAY
 or applied in game); a catalog without the package, and programs built without
-`MODS`, record. Online play commits no mods and pauses recording either way.
+`MODS`, record. Online play pauses recording either way.
 Do not copy this exception: other built-in features stay default-off.
 
 A `[[feature]]` may set `experimental = true` to show recomp-ui's standard
@@ -322,10 +322,13 @@ be used with or without the older singular `exclusive_group`; both contribute
 to the same set. Enabling a feature disables every overlapping selection, and
 commit also rejects conflicts introduced by editing `state.toml` directly.
 
-A trusted plugin that requires local play calls
-`nes_mod_set_local_only("Feature name", 1)` during activation. These requests
-are cleared before the next activation pass. An online launch is rejected
-before connecting while any request remains active.
+A trusted plugin that cannot run in an online session registers itself at
+construction: `nes_mod_register_local_only_plugin("plugin.id", "why")`. Online
+sessions leave out every feature that selects it (and any feature that requires
+one) for that session only, the same on every peer, and log which ones; the
+player's selection is kept and the session is never refused. A request made
+during activation (`nes_mod_set_local_only`) comes after the session agreed its
+set, so online it is only logged and the feature stays on.
 
 ## Conditional plugin activation
 
@@ -479,16 +482,18 @@ state in the game's mod record. Titles that omit the capability keep two seats.
 
 Register a pure `nes_mod_register_savestate_validator` alongside a mod's save
 hook when mode/configuration mismatches must be rejected before restoring core
-state. It receives `NULL, 0` for an absent record. Activation plugins may call
-`nes_mod_set_local_only` to reject requested online sessions before connection;
-the requirement is cleared and rebuilt on each activation pass.
+state. It receives `NULL, 0` for an absent record. Plugins that cannot run online
+register with `nes_mod_register_local_only_plugin` and are left out of online
+sessions (see above); nothing refuses a session.
 
 Mod-enabled game targets must define string literals for
 `NESRECOMP_GAME_ID` and `NESRECOMP_GAME_ROM_CRC32`. On Play, the runtime
 revalidates the selected stock ROM, resolves enabled features, rejects missing
 or multiply claimed plugin IDs, persists state, runs every reset callback, and
-then activates the resolved plugins. Netplay launches clear the in-session plan
-without overwriting the user's offline selections.
+then activates the resolved plugins. Netplay launches commit the same way
+(the host's set when the lobby adopted it for the session) without
+overwriting the user's offline selections; the session key `mods` refuses a
+peer whose committed set differs.
 
 Format 1 limits executable behavior to trusted activation plugins. HD assets
 and their optional geometry-preserving IPS use the shared, pre-boot validated

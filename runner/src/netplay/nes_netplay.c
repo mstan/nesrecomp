@@ -134,9 +134,41 @@ static int seats_get(char *out,int cap){
     return n;
 }
 static int seats_apply(const char *v){char mine[32];seats_get(mine,sizeof mine);return !strcmp(v,mine);}
+#if NESRECOMP_ENABLE_MODS
+/* The mod set is part of the session's identity. Peers run the same build, so
+ * what can differ is the selection: "mods" is the SHA-256 of the committed
+ * effective set and every package it names (mod_runtime.h). The host offers
+ * its selection; the lobby has the guests adopt it for the session; a peer
+ * whose committed set still differs refuses the match before frame 0. */
+extern int nes_mod_runtime_committed_identity_c(char *out,uint32_t cap);
+extern int nes_mod_runtime_offer_identity_c(char *out,uint32_t cap);
+extern void nes_mod_runtime_end_temporary_c(void);
+static void np_set_error(const char *e);
+static int mods_get(char *out,int cap){
+    char id[80]="";nes_mod_runtime_committed_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_offer(char *out,int cap){
+    char id[80]="";nes_mod_runtime_offer_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_apply(const char *v){
+    char mine[80];mods_get(mine,sizeof mine);
+    if(!strcmp(v,mine))return 1;
+    fprintf(stderr,"nes_netplay: this peer's mods differ from the host's (host %.16s, here %.16s); "
+                   "match the host's mods in the lobby\n",v,mine);
+    np_set_error("mod_set_mismatch");
+    return 0;
+}
+static void mods_restore(void){nes_mod_runtime_end_temporary_c();}
+#endif
 void nes_netplay_register_input_contract(void){
     nes_netplay_session_register("input",contract_get,contract_apply,NULL);
     nes_netplay_session_register("seats",seats_get,seats_apply,NULL);
+#if NESRECOMP_ENABLE_MODS
+    nes_netplay_session_register("mods",mods_get,mods_apply,mods_restore);
+    nes_netplay_session_set_offer("mods",mods_offer);
+#endif
 }
 
 static NesNetplayConfig g_pending;
@@ -633,7 +665,12 @@ static int bootstrap_apply(const uint8_t *p,size_t n) {
     if(len<=0||len>=sizeof g_np.session_text||strcmp(g_np.session_text,(const char *)p+448))return 0;
 #if NESRECOMP_ENABLE_MODS
     extern const char *nes_mod_local_only_reason(void);
-    const char *local=nes_mod_local_only_reason();if(local){fprintf(stderr,"nes_netplay: local-only feature: %s\n",local);return 0;}
+    /* Never a refusal: registered local-only plugins were left out at the
+     * netplay commit (nes_mod_register_local_only_plugin); a request made
+     * during activation came after the set was agreed, so it stays on. */
+    const char *local=nes_mod_local_only_reason();
+    if(local)fprintf(stderr,"nes_netplay: '%s' asked for local play while activating; it stays on in this session "
+                            "(its plugin should call nes_mod_register_local_only_plugin to be left out online)\n",local);
 #endif
     if(storage_len&&!np_sram_load(p+448+config_len,storage_len))return 0;
 #ifdef NESRECOMP_CYCLE_NET

@@ -39,7 +39,13 @@ void cyc_hdpack_power_on(void) {
     hdpack_load_from_config(hw_cart.chr_ram!=0,256);
 }
 #else
-static void activate_hd_pack(void) { nes_mod_set_local_only("HD pack",1); }
+/* The pack itself is loaded before power-on (cyc_hdpack_mod_prepare reads the
+ * committed nes_mod_hd_pack()). Online play runs it too: peers agree on the
+ * committed mod set, the pack's content included (nes_netplay "mods" key). */
+static void activate_hd_pack(void) {
+    const NESModHdPack *pack=nes_mod_hd_pack();
+    fprintf(stderr,"[Mods] HD pack plugin active: %s\n",pack&&pack->directory?pack->directory:"(no pack committed)");
+}
 NES_MOD_CONSTRUCTOR(register_hd_pack_plugin) {
     nes_mod_register_activation_plugin("nesrecomp.hd-pack",activate_hd_pack);
 }
