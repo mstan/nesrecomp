@@ -13,6 +13,14 @@ high bits into the existing priority mask; each weight occurs once, so the sum
 cannot overflow. The HD recorder's shift mask keeps the same meaning.
 No guest clock, bus access, mapper behavior, save field or game routine changes.
 
+These kernels serve the HLE dot machine. Under the default `NATIVE` picture
+service that machine is the counted fallback for cartridges the native service
+does not support, so the NEON path matters there and in `HLE` builds.
+
+CI: `.github/workflows/arm-sprite-qualification.yml` builds and runs the kernel
+test (NEON and forced-portable) and the span, interval and region probes on a
+native `ubuntu-24.04-arm` runner whenever these files change.
+
 ## Tests
 
 - `cyc_ppu_kernel_test` compares native and scalar operations over every planar
