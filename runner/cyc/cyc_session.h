@@ -45,8 +45,11 @@ bool cyc_session_mods_enabled(void);
 /* recomp-ui's RecompLauncherCModProvider for the launcher, or NULL. */
 const void *cyc_session_mods_provider(void);
 /* Commit the selection for this image and activate its plugins (reset
- * callbacks first). */
-bool cyc_session_mods_start(const char *image_path, char *err, size_t err_len);
+ * callbacks first). `online`: this boot is a netplay match (the host's
+ * prepared configuration), so the commit runs the selection the lobby
+ * settled, a host's set adopted for the session included, and never
+ * persists it; offline it is PLAY's commit of the player's own selection. */
+bool cyc_session_mods_start(const char *image_path, bool online, char *err, size_t err_len);
 /* Activate the committed plugins again after the selection changed in the
  * running game (the runtime menu's Mods rows). */
 void cyc_session_mods_reapply(void);

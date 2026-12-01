@@ -1635,7 +1635,14 @@ session_restart:
      * checks. A headless run only initializes a catalog with --mods-root. */
     {
         char err[512];
-        if (!cyc_session_mods_start(rom_path, err, sizeof(err))) {
+        /* The match's configuration was taken from the lobby (or the
+         * environment) by cyc_net_prepare above; nes_netplay_pending() is
+         * already cleared here, so the prepared config is what says online. */
+        bool net_online = false;
+#ifdef NESRECOMP_NET
+        net_online = netcfg.enabled != 0;
+#endif
+        if (!cyc_session_mods_start(rom_path, net_online, err, sizeof(err))) {
             cyc_diagnostics_error("%s\n", err);
 #if defined(CYC_WITH_SDL)
             if (!headless) cyc_sdl_error_box("Mods", err);
