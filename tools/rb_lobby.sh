@@ -22,12 +22,14 @@
 #
 # THE SESSION CONFIGURATION comes from the lobby, not from the environment: the
 # host's OFFLINE mod selection is written to host/mods/state.toml
-# (RB_LOBBY_COOP=N enables Simultaneous Co-op for N players, default = seats
-# when seats > 2, else off); the room publishes the host's offer in its match
+# (RB_LOBBY_COOP_PACKAGE names the title's co-op package and
+# RB_LOBBY_COOP_FEATURE its feature, default "coop"; RB_LOBBY_COOP=N enables it
+# for N players, default = seats when seats > 2, else off; RB_LOBBY_COOP_VALUES
+# adds more option lines, e.g. 'pause="player"'); the room publishes the host's offer in its match
 # caps and every guest applies it at launch. Each peer's "started ...
 # session_config=" line says what it ran.
 #
-# ROLES. The lobby HOST is seat 0 (Mario, port 1, Start). The validation
+# ROLES. The lobby HOST is seat 0 (port 1, Start). The validation
 # injector (NES_RB_FORCE_MISPREDICT, RB_LOBBY_MISPREDICT, default 45) runs on
 # guest 1, whose corruptions land on the host's rows. Every other peer has the
 # validation knobs pinned OFF as a group. Every peer plays a scripted pad
@@ -88,6 +90,12 @@ IFS=, read -r WS_PORT RELAY_PORT <<<"${RB_LOBBY_PORTS:-18865,18877}"
 MISPREDICT="${RB_LOBBY_MISPREDICT:-45}"
 WALL="${RB_LOBBY_WALL:-$(( 90 + 45 * ROUNDS + TICKS * ROUNDS / 40 ))}"
 COOP="${RB_LOBBY_COOP:-$([ "$SEATS" -gt 2 ] && echo "$SEATS" || echo 0)}"
+COOP_PACKAGE="${RB_LOBBY_COOP_PACKAGE:-}"
+COOP_FEATURE="${RB_LOBBY_COOP_FEATURE:-coop}"
+if [ "$COOP" -ge 2 ] 2>/dev/null && [ -z "$COOP_PACKAGE" ]; then
+    echo "rb_lobby: co-op for $COOP players needs RB_LOBBY_COOP_PACKAGE=<the title's co-op package id> (or RB_LOBBY_COOP=0)" >&2
+    exit 2
+fi
 
 SPECT="${RB_LOBBY_SPECTATORS:-0}"
 [ "$MODE" = lan ] && SPECT=0
@@ -105,15 +113,15 @@ if [ "$COOP" -ge 2 ] 2>/dev/null; then
     cat > "$OUT/host/mods/state.toml" <<EOF
 format_version=1
 [[package]]
-id="super-mario-bros.gameplay.simultaneous-coop"
+id="$COOP_PACKAGE"
 version="1.0.0"
 [[feature]]
-package_id="super-mario-bros.gameplay.simultaneous-coop"
-id="coop"
+package_id="$COOP_PACKAGE"
+id="$COOP_FEATURE"
 enabled=true
 [feature.values]
 players="$COOP"
-pause="player"
+${RB_LOBBY_COOP_VALUES:-}
 EOF
 fi
 
