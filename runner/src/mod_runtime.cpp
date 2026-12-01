@@ -3779,9 +3779,21 @@ extern "C" int nes_mod_runtime_adopt_set_c(const char* want, char* reason, uint3
     }
     const Validation adopted = validate(runtime);
     std::string failure;
-    if (!adopted.ok)
-        failure = adopted.diagnostics.empty() ? "the host's mod set does not validate here"
-                                              : adopted.diagnostics.front().message;
+    if (!adopted.ok) {
+        /* The one error of an adoption: a mod in the host's set needs something
+         * this player must import (an owner ROM, a patch) that a transfer
+         * cannot bring. Name the mod and what it needs. */
+        if (adopted.diagnostics.empty()) {
+            failure = "the host's mod set does not validate here";
+        } else {
+            const Diagnostic& d = adopted.diagnostics.front();
+            const Package* package = selected_package(runtime, d.package_id);
+            const Feature* feature = package ? find_feature(*package, d.feature_id) : nullptr;
+            std::string mod = package && !package->name.empty() ? package->name : d.package_id;
+            if (feature) mod += " / " + (feature->name.empty() ? feature->id : feature->name);
+            failure = mod + " needs " + (d.resource.empty() ? d.message : d.resource + ": " + d.message);
+        }
+    }
     else if (effective_set_text(runtime) != (lines.empty() ? std::string("(none)\n") : std::string(want)))
         failure = "the host's mod set could not be reproduced here";
     for (const auto& [package_id, feature_id] : runtime.locked_features) {
