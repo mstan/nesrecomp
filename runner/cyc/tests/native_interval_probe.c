@@ -604,8 +604,15 @@ int main(int argc, char **argv)
     static uint8_t image[16 + 65536 + 16384];
     /* The first four run every case at every alignment; the rest (plain
      * discrete boards and CPU-clocked IRQ counters/expansion audio) run the
-     * idle, OAM and stimulus cases at two alignments. */
-    static const unsigned mappers[] = { 0, 1, 4, 66, 2, 3, 7, 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73, 20 };
+     * idle, OAM and stimulus cases at two alignments. Board 20 (the Famicom
+     * Disk System) needs the disk provider: fdsrecomp's test build defines
+     * NESRECOMP_HAS_FDS and runs it; a cartridge-only build has no drive to
+     * load the fixture into. */
+    static const unsigned mappers[] = { 0, 1, 4, 66, 2, 3, 7, 69, 21, 24, 85, 19, 65, 67, 18, 16, 40, 73,
+#ifdef NESRECOMP_HAS_FDS
+        20,
+#endif
+    };
     memcpy(image, "NES\032", 4);
     for (size_t i = 16; i < sizeof(image); ++i) image[i] = (uint8_t)(i * 37u + (i >> 3));
     for (unsigned board = 0; board < sizeof(mappers) / sizeof(mappers[0]); ++board) {
@@ -807,6 +814,7 @@ int main(int argc, char **argv)
         memset(hw_code_watch, 0, HW_CODE_BYTES);
         hw_code_write = default_code_write;
     }
+#ifdef NESRECOMP_HAS_FDS
     /* The RAM Adapter admits intervals unless its disk-ID observation would
      * miss a folded anchor fetch: an anchor the program did not compile as
      * observed bus cycles keeps it on the full clock, named. */
@@ -827,6 +835,7 @@ int main(int argc, char **argv)
         memset(&hle, 0, sizeof(hle));
         cyc_fds_hle_configure(&hle);
     }
+#endif
     /* Boards that cannot state a deadline yet stay on the full clock. */
     check(cyc_set_region(CYC_REGION_NTSC), "region");
     cyc_power_on(0);

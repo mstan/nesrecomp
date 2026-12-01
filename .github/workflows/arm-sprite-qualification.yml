@@ -8,6 +8,13 @@ on:
       - runner/cyc/hw_ppu.c
       - runner/cyc/hw_ppu_frame.inc
       - runner/cyc/tests/ppu_kernel_*.c
+      - runner/cyc/tests/native_interval_probe.c
+      - runner/cyc/tests/ppu_span_probe.c
+      - runner/cyc/tests/raster_interval_probe.c
+      - runner/cyc/region_test.c
+      - tools/cyc/test_native_intervals.py
+      - tools/cyc/test_ppu_spans.py
+      - tools/cyc/test_raster_intervals.py
       - .github/workflows/arm-sprite-qualification.yml
   pull_request:
     paths:
@@ -15,6 +22,13 @@ on:
       - runner/cyc/hw_ppu.c
       - runner/cyc/hw_ppu_frame.inc
       - runner/cyc/tests/ppu_kernel_*.c
+      - runner/cyc/tests/native_interval_probe.c
+      - runner/cyc/tests/ppu_span_probe.c
+      - runner/cyc/tests/raster_interval_probe.c
+      - runner/cyc/region_test.c
+      - tools/cyc/test_native_intervals.py
+      - tools/cyc/test_ppu_spans.py
+      - tools/cyc/test_raster_intervals.py
       - .github/workflows/arm-sprite-qualification.yml
   workflow_dispatch:
 
