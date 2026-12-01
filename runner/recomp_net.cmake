@@ -9,6 +9,7 @@
 #   runner/src/netplay/nes_netplay.c           session facade, config seal, SRAM
 #   runner/src/netplay/nes_netplay_rb.c        RNetRbHost binding (INCREMENTAL)
 #   runner/src/netplay/nes_netplay_identity.c  game_version / ROM SHA-256
+#   runner/src/netplay/nes_netplay_seat.c      the co-op seat point's online half
 #   runner/src/netplay/nes_host_lobby.c        adapter over recomp-ui's shared
 #                                              netplay backend (launcher only)
 #
@@ -124,7 +125,8 @@ function(nesrecomp_enable_recomp_net target)
     target_sources(${target} PRIVATE
         "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay.c"
         "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay_rb.c"
-        "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay_identity.c")
+        "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay_identity.c"
+        "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay_seat.c")
     target_include_directories(${target} PRIVATE
         "${NESRECOMP_RUNNER_ROOT}/src/netplay"
         "${NESRECOMP_RBENGINE_ROOT}/include")

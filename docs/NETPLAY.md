@@ -203,6 +203,14 @@ twice. Turbo is refused online.
   (`nes_mod_register_local_only_plugin`) are left out of the session on every
   peer and logged (`[Mods] left out of this online session`); a mod never
   refuses a session.
+- **Co-op seats** (opt-in, `nes_netplay_seat.h`): a title whose second
+  player is a mod feature calls `nes_netplay_seat_point_enter(package,
+  feature, players)` from its session key's apply and
+  `nes_netplay_seat_point_leave()` from its restore. Online play then needs
+  that feature in the committed plan, every peer plays `players` seats (one
+  player per instance), the occupied-seat capability exchange is required,
+  and the local binding row follows the feature's `online-input` choice
+  (`seat`, or `device1`..`device4`). The Mega Man titles use it.
 - **SRAM**: host-authoritative, transferred before any guest code runs
   (`nes_netplay_boot_barrier`; RNET_STATE_OP_SRAM); guests persist only to
   `saves/netplay/`.
