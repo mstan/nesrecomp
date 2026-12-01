@@ -3,6 +3,10 @@ project(NESRecomp C)
 
 set(CMAKE_C_STANDARD 11)
 
+# No build-machine path in the program (toml.c's __FILE__, debug info).
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NesBuildPaths.cmake")
+nesrecomp_map_build_paths("${CMAKE_CURRENT_LIST_DIR}/.." "nesrecomp" "${CMAKE_BINARY_DIR}" "build")
+
 # Pure C11, zero external dependencies
 add_executable(NESRecomp
     src/main_nes.c
