@@ -8,7 +8,7 @@ param(
     [string[]]$CMakeArgs = @(),
     [int]$Jobs = 4,
     [string]$Generator,
-    # Empty: the title's own selection, else the engine default (HLE).
+    # Empty: the engine default (NATIVE).
     [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = '',
     # quick (default): fast day-to-day build; release: full optimization (cmake/NesBuildProfile.cmake).
     [ValidateSet('quick', 'release')][string]$BuildProfile = 'quick'
