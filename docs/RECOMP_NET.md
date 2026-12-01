@@ -43,10 +43,11 @@ backend (b688ca7 or later; SMB pins 9edc243).
    NMI, after every local source.
 2. **Session configuration.** Every setting a match may vary is a key
    (`nes_session_config.h`): `get`, `apply`, `restore`, optionally an `offer`
-   (what the host proposes; read it from the offline selection, since a match
-   commits no mods) and one `finalize` rule for cross-key exclusions. The
-   engine registers `widescreen`. Anything not registered cannot differ,
-   because a netplay launch commits no mods.
+   (what the host proposes, read from its selection before PLAY commits it)
+   and one `finalize` rule for cross-key exclusions. The engine registers
+   `widescreen` and `mods`: the identity of the committed mod set, so a match
+   runs the mods its peers agreed on and a peer whose set differs is refused
+   before frame 0. Anything not registered cannot differ.
 3. **Snapshot domain.** Architectural state a mod keeps outside guest RAM must
    be a mod save-state record (`mod_savestate.h`); it is then in the rollback
    snapshot and the digest automatically. Prove it with `NES_RB_PROBE` over

@@ -54,7 +54,7 @@
  * cannot be re-enabled from Mods; otherwise a catalog that carries the feature
  * decides (the selection is the one committed at PLAY or applied in game); a
  * catalog without it, or a program built without mods, records. Online play
- * commits no mods and pauses recording either way. None of this touches the
+ * pauses recording either way. None of this touches the
  * simulation, its hashes or any save/netplay compatibility identity.
  *
  * Environment: NESRECOMP_REPLAY_RECORD=0 turns recording off;

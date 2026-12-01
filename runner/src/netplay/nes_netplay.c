@@ -134,9 +134,41 @@ static int seats_get(char *out,int cap){
     return n;
 }
 static int seats_apply(const char *v){char mine[32];seats_get(mine,sizeof mine);return !strcmp(v,mine);}
+#if NESRECOMP_ENABLE_MODS
+/* The mod set is part of the session's identity. Peers run the same build, so
+ * what can differ is the selection: "mods" is the SHA-256 of the committed
+ * effective set and every package it names (mod_runtime.h). The host offers
+ * its selection; the lobby has the guests adopt it for the session; a peer
+ * whose committed set still differs refuses the match before frame 0. */
+extern int nes_mod_runtime_committed_identity_c(char *out,uint32_t cap);
+extern int nes_mod_runtime_offer_identity_c(char *out,uint32_t cap);
+extern void nes_mod_runtime_end_temporary_c(void);
+static void np_set_error(const char *e);
+static int mods_get(char *out,int cap){
+    char id[80]="";nes_mod_runtime_committed_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_offer(char *out,int cap){
+    char id[80]="";nes_mod_runtime_offer_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_apply(const char *v){
+    char mine[80];mods_get(mine,sizeof mine);
+    if(!strcmp(v,mine))return 1;
+    fprintf(stderr,"nes_netplay: this peer's mods differ from the host's (host %.16s, here %.16s); "
+                   "match the host's mods in the lobby\n",v,mine);
+    np_set_error("mod_set_mismatch");
+    return 0;
+}
+static void mods_restore(void){nes_mod_runtime_end_temporary_c();}
+#endif
 void nes_netplay_register_input_contract(void){
     nes_netplay_session_register("input",contract_get,contract_apply,NULL);
     nes_netplay_session_register("seats",seats_get,seats_apply,NULL);
+#if NESRECOMP_ENABLE_MODS
+    nes_netplay_session_register("mods",mods_get,mods_apply,mods_restore);
+    nes_netplay_session_set_offer("mods",mods_offer);
+#endif
 }
 
 static NesNetplayConfig g_pending;
