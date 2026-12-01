@@ -206,6 +206,15 @@ audio or the headless host writes WAV, including audio that the host drops
 while paused or fast-forwarding. `state_loaded` lets a game resynchronize
 its host-side presentation and audio after loading a complete cycle save.
 
+`WIDESCREEN` says the title has widescreen: the engine then puts its
+Widescreen mod on the Mods page (`cyc_widescreen.h`; package
+`nesrecomp.widescreen`, on by default, Aspect = Fit to screen, 16:9, 21:9,
+32:9; off is 4:3) and sets the presented width. The title registers one hook,
+`cyc_widescreen_register`, with its projection / camera code, and may add its
+own choices with `WIDESCREEN_OPTIONS <file>` ([[option]] blocks for feature
+`widescreen`, read with `nes_mod_option_value(CYC_WIDESCREEN_PACKAGE, ...)`).
+A title no longer ships its own widescreen package.
+
 ## Optional HD texture packs
 
 New cycle integrations add `HD_PACKS` to `nesrecomp_add_cycle_game`. The common host loads installed `[[hd_pack]]`

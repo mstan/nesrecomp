@@ -74,7 +74,7 @@ nesrecomp_map_build_paths(
     "${NESRECOMP_SHARED_CORE_ROOT}" "shared-cores")
 
 function(nesrecomp_add_cycle_game target)
-    cmake_parse_arguments(CYC "HEADLESS;NO_RECOMP_UI;MODS;HD_PACKS;TWITCH_CHAT" "ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;RECOMPILER;BIOS;BOXART;GAME_ID;PLAYERS;ZAPPER_PORT;REGION;PASSWORD_SAVE;PASSWORD_SAVE_LABEL"
+    cmake_parse_arguments(CYC "HEADLESS;NO_RECOMP_UI;MODS;HD_PACKS;TWITCH_CHAT;WIDESCREEN" "ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;RECOMPILER;BIOS;BOXART;GAME_ID;PLAYERS;ZAPPER_PORT;REGION;PASSWORD_SAVE;PASSWORD_SAVE_LABEL;WIDESCREEN_OPTIONS"
         "HOST_EXTRAS" ${ARGN})
     if(CYC_UNPARSED_ARGUMENTS OR NOT CYC_ROM)
         message(FATAL_ERROR "nesrecomp_add_cycle_game requires ROM; unknown arguments: ${CYC_UNPARSED_ARGUMENTS}")
@@ -322,6 +322,18 @@ function(nesrecomp_add_cycle_game target)
         set(RECOMP_UI_ENABLE_MODS ON)
         # "Replay capture" (default on) for every title with mods: cyc_replay.h.
         nesrecomp_cyc_stage_replay_package(${target} "${CYC_GAME_ID}" "${CYC_PROJECT_MOD_CRC32}")
+    endif()
+    # The engine's Widescreen mod (cyc_widescreen.h): the title has widescreen
+    # and registers its projection hook; the engine owns the package.
+    if(CYC_WIDESCREEN AND _nes_mods)
+        set(_nes_ws_options "")
+        if(CYC_WIDESCREEN_OPTIONS)
+            get_filename_component(_nes_ws_options "${CYC_WIDESCREEN_OPTIONS}" ABSOLUTE)
+        endif()
+        target_compile_definitions(${target} PRIVATE CYC_ENGINE_WIDESCREEN=1)
+        nesrecomp_cyc_stage_widescreen_package(${target} "${CYC_GAME_ID}" "${CYC_PROJECT_MOD_CRC32}" "${_nes_ws_options}")
+    elseif(CYC_WIDESCREEN_OPTIONS)
+        message(FATAL_ERROR "WIDESCREEN_OPTIONS needs WIDESCREEN")
     endif()
     if(CYC_HD_PACKS)
         if(NOT _nes_mods)
