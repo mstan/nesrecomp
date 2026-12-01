@@ -20,6 +20,26 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesSharedRuntime.cmake")
 
 set(NESRECOMP_CYC_DIR ${CMAKE_CURRENT_LIST_DIR})
 include("${NESRECOMP_CYC_DIR}/../recomp_net.cmake")
+
+# The engine path, an engine property (a title never sets it):
+#   hle (default) the native path: the native picture service (NESRECOMP_PPU_IMPL
+#                 NATIVE), the native APU operation and native wait operations;
+#   lle           the one named reference build: the LLE PPU dot machine, the
+#                 per-cycle APU executor and every wait iteration executed as
+#                 instructions. Use its own build tree; it is never packaged
+#                 (tools/package_cycle_windows.ps1).
+# The three switches below stay individually settable for engine work in an
+# hle tree; lle sets all three to their reference values.
+set(NESRECOMP_ENGINE_PATH "hle" CACHE STRING "hle: native path (default); lle: the reference build")
+set_property(CACHE NESRECOMP_ENGINE_PATH PROPERTY STRINGS hle lle)
+if(NESRECOMP_ENGINE_PATH STREQUAL "lle")
+    set(NESRECOMP_PPU_IMPL "LLE" CACHE STRING "Cycle PPU implementation" FORCE)
+    set(NESRECOMP_APU_OPERATION OFF CACHE BOOL "Native timestamped APU operation" FORCE)
+    set(NESRECOMP_NATIVE_WAIT_LOOPS OFF CACHE BOOL "Native CPU wait operations" FORCE)
+elseif(NOT NESRECOMP_ENGINE_PATH STREQUAL "hle")
+    message(FATAL_ERROR "NESRECOMP_ENGINE_PATH must be hle or lle (got '${NESRECOMP_ENGINE_PATH}')")
+endif()
+message(STATUS "nesrecomp: engine path ${NESRECOMP_ENGINE_PATH}")
 include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 
 # The native timestamped APU operation is the default for every title and

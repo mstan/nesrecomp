@@ -8,7 +8,7 @@ The NES sibling of [`snesref`](../../../../snesrecomp/snesrecomp/tools/snesref)
 [libretro](https://www.libretro.com/) frontend that loads a real NES emulator
 core (**`mesen_libretro.dll` preferred — cycle-accurate**; `nestopia_libretro.dll`
 / `fceumm_libretro.dll` also work) and drives it headless or windowed while
-exposing the instrumentation the co-sim coordinator (`tools/nes_cosim.py`)
+exposing the instrumentation oracle comparison tools (`tools/nes_audio_ab.py`)
 consumes. You run the same ROM on a known-good interpreter and diff its
 state / video / cycles / audio against the recompiled run.
 
@@ -21,11 +21,11 @@ live); keep the two `frontend.cpp` copies in sync when either changes.
 | Var | Effect |
 |-----|--------|
 | `NESREF_FRAMES=N` | headless: run N frames (no window, unthrottled, deterministic), then exit |
-| `NESREF_TRACE_FILE=p.jsonl` | per-frame WRAM(+SRAM) trace for `nes_cosim.py abram` / gate 2 |
+| `NESREF_TRACE_FILE=p.jsonl` | per-frame WRAM(+SRAM) trace for oracle comparisons |
 | `NESREF_CYCLE_FILE=p.jsonl` | per-frame guest cycle counts (from the serialize blob) for `abcycle` |
 | `NESREF_PPU_FILE=p.jsonl` | per-frame OAM/palette/NT dump (from the serialize blob) for `abppu` |
 | `NESREF_PPU_NT_D`, `NESREF_PPU_OAM_D`, `NESREF_PPU_PAL_D` | serialize-blob offset overrides (CHR-RAM games shift NT) |
-| `NESREF_WAV=path.wav` | stream the core's audio to a stereo s16 WAV at the core rate (48 kHz for Mesen) — the audio-fidelity oracle for `nes_cosim.py abaudio` / `tools/nes_audio_ab.py` |
+| `NESREF_WAV=path.wav` | stream the core's audio to a stereo s16 WAV at the core rate (48 kHz for Mesen) — the audio-fidelity oracle for `tools/nes_audio_ab.py` |
 | `NESREF_SCRIPT=path` | per-frame input script — same syntax as the runner's `--script` (`HOLD`/`RELEASE`/`WAIT`/`WAIT_RAM8` state-anchoring; other commands ignored) so both engines can be driven through identical inputs |
 | `NESREF_SHOT=frame`, `NESREF_SHOT_FILE=p.png` | screenshot at a frame |
 | `NESREF_STATEDUMP=frame:path` | raw `retro_serialize` blob dump at a frame |

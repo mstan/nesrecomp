@@ -97,10 +97,7 @@ cd "C:\Projects\MyGameRecomp"
 This builds a static library. It does not create a playable game by itself.
 Each game still needs game-specific configuration and runner integration. Use
 one of the [Game Projects](#game-projects) as a starting point for a full port.
-Cycle output uses `generated/<name>_cyc*.c`. To generate the retained older
-backend, add `--legacy` (or `--backend legacy`). An explicit
-`[game] cycle_accurate = false` also selects legacy unless overridden with
-`--backend cycle`.
+Output is `generated/<name>_cyc*.c` for the cycle runtime (`runner/cyc`).
 
 If you already have a `game.toml`, pass it to the build command:
 
@@ -204,10 +201,11 @@ ROM hacking. See `override_text.h` in FaxanaduRecomp for the full API.
 
 ## Architecture
 
-The cycle backend is the default. It emits CPU-cycle execution against the
-cycle hardware runtime; see [the current host integration](runner/cyc/PROJECTS.md).
-The function-level pipeline and runner files below remain available for
-explicit legacy builds.
+NESRecomp has one backend: the recompiler emits CPU-cycle execution against the
+cycle hardware runtime in `runner/cyc`; see
+[the host integration](runner/cyc/PROJECTS.md). The native path is the default;
+`-DNESRECOMP_ENGINE_PATH=lle` is the one named reference build (LLE PPU dot
+machine, per-cycle APU, wait loops executed as instructions).
 
 ```
 NES ROM (.nes)
@@ -230,12 +228,9 @@ Game executable (linked with runner library + SDL2)
 | `recompiler/src/cyc_codegen.c` | Default cycle-code emitter and generated fallback interpreter |
 | `runner/cyc/` | Cycle CPU, PPU, APU, mappers, host and enhancement adapters |
 | `runner/cyc/project.cmake` | Default game integration and build-time generation |
-| `recompiler/src/code_generator.c` | 6502-to-C emitter |
-| `recompiler/src/function_finder.c` | Static analysis: discovers functions via BFS from vectors |
-| `runner/src/runtime.c` | NES memory map, PPU register stubs, mapper |
-| `runner/src/ppu_renderer.c` | Background + sprite rendering (8x8 and 8x16) |
-| `runner/src/main_runner.c` | SDL2 window, NMI loop, frame timing |
-| `runner/src/debug_server.c` | TCP debug server with ring buffer |
+| `runner/cyc/cyc_host.c`, `cyc_sdl.c` | Host loop, window, audio, input and the TCP debug server (`cyc_tcp.c`) |
+| `runner/src/mod_runtime.cpp` | Mod packages, trusted plugins and the Mods page provider |
+| `runner/src/netplay/` | Rollback netplay binding over recomp-net |
 
 ### Configuration Format
 
@@ -244,76 +239,6 @@ has been removed — passing a `.cfg` path now prints a migration message and
 exits. All in-tree game projects already use `game.toml`; see Dr. Mario's
 `game.toml` or Faxanadu's for working examples.
 
-### Configurable Controls
-
-A `keybinds.ini` file is auto-generated next to the game executable on first run. Player 1 keyboard bindings and both players' gamepad bindings are configurable. Edit the INI file and restart the game to apply changes.
-
-**Keyboard** — the `[player1]` section maps each NES button to an SDL key name. Player 2 uses an explicitly assigned gamepad or netplay peer rather than sharing Player 1's keyboard. The default Player 1 Select key is `\`; Tab and F1–F12 are reserved runtime hotkeys.
-
-**Gamepad** — game controllers are supported cross-platform via SDL's
-`SDL_GameController` API (Xbox, PlayStation/DualSense, Switch Pro, and generic
-pads; on Windows this uses XInput under the hood). The first connected pad is
-NES port 1, the second is port 2, and hotplug is handled — plug in or unplug at
-any time. Keyboard and gamepad input are merged, so both work simultaneously and
-no configuration is required to start playing.
-
-`[gamepad1]` / `[gamepad2]` sections make the mapping fully editable. Each NES
-button takes a comma-separated list of SDL controller button names (so multiple
-physical buttons can drive one NES button). Defaults:
-
-```ini
-[gamepad1]
-a = a,b          ; both right-hand face buttons act as NES A
-b = x,y          ; both left-hand face buttons act as NES B
-select = back
-start = start
-up = dpup
-down = dpdown
-left = dpleft
-right = dpright
-deadzone = 16000 ; left-stick threshold (0-32767)
-analog = true    ; left analog stick also drives the d-pad
-```
-
-Valid button names: `a b x y back start guide leftshoulder rightshoulder
-leftstick rightstick dpup dpdown dpleft dpright` (use `none` to unbind).
-
-### Display
-
-| Hotkey | Action |
-|--------|--------|
-| `Tab` | Toggle turbo (fast-forward) |
-| `F1`–`F12` | Load state slot 1–12 |
-| `Shift+F1`–`Shift+F12` | Save state slot 1–12 |
-| `Alt+Enter` | Toggle fullscreen (borderless desktop) |
-
-State slots are stored in the `savestates` directory next to the game executable.
-
-The picture preserves the NES aspect ratio with integer (whole-pixel) scaling
-and nearest-neighbor filtering, so it letterboxes rather than stretching and
-stays crisp at any window or screen size.
-
-### Fallback Discovery Logs
-
-Interpreter fallback discovery is durable by default. The runner appends two
-files next to the game executable:
-
-- `dispatch_misses.log` contains one manifest-ready `extra_func` line for each
-  first-seen bank/address pair.
-- `fallback_telemetry.jsonl` contains an immediately flushed
-  `dispatch_discovery` record for each first sighting, plus approximately
-  once-per-second samples of interpreter instructions, runs, native handoffs,
-  per-target call counts, and per-entry instruction hotspots (including
-  save-state continuation entries). A final `session_end` record is appended
-  on a normal exit. Discovery records and completed samples survive a later
-  crash.
-
-Both logs append across play sessions. Set `NESRECOMP_FALLBACK_LOG` to a custom
-JSONL path, or to `off`, to override the telemetry file. Per-dispatch disk
-writes are intentionally limited to first sightings; repeated hot targets are
-aggregated into periodic samples so observation does not create gameplay
-slowdown.
-
 ### game.toml Directives
 
 The full schema lives in `recompiler/src/game_config.c`; the most commonly used
@@ -321,7 +246,7 @@ sections are summarized below.
 
 | Section | Purpose |
 |---------|---------|
-| `[game]` | Output prefix, symbol file path, and recompiler flags (`push_all_jsr`, `disable_ptr_scan`, `deduplicate_functions`, ...) |
+| `[game]` | Output prefix and recompiler settings |
 | `[mapper] bank_switch = [...]` | Addresses of MMC1/mapper bank-switch routines |
 | `[[inline_dispatch]] addr` | Indexed dispatch via inline address table after JSR |
 | `[[inline_pointer]] addr, zp = [lo, hi], call` | JSR reads 2 inline bytes into zero page; `call` also invokes the resulting target |
@@ -345,88 +270,6 @@ watches code stores and admits only the supported fixed8KiB MMC1 read
 profile. Changed code or unqualified/banked RAM interprets. Qualified views
 share device deadlines with native ROM execution and retain general bus,
 DMA, interrupt and observer fallbacks. Native saves remain ordinary SRAM.
-
-### Optional Cross-Bank Function Deduplication
-
-Banked games can opt into a conservative post-processing pass that shares
-identical generated function bodies:
-
-```toml
-[game]
-deduplicate_functions = true
-```
-
-The pass is disabled by default because its benefit depends on the game. It
-merges functions only when their generated C is byte-for-byte equal after
-normalizing the function's own symbol; bank constants, callees, mapper state,
-fallback behavior, and all other emitted code must still match. The lowest
-bank/address is retained as the shared implementation, while every original
-public function symbol remains available through a thin forwarding wrapper.
-
-Each run writes `generated/<prefix>_function_groups.json` with the proof hash,
-representative, group members, and estimated duplicate body bytes. Review this
-manifest and compare generated-source or build sizes before enabling the option
-for a game: some titles save substantially, while titles without proven groups
-may see no reduction. `[[dedup_exclude]]` can keep a member independent, and
-`[[replace_func]] scope = "group"` can replace an entire proven group. See
-[modding guide](docs/MODDING.md#shared-cross-bank-functions) for those directives and
-external replacement examples.
-
-### Function Discovery: Table-Run Scanner
-
-The recompiler discovers functions in two phases:
-
-1. **BFS from vectors**: Walk RESET/NMI/IRQ, follow JSR/JMP, discover all statically reachable functions.
-2. **Pointer table scanner**: Find dynamically-dispatched functions (enemy AI handlers, state machine callbacks) that are only reachable via indirect jumps at runtime.
-
-The table-run scanner finds pointer tables by looking for runs of 4+ consecutive 16-bit LE values in $8000-$BFFF where each target passes a deep-decode validation (7+ valid 6502 instructions without hitting an illegal opcode, or clean termination via RTS/JMP).
-
-It scans both:
-- **Switchable banks** (tables embedded in the same bank as handlers)
-- **Fixed bank → switchable** (dispatch tables in the fixed bank pointing to switchable bank handlers)
-
-This catches dispatch patterns that use indirect addressing (`(ZP),Y`, stack-based) where no direct `abs,X`/`abs,Y` code reference to the table exists.
-
-Set `NESRECOMP_LEGACY_FUNCTION_FINDER=1` to disable the newer heuristic discovery passes and fall back to the older BFS-first finder behavior for comparison runs.
-
-**Harmful vs harmless false positives**: The deep-decode check eliminates "harmful" false positives (data misidentified as code, which would generate invalid C). "Harmless" false positives (valid code in another bank's context) are accepted — they generate unused but compilable functions. Adding `data_region` entries for known data areas eliminates remaining edge cases where structured data happens to decode as 7+ valid instructions.
-
-**Expected results** (validated against Zelda with exhaustive disassembly ground truth):
-- ~80-93% recall of dispatch table targets, 0 harmful false positives
-- Remaining targets (small inline tables, direct-call-only functions) require `extra_func` entries
-
-### extra_func vs extra_label
-
-- **`extra_func`**: Creates a standalone function. Use for addresses NOT inside any existing function.
-- **`extra_label`**: Creates a secondary entry point within the parent function that contains this address. The parent emits a `_body(int _entry)` function with switch/goto dispatch. Use for addresses that fall inside existing functions (e.g., SRAM-mapped subroutines within a larger code block).
-
-This distinction is critical when importing complete disassembly function lists. Adding an address as `extra_func` when it's inside an existing function **splits that function**, breaking internal gotos and causing freezes. `extra_label` preserves the parent's control flow while making the address callable from the dispatch table.
-
-### Undocumented 6502 Opcodes
-
-The NMOS 6502 has 256 possible opcodes but only 151 are officially documented. The remaining 105 have deterministic behavior on the physical chip because the internal decode logic combines signals from multiple "official" instruction paths. NESRecomp's decoder (`cpu6502_decoder.c`) recognizes every undocumented opcode with the correct size and cycle count; the code generator emits real semantics for the ones that NES games actually use, and treats the rest as sized NOPs (the instruction stream stays byte-aligned, but side effects are lost).
-
-**Emitted with full semantics:**
-
-| Opcode | Name | Behavior |
-|--------|------|----------|
-| LAX | Load A+X | `A = X = mem`, sets N/Z. Used by *Elite*, *Super Cars*, etc. |
-| SAX | Store A&X | `mem = A & X`. No flags, no register changes. |
-| DOP / TOP (NOP*) | 2-/3-byte NOP-with-read | Performs the operand read (so `$2002` PPUSTATUS latch clears correctly) and discards the result. Immediate variants skip the operand byte without a read. |
-
-**Recognized but currently emitted as sized NOPs (skipped, side effects lost):**
-
-DCP, ISC, SLO, RLA, SRE, RRA, ANC, ALR, ARR, AXS, KIL, plus the rarely-seen
-SHX/SHY/SHA/TAS/LAS family. A game that depends on, for example, `DCP zp` to
-decrement-and-compare in one step will misbehave. None of the games currently
-in this project rely on these — when one does, fill in the missing emit logic
-in `code_generator.c` alongside LAX/SAX (the decoder already provides the
-addressing mode and operand size).
-
-**Dispatch safety:** the function finder rejects candidate function entry
-points whose first byte decodes as `MN_ILLEGAL`, so byte values in the illegal
-range that appear inside data tables don't get misidentified as code and
-executed.
 
 ## Build NESRecomp from source
 
@@ -468,8 +311,8 @@ cmake --build build/recompiler
 build/recompiler/NESRecomp <rom.nes> --game <path/to/game.toml>
 ```
 
-Game projects build the same way on macOS/Linux — from the game directory, run
-its `setup.sh` to fetch the pinned nesrecomp, then:
+Game projects build the same way on macOS/Linux. From a recursive clone of the
+game repository (or after `git submodule update --init --recursive`):
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -490,21 +333,15 @@ the game repository; generated code stays in build output.
 | Guide | Contents |
 | --- | --- |
 | [Cycle host integration](runner/cyc/PROJECTS.md) | Current game project and runtime integration |
-| [Generated C](docs/GENERATED_CODE.md) | Translation units, shared declarations and game build integration |
-| [Bank extraction](docs/EXTRACTION.md) / [dispatch patterns](docs/PATTERNS.md) | ROM analysis and verified 6502 control-flow idioms |
+| [Bank extraction](docs/EXTRACTION.md) | ROM analysis |
 | [Modding](docs/MODDING.md) / [mod packages](docs/MOD_PACKAGES.md) | Cross-bank sharing, overrides and trusted plugins |
 | [Debug protocol](docs/TCP.md) | Runtime inspection and control |
-| [Legacy interpreter bridge](docs/INTERPRETER.md) | Dispatch fallback, continuations and stack boundaries |
-| [Legacy differential co-simulation](docs/COSIM.md) | Oracle comparisons and measurement limits |
 | [Historical validation](docs/validation/README.md) | Dated audits and bring-up evidence |
 
 ## Cycle-Accurate Mode
 
-Cycle-accurate generation is the default. `--cycle-accurate` explicitly selects
-it; `--legacy` selects the retained function/frame backend. An explicit
-`[game] cycle_accurate = false` also selects legacy, and a command-line backend
-selection takes precedence over the file. A missing key uses cycle mode.
-It emits one block per
+Cycle-accurate generation is the only backend (the function/frame backend and
+its runner were removed; `--legacy` is refused). It emits one block per
 ROM instruction with every CPU cycle's bus activity spelled out, against
 NESRecomp's own cycle-accurate 6502; the fallback interpreter is generated from
 the same templates. The CPU, PPU, APU, DMAs and mappers are NESRecomp's own

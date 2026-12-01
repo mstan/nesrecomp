@@ -16,8 +16,8 @@ import tomllib
 
 
 VERSION = "0.5.0"
+# The cycle backend is the only one; build_cli.py bundles these per backend name.
 REQUIRED_HEADERS = {
-    "legacy": ("coroutine.h", "nes_runtime.h", "recomp_stack.h", "mod_function_hooks.h"),
     "cycle": ("cyc_recomp.h", "cpu6502.h", "cyc_trace.h", "cyc_hooks.h", "hw.h"),
 }
 
@@ -51,7 +51,7 @@ def _framework_include_path(backend: str) -> Path:
     bundled = root / "framework" / backend / "include"
     if bundled.is_dir():
         return bundled
-    source_tree = root / "runner" / ("cyc" if backend == "cycle" else "include")
+    source_tree = root / "runner" / "cyc"
     if source_tree.is_dir():
         return source_tree
     raise FileNotFoundError("The NESRecomp framework headers are missing.")
@@ -66,18 +66,8 @@ def _project_name(rom: Path, requested: str | None) -> str:
 
 
 def _write_project_files(output: Path, name: str, rom: Path, used_config: bool, backend: str) -> None:
-    if backend == "cycle":
-        sources = f'''file(GLOB NESRECOMP_GENERATED_SOURCES CONFIGURE_DEPENDS
+    sources = f'''file(GLOB NESRECOMP_GENERATED_SOURCES CONFIGURE_DEPENDS
     "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/{name}_cyc*.c"
-)
-'''
-    else:
-        sources = f'''set(NESRECOMP_GENERATED_SOURCES
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/{name}_full.c"
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/{name}_dispatch.c"
-)
-file(GLOB NESRECOMP_BANK_SOURCES CONFIGURE_DEPENDS
-    "${{CMAKE_CURRENT_SOURCE_DIR}}/generated/{name}_full_bank*.c"
 )
 '''
     cmake = f'''cmake_minimum_required(VERSION 3.20)
@@ -87,7 +77,6 @@ project({name}_recompiled C)
 
 add_library(nesrecomp_game STATIC
     ${{NESRECOMP_GENERATED_SOURCES}}
-    ${{NESRECOMP_BANK_SOURCES}}
 )
 target_include_directories(nesrecomp_game PRIVATE
     "${{CMAKE_CURRENT_SOURCE_DIR}}/framework/include"
@@ -227,22 +216,14 @@ def _build(args: argparse.Namespace) -> int:
         )
 
     name = _project_name(rom, args.name)
-    backend = args.backend
-    if backend is None:
-        cycle = True
-        if game:
-            with game.open("rb") as config:
-                cycle = tomllib.load(config).get("game", {}).get("cycle_accurate", True)
-            if not isinstance(cycle, bool):
-                raise ValueError("game.cycle_accurate must be true or false.")
-        backend = "cycle" if cycle else "legacy"
+    backend = "cycle"
     output.mkdir(parents=True, exist_ok=True)
     command = [
         str(_core_path()),
         str(rom),
         "--output-prefix",
         name,
-        "--cycle-accurate" if backend == "cycle" else "--legacy",
+        "--cycle-accurate",
     ]
     if game:
         command.extend(("--game", str(game)))
@@ -253,10 +234,7 @@ def _build(args: argparse.Namespace) -> int:
     if return_code:
         return return_code
 
-    expected = (output / "generated" / f"{name}_cyc.c",) if backend == "cycle" else (
-        output / "generated" / f"{name}_full.c",
-        output / "generated" / f"{name}_dispatch.c",
-    )
+    expected = (output / "generated" / f"{name}_cyc.c",)
     missing = [str(path) for path in expected if not path.is_file()]
     if missing:
         raise RuntimeError("Recompiler completed without expected output: " + ", ".join(missing))
@@ -281,11 +259,6 @@ def _parser() -> argparse.ArgumentParser:
     build.add_argument("--output", required=True, help="new folder for generated source")
     build.add_argument("--game", help="optional path to an existing game.toml")
     build.add_argument("--name", help="optional output/project name")
-    backend = build.add_mutually_exclusive_group()
-    backend.add_argument("--backend", choices=("cycle", "legacy"),
-                         help="override game.toml backend (default: cycle)")
-    backend.add_argument("--legacy", dest="backend", action="store_const", const="legacy",
-                         help="explicitly select the retained legacy backend")
     build.add_argument(
         "--force",
         action="store_true",

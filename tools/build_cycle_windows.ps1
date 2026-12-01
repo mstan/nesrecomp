@@ -53,7 +53,7 @@ if (-not $Generator -and (Test-Path -LiteralPath $cacheFile)) {
 if (-not $Generator) { $Generator='Visual Studio 17 2022' }
 if ($Jobs -lt 1) { throw 'Jobs must be positive.' }
 $configure = @('-S',$ProjectRoot,'-B',$build,'-G',$Generator,
-    "-DNESRECOMP_ROOT=$EngineRoot",'-DNESRECOMP_BACKEND=cycle',"-DNESRECOMP_ROM=$Rom",'-DNESRECOMP_ENABLE_TRACE:BOOL=OFF',
+    "-DNESRECOMP_ROOT=$EngineRoot","-DNESRECOMP_ROM=$Rom",
     "-DNESRECOMP_BUILD_PROFILE=$BuildProfile")
 # Never force a PPU implementation the caller did not ask for. Without a
 # request, clear any cached value (earlier versions of this script forced HLE

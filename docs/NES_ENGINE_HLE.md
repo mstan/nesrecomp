@@ -119,13 +119,15 @@ earlier measurement is retained as exploratory evidence only; it is not a
 pending playtest or a default-promotion candidate. Foreign compiler activity
 limits the precision of these single-pair percentages.
 
-The shared framework default is `NESRECOMP_PPU_IMPL=HLE` on every platform
-(`runner/cyc/ppu_implementation.cmake`; `ppu_implementation.h` also defaults
-`NESRECOMP_PPU_HLE` to 1 for builds that bypass CMake). A title may select
-another implementation in its own CMakeLists (SMB3 selects `FRAME` on
-Windows x64); the shared build scripts no longer override that selection and
-pass an implementation only when the caller asks (`-PpuImplementation`,
-`--ppu-impl`). `-DNESRECOMP_PPU_IMPL=LLE` is the deliberate reference build.
+(At the time of this qualification the shared default was the HLE dot machine.)
+Today the shared framework default is `NESRECOMP_PPU_IMPL=NATIVE` on every
+platform (`runner/cyc/ppu_implementation.cmake`; `ppu_implementation.h` also
+selects the native service for builds that bypass CMake), with the HLE dot
+machine as its counted fallback. A title does not select an implementation; the
+shared build scripts pass one only when the caller asks (`-PpuImplementation`,
+`--ppu-impl`). The deliberate reference build is the named LLE build,
+`-DNESRECOMP_ENGINE_PATH=lle` (LLE PPU, per-cycle APU, wait loops executed as
+instructions).
 Integration preserves the current
 master Zapper/crosshair mapping fix alongside the measured renderer code.
 
@@ -148,10 +150,12 @@ interpreter runs match all 3,200 per-frame diagnostic records on that route.
 
 ## Selected boundary and build choice
 
-Configure `NESRECOMP_PPU_IMPL=HLE` (default), `LLE` (reference) or `FRAME` in
-distinct build trees. `runner/cyc/ppu_implementation.cmake` resolves the
-definition for all consumers. Builds that bypass CMake default to HLE
-(`ppu_implementation.h`); `NESRECOMP_PPU_HLE=0` selects the LLE reference.
+Configure `NESRECOMP_PPU_IMPL=NATIVE` (default), `HLE`, `LLE` (reference) or
+`FRAME` in distinct build trees; `NESRECOMP_ENGINE_PATH=lle` is the named
+reference build that also selects LLE. `runner/cyc/ppu_implementation.cmake`
+resolves the definition for all consumers. Builds that bypass CMake default to
+NATIVE (`ppu_implementation.h`); defining `NESRECOMP_PPU_HLE` selects a dot
+machine, and `NESRECOMP_PPU_HLE=0` the LLE reference.
 The current helper uses SSE2 on its qualified x86-64 path and retains a scalar
 implementation elsewhere. The earlier SSE2-only build restriction was removed
 and Win32 IA32 scalar behavior was qualified in the October 27 package.
