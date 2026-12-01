@@ -1346,7 +1346,12 @@ picture of their own size (widescreen), view modes for the menu's View mode
 row, extra menu rows, their own config.ini `[Game]` keys, per-frame work
 (`power_on`, `frame_begin`, `frame_end`), developer command-line options and
 TCP commands. A game built with `MODS` has the launcher's Mods screen and the
-runtime menu's Mods rows ([Game mods](#game-mods)).
+runtime menu's Mods rows ([Game mods](#game-mods)). Shared host components
+are named, never listed as engine source paths:
+`nesrecomp_add_cycle_components(<target> presentation ...)` adds `presentation`
+(`cyc_presentation.c`), `voxel` (voxel renderer, screen profile and camera
+keys), `foreign_controller` (a non-NES player character) and `mod_audio`
+(sound clips and streams mixed by mods).
 
 **TCP** (`cyc_tcp.h`; `--tcp PORT`, `NESRECOMP_CYC_TCP`, or `debug.ini` beside
 the executable for port 4370): JSON over newline as in [debug protocol](../../docs/TCP.md).
