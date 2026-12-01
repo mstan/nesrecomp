@@ -283,7 +283,12 @@ endfunction()
 # plugin it names ("nesrecomp.replay-capture") is in the shared cyc_replay.c.
 # Called by nesrecomp_add_cycle_game for every title with the mod runtime.
 function(nesrecomp_cyc_stage_replay_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -296,11 +301,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"replay-capture\"
 name = \"Replay capture\"
 description = \"Records the last hour of play (inputs and checkpoints, no ROM) in the diagnostics folder beside the program. To report a bug, quit the game, then zip the newest <game>-replay-* files there together with the session .log. Turn off to stop recording; it takes effect at once.\"
@@ -377,7 +378,12 @@ endfunction()
 # default-off package. Without it the chat overlay never appears on the Mods page
 # and cannot be activated.
 function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.twitch-chat/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -390,11 +396,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"chat\"
 name = \"Twitch chat and effects\"
 description = \"Allows the separately started Twitch bridge to display chat and apply effects. Turning off clears messages and pending effects immediately. Game effects are blocked during online play.\"
