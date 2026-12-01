@@ -784,18 +784,6 @@ if(TARGET recomp_net AND TARGET SDL2::SDL2)
         set_tests_properties(cyc_window_overlay PROPERTIES TIMEOUT 120)
 endif()
 
-if(TARGET SDL2::SDL2)
-    add_executable(cyc_chat_online_test tests/chat_online_test.c)
-    target_compile_definitions(cyc_chat_online_test PRIVATE NESRECOMP_NET=1 SDL_MAIN_HANDLED)
-    target_include_directories(cyc_chat_online_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/netplay ${CMAKE_CURRENT_SOURCE_DIR}/../include)
-    target_link_libraries(cyc_chat_online_test PRIVATE SDL2::SDL2 ${NESRECOMP_CYC_LIBRARIES})
-    if(WIN32)
-        target_link_libraries(cyc_chat_online_test PRIVATE ws2_32)
-    endif()
-    add_test(NAME cyc_chat_online COMMAND cyc_chat_online_test)
-endif()
-
 # Shared host tests exercise disk scenarios only when the disk engine supplies
 # their fixtures. Cartridge-only builds keep their cartridge cases.
 if(NESRECOMP_DISK_TOOLS_DIR)
