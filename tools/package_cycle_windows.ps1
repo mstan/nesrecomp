@@ -172,7 +172,9 @@ $GameNotes
     if ($ValidateStage) { & $ValidateStage $stage @($licenses.Keys) }
 
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
-        $_.Extension -in '.nes','.fds','.rom','.sav','.srm','.state','.cycstate','.log','.dmp','.pdb' -or
+        $_.Extension -in '.nes','.fds','.qd','.rom','.sav','.srm','.fdssave','.state','.cycstate','.log','.dmp','.pdb' -or
+        # Capture files hold game code bytes (game.toml cycle_capture_file).
+        $_.Name -like 'cyc_captures*' -or
         ($_.Name -in 'rom.cfg','config.ini','keybinds.ini','debug.ini','state.toml' -and
          -not ($AuthoredModState -and $_.FullName -eq (Join-Path $stage 'mods/state.toml') -and
                    (Get-Content -LiteralPath $_.FullName -Raw) -ceq $AuthoredModState))
