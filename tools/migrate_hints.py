@@ -5,7 +5,7 @@ another, by LABEL NAME, using two WLA-DX `wlalink -S` .sym files.
 
 The problem: game.toml hints (extra function seeds, data regions, dispatch and
 bail entries, mod hooks) are raw 6502 addresses.  A different revision of the
-same game -- Metroid (Europe)/NES_PAL vs Metroid (USA)/NES_NTSC, say -- has the
+same game -- a PAL and an NTSC release, say -- has the
 same code with the same disassembly labels at DIFFERENT addresses.  Copying the
 addresses across is wrong; re-deriving them by hand is worse.  This tool does
 the only defensible thing: read the label the OLD address carries in the OLD

@@ -1,4 +1,4 @@
-"""Small compiler regression: default cycle, explicit legacy and file overrides."""
+"""Small compiler regression: cycle code is the only output; --legacy is refused."""
 import argparse, os, pathlib, subprocess, tempfile
 
 def main():
@@ -18,11 +18,11 @@ def main():
         prg[-6:] = bytes([0x00, 0x80] * 3)
         rom = root/'test.nes'
         rom.write_bytes(b'NES\x1a'+bytes([2, 1])+bytes(10)+prg+bytes(8192))
-        for name, setting, flags, cycle in [
+        for name, setting, flags, ok in [
             ('default', None, [], True),
-            ('legacy', True, ['--legacy'], False),
-            ('file-legacy', False, [], False),
-            ('override-cycle', False, ['--cycle-accurate'], True),
+            ('file-false', False, [], True),
+            ('explicit-cycle', None, ['--cycle-accurate'], True),
+            ('legacy-refused', None, ['--legacy'], False),
         ]:
             folder = root/name
             folder.mkdir()
@@ -33,9 +33,9 @@ def main():
                 command += ['--game', str(config)]
             run = subprocess.run(command, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, startupinfo=startup, creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0), timeout=20)
-            assert run.returncode == 0, run.stdout
-            assert (folder/'generated/test_cyc.c').exists() == cycle, (name, run.stdout)
-            assert (folder/'generated/test_full.c').exists() != cycle, (name, run.stdout)
+            assert (run.returncode == 0) == ok, (name, run.stdout)
+            assert (folder/'generated/test_cyc.c').exists() == ok, (name, run.stdout)
+            assert not (folder/'generated/test_full.c').exists(), (name, run.stdout)
             print('PASS', name)
 
 if __name__ == '__main__':

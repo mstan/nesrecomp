@@ -21,7 +21,8 @@ fetched (origin/master, origin/main, origin/master). Checks:
   mods       no MODS keyword (the engine gives every windowed title the Mods page)
   widescreen no title-owned widescreen package (the engine's Widescreen mod)
   zapper     no ZAPPER_PORT (the engine decides it from the cartridge database)
-  engine     no title-named code in the engine (runner/ recompiler/ common/ tools/)
+  engine     no title-named code in the engine (runner/ recompiler/ common/ tools/ of nesrecomp
+             at --engine-ref, and of fdsrecomp at --fds-ref for a disk title)
   generated  no committed top-level generated/ on the checked-out ref
 Not checked here (needs release downloads): the latest release's pins and exe strings
 (assessment scan_releases.py / release_pins.py).
@@ -117,11 +118,16 @@ def check(title, args):
                 break
     hits = []
     if prefix and len(prefix) > 3:
-        out = git(args.engine, 'grep', '-il', '-F', prefix, 'origin/master', '--', 'runner', 'recompiler', 'common', 'tools')
-        hits = [h.split(':', 1)[1] for h in (out or '').splitlines() if not re.search(r'\.(md|txt|toml|json|tsv)$', h)]
+        # The engine at the lineage pins are checked against, and for a disk
+        # title fdsrecomp too (both are engine code the title builds on).
+        repos = [(args.engine, args.engine_ref, 'nesrecomp')] + ([(args.fds, args.fds_ref, 'fdsrecomp')] if fds else [])
+        for repo, ref, name in repos:
+            out = git(repo, 'grep', '-il', '-F', prefix, ref, '--', 'runner', 'recompiler', 'common', 'tools')
+            hits += [f'{name}/' + h.split(':', 1)[1] for h in (out or '').splitlines()
+                     if not re.search(r'\.(md|txt|toml|json|tsv)$', h)]
     res['engine'] = not hits
     if hits:
-        notes['engine'] = f'{len(hits)} files name "{prefix}"'
+        notes['engine'] = f'{len(hits)} files name "{prefix}": ' + ' '.join(hits[:3])
     res['generated'] = not any(f.startswith('generated/') and f.endswith(('.c', '.h')) for f in files)
     return slug, res, notes
 

@@ -12,14 +12,8 @@ add_executable(NESRecomp
     src/main_nes.c
     src/rom_parser.c
     src/cpu6502_decoder.c
-    src/function_finder.c
-    src/code_generator.c
     src/cyc_codegen.c
-    src/function_dedup.c
-    src/annotations.c
-    src/symbol_table.c
     src/game_config.c
-    src/coverage.c
     src/toml.c
 )
 

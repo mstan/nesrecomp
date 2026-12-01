@@ -64,9 +64,7 @@ def main():
                  f'-DNESRECOMP_GAME_VERSION:STRING={version}',
                  f'-DNESRECOMP_RECOMP_UI:STRING={args.recomp_ui or root / "recomp-ui"}',
                  f'-DPython3_EXECUTABLE:FILEPATH={sys.executable}',
-                 '-DNESRECOMP_BACKEND:STRING=cycle',
-                 f'-DNESRECOMP_ROOT:PATH={args.engine_root or root / "nesrecomp"}',
-                 '-DNESRECOMP_ENABLE_TRACE:BOOL=OFF']
+                 f'-DNESRECOMP_ROOT:PATH={args.engine_root or root / "nesrecomp"}']
     if os.name == 'nt':
         cached_generator = None
         cache = build / 'CMakeCache.txt'
