@@ -173,11 +173,13 @@ modes to the menu, add menu rows, keep its own config.ini `[Game]` keys, run
 per-frame work, take developer options and add TCP commands. Headless builds
 compile it too.
 
-`MODS GAME_ID <id>` builds the mod runtime in (packages beside the executable
-in `mods/`, the launcher's Mods screen, the runtime menu's rows, mod records in
+Every windowed game has the mod runtime (packages beside the executable in
+`mods/`, the launcher's Mods screen, the runtime menu's rows, mod records in
 save states); game.toml `[[mod_function_hook]]` sites give its plugins hooks
-into the program. See [README.md, Game mods](README.md#game-mods). The
-project needs `CXX` among its languages.
+into the program. See [README.md, Game mods](README.md#game-mods). Packages
+target `GAME_ID <id>` when given, else game.toml `[game] output_prefix`, else
+the target name. `MODS` is accepted and gives a headless target the runtime.
+The runtime is C++; project.cmake enables `CXX` for windowed builds.
 
 Trusted character adapters can use `cyc_mod_set_ram_read_hook` to change a
 final RAM operand value at a specific instruction PC. The original read,
@@ -200,8 +202,7 @@ its host-side presentation and audio after loading a complete cycle save.
 
 ## Optional HD texture packs
 
-New cycle integrations add `MODS HD_PACKS GAME_ID "my-game"` to
-`nesrecomp_add_cycle_game`. The common host loads installed `[[hd_pack]]`
+New cycle integrations add `HD_PACKS` to `nesrecomp_add_cycle_game`. The common host loads installed `[[hd_pack]]`
 assets, optionally applies a verified IPS in memory, and presents the native
 PPU through the shared sampler. No game-specific HD callbacks are needed.
 See [Mod packages](../../docs/MOD_PACKAGES.md#mesen-hd-pack-features) for the
@@ -390,7 +391,7 @@ entries remain reported, and migration is never run automatically during builds.
 
 ## Optional Twitch chat package
 
-The Twitch chat overlay is opt-in per title. Add `TWITCH_CHAT` (with `MODS`) to
+The Twitch chat overlay is opt-in per title. Add `TWITCH_CHAT` to
 `nesrecomp_add_cycle_game` to stage its default-off package; without the keyword
 the package is not staged, so it never appears on the Mods page and cannot be
 activated.

@@ -24,7 +24,7 @@
 #if NESRECOMP_ENABLE_MODS
 #include "../include/mod_runtime.h"
 #ifndef CYC_MOD_GAME_ID
-#error "a cycle game built with mods defines CYC_MOD_GAME_ID (nesrecomp_add_cycle_game MODS GAME_ID)"
+#error "a cycle game built with mods defines CYC_MOD_GAME_ID (nesrecomp_add_cycle_game)"
 #endif
 #ifndef CYC_MOD_ROM_CRC32
 #error "a cycle game built with mods defines CYC_MOD_ROM_CRC32 (prepare_project.py)"

@@ -11,8 +11,12 @@ The normal default is `OFF`. Opting in compiles the package runtime and opens
 recomp-ui's compile-time Mods gate. The launcher shows Mods only after the game
 also initializes a valid provider.
 
-Cycle projects use `nesrecomp_add_cycle_game(... MODS GAME_ID "my-game")`.
-Add `HD_PACKS` to that call to provide the framework's shared HD pack plugin.
+Every windowed cycle game (`nesrecomp_add_cycle_game`) has the package runtime
+and the Mods screen with no option. Packages target its game id: `GAME_ID "my-game"`
+when the call names one, else game.toml `[game] output_prefix`, else the
+target's name (lower case, `-` for other characters); configure prints which.
+`MODS` is still accepted, and gives a headless target the runtime. Add
+`HD_PACKS` to that call to provide the framework's shared HD pack plugin.
 
 ## Mesen HD pack features
 

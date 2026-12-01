@@ -7,7 +7,7 @@ Source of truth for the format is Mesen2 `Core/NES/HdPacks/`.
 
 ## Architecture
 
-Cycle games opt in with `MODS HD_PACKS GAME_ID` in `nesrecomp_add_cycle_game`.
+Cycle games opt in with `HD_PACKS` in `nesrecomp_add_cycle_game`.
 The common host resolves a committed `[[hd_pack]]` descriptor, applies an
 optional verified IPS in memory before power-on, and loads its package assets.
 The older explicit `runner/cyc/hdpack.cmake` folder/config adapter remains

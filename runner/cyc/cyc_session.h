@@ -4,8 +4,8 @@
  *
  *   - the game's extras (cyc_host_extras.h) and its developer command-line
  *     options, parsed with the host's and applied after mods activate;
- *   - the mod package runtime (runner/include/mod_runtime.h) for a game built
- *     with nesrecomp_add_cycle_game(... MODS GAME_ID <id>): the catalog under
+ *   - the mod package runtime (runner/include/mod_runtime.h), in every
+ *     windowed game (headless: nesrecomp_add_cycle_game MODS): the catalog under
  *     <exe>/mods in the window (the launcher's Mods screen edits it), and only
  *     with --mods-root DIR headless (runs stay reproducible without it); PLAY
  *     commits the selection against the chosen image and activates the
