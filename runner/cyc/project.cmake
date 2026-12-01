@@ -146,6 +146,12 @@ function(nesrecomp_add_cycle_game target)
     if(CYC_BIOS)
         list(APPEND args --fds-bios "${CYC_BIOS}")
     endif()
+    # Regional dumps declared with nesrecomp_add_cycle_image: every program is
+    # compiled under its own prefix (multi-image build), this one as cycp0_.
+    get_property(_nes_images GLOBAL PROPERTY NESRECOMP_CYC_IMAGES)
+    if(_nes_images)
+        list(APPEND args --program-prefix cycp0_)
+    endif()
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${root}/tools/cyc/prepare_project.py" ${args}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE result
         OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -156,7 +162,20 @@ function(nesrecomp_add_cycle_game target)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         ${CYC_PROJECT_DEPENDS} "${root}/tools/cyc/prepare_project.py")
     include("${cyc_dir}/cyc.cmake")
-    add_executable(${target} ${NESRECOMP_CYC_SOURCES} ${CYC_PROJECT_SOURCES})
+    set(_nes_program_sources ${CYC_PROJECT_SOURCES})
+    set(_nes_mod_crcs "${CYC_PROJECT_MOD_CRC32}")
+    if(_nes_images)
+        _nesrecomp_cyc_add_images(${target} "${root}" "${CYC_RECOMPILER}" "${CYC_REGION}" "${_nes_images}"
+            _nes_image_sources _nes_image_launcher _nes_image_crcs)
+        list(APPEND _nes_program_sources ${_nes_image_sources})
+        list(APPEND NESRECOMP_CYC_EXTRA_ROM_SHA256 ${_nes_image_launcher})
+        list(APPEND _nes_mod_crcs ${_nes_image_crcs})
+        set_property(GLOBAL PROPERTY NESRECOMP_CYC_IMAGES "")
+    endif()
+    add_executable(${target} ${NESRECOMP_CYC_SOURCES} ${_nes_program_sources})
+    if(_nes_images)
+        target_compile_definitions(${target} PRIVATE CYC_MULTI_PROGRAM=1)
+    endif()
     if(NESRECOMP_DISK_SOURCES)
         target_compile_definitions(${target} PRIVATE NESRECOMP_HAS_FDS=1)
     endif()
@@ -321,7 +340,7 @@ function(nesrecomp_add_cycle_game target)
             "CYC_MOD_ROM_CRC32=\"${CYC_PROJECT_MOD_CRC32}\"")
         set(RECOMP_UI_ENABLE_MODS ON)
         # "Replay capture" (default on) for every title with mods: cyc_replay.h.
-        nesrecomp_cyc_stage_replay_package(${target} "${CYC_GAME_ID}" "${CYC_PROJECT_MOD_CRC32}")
+        nesrecomp_cyc_stage_replay_package(${target} "${CYC_GAME_ID}" "${_nes_mod_crcs}")
     endif()
     if(CYC_HD_PACKS)
         if(NOT _nes_mods)
@@ -334,7 +353,7 @@ function(nesrecomp_add_cycle_game target)
         nesrecomp_cyc_enable_sdl(${target})
         get_target_property(_chat_sdl ${target} NESRECOMP_CYC_SDL)
         if(CYC_TWITCH_CHAT AND _nes_mods AND _chat_sdl)
-            nesrecomp_cyc_stage_chat_package(${target} "${CYC_GAME_ID}" "${CYC_PROJECT_MOD_CRC32}")
+            nesrecomp_cyc_stage_chat_package(${target} "${CYC_GAME_ID}" "${_nes_mod_crcs}")
         endif()
         if(NESRECOMP_CYC_RECOMP_UI_ROOT AND NOT CYC_NO_RECOMP_UI)
             set(boxart "")
@@ -415,4 +434,164 @@ function(nesrecomp_add_cycle_components target)
         endif()
     endforeach()
     target_include_directories(${target} PRIVATE "${root}/runner/include")
+endfunction()
+
+# Regional dumps of one game in one executable (PAL and NTSC, revisions):
+#   nesrecomp_add_cycle_image(NAME <name> ROM <image> [GAME_CONFIG <toml>]
+#       [SEED_FILE <file>] [CAPTURE_FILE <file>] [REGION NTSC|PAL])
+# before nesrecomp_add_cycle_game, whose ROM is the primary image. Every image
+# gets its own compiled program; the player picks the ROM in the launcher, the
+# host runs the program compiled from it (cyc_native_program_select) with that
+# image's region, and mods target every image's identity. An image whose ROM
+# is not supplied is left out: a build carries the dumps it was given.
+function(nesrecomp_add_cycle_image)
+    cmake_parse_arguments(IMG "" "NAME;ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;REGION" "" ${ARGN})
+    if(IMG_UNPARSED_ARGUMENTS OR NOT IMG_NAME MATCHES "^[a-z0-9_]+$")
+        message(FATAL_ERROR "nesrecomp_add_cycle_image: NAME (a-z, 0-9, _) is required; unknown arguments: ${IMG_UNPARSED_ARGUMENTS}")
+    endif()
+    if(IMG_REGION AND NOT IMG_REGION MATCHES "^(NTSC|PAL)$")
+        message(FATAL_ERROR "nesrecomp_add_cycle_image(${IMG_NAME}): REGION must be NTSC or PAL")
+    endif()
+    if(NOT IMG_ROM OR NOT EXISTS "${IMG_ROM}")
+        message(STATUS "image ${IMG_NAME}: not supplied (${IMG_ROM}); this build leaves it out")
+        return()
+    endif()
+    set_property(GLOBAL APPEND PROPERTY NESRECOMP_CYC_IMAGES "${IMG_NAME}")
+    foreach(key ROM GAME_CONFIG SEED_FILE CAPTURE_FILE REGION)
+        set(value "${IMG_${key}}")
+        if(value AND NOT key STREQUAL "REGION")
+            get_filename_component(value "${value}" ABSOLUTE)
+        endif()
+        set_property(GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${IMG_NAME}_${key} "${value}")
+    endforeach()
+endfunction()
+
+function(_nesrecomp_cyc_region_value region out)
+    if(region STREQUAL "NTSC")
+        set(${out} 0 PARENT_SCOPE)
+    elseif(region STREQUAL "PAL")
+        set(${out} 1 PARENT_SCOPE)
+    else()
+        set(${out} -1 PARENT_SCOPE)
+    endif()
+endfunction()
+
+# One image's program (its own scope: sources.cmake sets the CYC_PROJECT_* names).
+function(_nesrecomp_cyc_prepare_image target root recompiler name index out_sources out_launcher out_crc)
+    foreach(key ROM GAME_CONFIG SEED_FILE CAPTURE_FILE)
+        get_property(${key} GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${name}_${key})
+    endforeach()
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/cycle-${target}-${name}")
+    set(args --rom "${ROM}" --recompiler "${recompiler}" --out "${dir}" --program-prefix cycp${index}_)
+    if(GAME_CONFIG)
+        list(APPEND args --game "${GAME_CONFIG}")
+    endif()
+    if(SEED_FILE)
+        list(APPEND args --seeds "${SEED_FILE}")
+    endif()
+    if(CAPTURE_FILE)
+        list(APPEND args --captures "${CAPTURE_FILE}")
+    endif()
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${root}/tools/cyc/prepare_project.py" ${args}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RESULT_VARIABLE result
+        OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "Cycle code generation for image ${name} failed (${result}):\n${output}\n${error}")
+    endif()
+    include("${dir}/sources.cmake")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CYC_PROJECT_DEPENDS})
+    message(STATUS "${target}: image ${name}, ROM SHA256 ${CYC_PROJECT_ROM_SHA256}, image identity ${CYC_PROJECT_MOD_CRC32}")
+    set(${out_sources} ${CYC_PROJECT_SOURCES} PARENT_SCOPE)
+    set(${out_launcher} "${CYC_PROJECT_LAUNCHER_SHA256}" PARENT_SCOPE)
+    set(${out_crc} "${CYC_PROJECT_MOD_CRC32}" PARENT_SCOPE)
+endfunction()
+
+# Every declared image's program plus the table the host selects from
+# (cyc_recomp.h CycNativeProgram); the primary image is program 0.
+function(_nesrecomp_cyc_add_images target root recompiler primary_region images out_sources out_launcher out_crcs)
+    set(sources "")
+    set(launcher "")
+    set(crcs "")
+    set(entries "")
+    set(table "")
+    _nesrecomp_cyc_region_value("${primary_region}" region)
+    set(programs "primary|${region}")
+    set(index 1)
+    foreach(name IN LISTS images)
+        _nesrecomp_cyc_prepare_image(${target} "${root}" "${recompiler}" ${name} ${index} image_sources image_launcher image_crc)
+        list(APPEND sources ${image_sources})
+        list(APPEND launcher "${image_launcher}")
+        list(APPEND crcs "${image_crc}")
+        get_property(image_region GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${name}_REGION)
+        _nesrecomp_cyc_region_value("${image_region}" region)
+        list(APPEND programs "${name}|${region}")
+        math(EXPR index "${index} + 1")
+    endforeach()
+    set(index 0)
+    foreach(program IN LISTS programs)
+        string(REPLACE "|" ";" fields "${program}")
+        list(GET fields 0 name)
+        list(GET fields 1 region)
+        set(p "cycp${index}_")
+        string(APPEND entries "
+extern const char *${p}native_program_name, *${p}native_display_name;
+extern const uint32_t ${p}native_prg_hash, ${p}native_cart_hash, ${p}native_fds_bios_crc32;
+extern const uint16_t ${p}native_observed_reads[];
+extern const unsigned ${p}native_observed_read_count;
+extern const char *${p}native_fds_bios_path, *${p}native_fds_image_path, *${p}native_fds_hle;
+extern const uint8_t ${p}native_console;
+bool ${p}native_has(uint16_t addr);
+bool ${p}native_prg_guard_available(void);
+bool ${p}native_prg_code_byte(uint32_t offset);
+void ${p}native_run(void);
+extern const CycRamView *const ${p}native_ram_views[];
+extern const uint32_t ${p}native_ram_view_count;
+extern const CycHookSite ${p}native_hook_sites[];
+extern const uint32_t ${p}native_hook_site_count;
+static const CycNativeProgram program${index} = {
+    \"${name}\", ${region}, &${p}native_program_name, &${p}native_display_name,
+    &${p}native_prg_hash, &${p}native_cart_hash, &${p}native_fds_bios_crc32,
+    ${p}native_observed_reads, &${p}native_observed_read_count,
+    &${p}native_fds_bios_path, &${p}native_fds_image_path, &${p}native_fds_hle, &${p}native_console,
+    ${p}native_has, GUARD(${p}native_prg_guard_available), ${p}native_prg_code_byte, ${p}native_run,
+    ${p}native_ram_views, &${p}native_ram_view_count, ${p}native_hook_sites, &${p}native_hook_site_count,
+};
+")
+        string(APPEND table "&program${index}, ")
+        math(EXPR index "${index} + 1")
+    endforeach()
+    set(file "${CMAKE_CURRENT_BINARY_DIR}/cycle-${target}-programs.c")
+    set(content "/* Generated by runner/cyc/project.cmake: the programs of a multi-image build. */
+#include <stdbool.h>
+#include <stdint.h>
+#include \"cyc_recomp.h\"
+#if NESRECOMP_NATIVE_PRG_GUARDS
+#define GUARD(fn) fn
+#else
+#define GUARD(fn) 0
+#endif
+${entries}
+const CycNativeProgram *const cyc_native_programs[] = { ${table}};
+const unsigned cyc_native_program_count = ${index}u;
+const CycNativeProgram *cyc_native_program = &program0;
+bool cyc_native_program_select(uint32_t prg_hash) {
+    for (unsigned i = 0; i < cyc_native_program_count; ++i)
+        if (*cyc_native_programs[i]->prg_hash == prg_hash) {
+            cyc_native_program = cyc_native_programs[i];
+            return true;
+        }
+    return false;
+}
+")
+    set(old "")
+    if(EXISTS "${file}")
+        file(READ "${file}" old)
+    endif()
+    if(NOT old STREQUAL content)
+        file(WRITE "${file}" "${content}")
+    endif()
+    message(STATUS "${target}: multi-image build, programs (name|region): ${programs}")
+    set(${out_sources} "${file}" ${sources} PARENT_SCOPE)
+    set(${out_launcher} ${launcher} PARENT_SCOPE)
+    set(${out_crcs} ${crcs} PARENT_SCOPE)
 endfunction()

@@ -1353,6 +1353,16 @@ are named, never listed as engine source paths:
 keys), `foreign_controller` (a non-NES player character) and `mod_audio`
 (sound clips and streams mixed by mods).
 
+**Regional dumps in one game** (PAL and NTSC): `nesrecomp_add_cycle_image(NAME
+eu ROM <image> GAME_CONFIG <toml> SEED_FILE <seeds> REGION PAL)` before
+`nesrecomp_add_cycle_game`, whose ROM is the primary image. Each image gets
+its own compiled program under its own symbol prefix
+(`prepare_project.py --program-prefix`); the launcher accepts every image, the
+host runs the program compiled from the image the player picked
+(`cyc_native_program_select`, `cyc_recomp.h` `CycNativeProgram`) with that
+image's region timing, and the engine's packages target every image. An image
+whose ROM is not supplied is left out of that build.
+
 **TCP** (`cyc_tcp.h`; `--tcp PORT`, `NESRECOMP_CYC_TCP`, or `debug.ini` beside
 the executable for port 4370): JSON over newline as in [debug protocol](../../docs/TCP.md).
 `key` and `pad` (an SDL virtual controller) hold input through the bindings,
