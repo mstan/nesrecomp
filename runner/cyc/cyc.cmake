@@ -260,7 +260,7 @@ endfunction()
 # game id and image identity, so it is generated next to the executable at
 # build-system generation time instead of being kept in every game; the trusted
 # plugin it names ("nesrecomp.replay-capture") is in the shared cyc_replay.c.
-# Called by nesrecomp_add_cycle_game(... MODS) for every mods title.
+# Called by nesrecomp_add_cycle_game for every title with the mod runtime.
 function(nesrecomp_cyc_stage_replay_package target game_id rom_crc32)
     string(TOLOWER "${rom_crc32}" crc)
     file(GENERATE
@@ -292,7 +292,7 @@ id = \"nesrecomp.replay-capture\"
 ")
 endfunction()
 
-# Opt-in: only a title that passes TWITCH_CHAT (with MODS) stages this content-free,
+# Opt-in: only a title that passes TWITCH_CHAT stages this content-free,
 # default-off package. Without it the chat overlay never appears on the Mods page
 # and cannot be activated.
 function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)

@@ -14,7 +14,7 @@ so on. There are two parts:
 
 ## Running it
 
-Build the title with `nesrecomp_add_cycle_game(... MODS GAME_ID ...)` and
+Build the title with `nesrecomp_add_cycle_game(... TWITCH_CHAT)` and
 enable **Twitch chat and effects** in its Mods catalog. The feature defaults
 OFF. Turning it off hides and clears chat, discards pending input/RAM effects,
 and refuses new chat/effect requests. The TCP `show` option only controls the

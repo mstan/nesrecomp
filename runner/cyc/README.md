@@ -1474,8 +1474,9 @@ that capture is presentation only, so save states load with it on or off
 (`cyc_render_background` reports false until a frame completes after enabling it
 or loading a state without it).
 
-**Runtime.** `nesrecomp_add_cycle_game(... MODS GAME_ID <id>)` builds the mod
-runtime in (the catalog is `mods/` beside the executable; headless
+**Runtime.** Every windowed `nesrecomp_add_cycle_game` builds the mod runtime
+in (`MODS` gives a headless target it; the game id is `GAME_ID <id>`, else
+game.toml `[game] output_prefix`, else the target name) (the catalog is `mods/` beside the executable; headless
 `--mods-root DIR`): the launcher's Mods screen, the runtime menu's rows for
 each installed feature and its options (applied at once), activation plugins
 and reset callbacks at start, and mod records in save states. A game's

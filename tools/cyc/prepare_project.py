@@ -62,6 +62,15 @@ def mod_identity(path):
     return '%08x' % zlib.crc32(data[skip:])
 
 
+def default_game_id(config):
+    """The game id mod packages target when nesrecomp_add_cycle_game gives no
+    GAME_ID: game.toml [game] output_prefix as a lower-case slug ('' when the
+    title has none; project.cmake then uses the target's name)."""
+    prefix = str(config.get('game', {}).get('output_prefix', ''))
+    slug = ''.join(c if c.isascii() and c.isalnum() else '-' for c in prefix.lower())
+    return '-'.join(part for part in slug.split('-') if part)
+
+
 def native_interval_board(path, fds):
     """Build native device intervals in for every board, region and medium.
 
@@ -93,6 +102,7 @@ def main():
     game = args.game.resolve() if args.game else None
     seeds = args.seeds.resolve() if args.seeds else None
     captures = args.captures.resolve() if args.captures else None
+    config = {}
     if game:
         dependencies.append(game)
         config = tomllib.loads(game.read_text(encoding='utf-8'))
@@ -157,6 +167,8 @@ def main():
                          ('CYC_PROJECT_LAUNCHER_SHA256', [launcher_digest(rom)]),
                          ('CYC_PROJECT_NATIVE_INTERVALS', [native_interval_board(rom, fds)]),
                          ('CYC_PROJECT_MOD_CRC32', [mod_identity(rom)]),
+                         # The game id mod packages target when the title names none.
+                         ('CYC_PROJECT_GAME_ID', [default_game_id(config)]),
                          # Release checks (tools/check_embedded_data.py) read these.
                          ('CYC_PROJECT_FDS_BIOS', [bios] if fds else []),
                          ('CYC_PROJECT_CODE_MAP', sorted((folder / 'generated').glob('game_cyc_code.txt')))]:
