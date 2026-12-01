@@ -191,7 +191,7 @@ function(nesrecomp_cyc_enable_sdl target)
     endif()
     target_sources(${target} PRIVATE ${NESRECOMP_CYC_DIR}/cyc_sdl.c ${NESRECOMP_CYC_DIR}/cyc_input.c
         ${NESRECOMP_CYC_DIR}/cyc_settings.c ${NESRECOMP_CYC_DIR}/cyc_tcp.c
-        ${NESRECOMP_CYC_DIR}/cyc_affinity.c
+        ${NESRECOMP_CYC_DIR}/cyc_chat.c ${NESRECOMP_CYC_DIR}/cyc_affinity.c
         ${NESRECOMP_CYC_DIR}/cyc_shader.c)
     target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
     if(WIN32)
@@ -286,5 +286,39 @@ default_enabled = true
 [[plugin]]
 feature = \"replay-capture\"
 id = \"nesrecomp.replay-capture\"
+")
+endfunction()
+
+# Opt-in: only a title that passes TWITCH_CHAT (with MODS) stages this content-free,
+# default-off package. Without it the chat overlay never appears on the Mods page
+# and cannot be activated.
+function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
+    string(TOLOWER "${rom_crc32}" crc)
+    file(GENERATE
+        OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.twitch-chat/1.0.0/manifest.toml"
+        CONTENT "format_version = 1
+id = \"nesrecomp.twitch-chat\"
+version = \"1.0.0\"
+name = \"Twitch Chat\"
+author = \"NESRecomp\"
+description = \"Optional Twitch chat overlay and chat-driven game effects.\"
+license = \"MIT\"
+resolver = \"declarative\"
+save_compatibility = \"stock\"
+
+[[target]]
+game_id = \"${game_id}\"
+rom_crc32 = \"${crc}\"
+
+[[feature]]
+id = \"chat\"
+name = \"Twitch chat and effects\"
+description = \"Allows the separately started Twitch bridge to display chat and apply effects. Turning off clears messages and pending effects immediately. Game effects are blocked during online play.\"
+group = \"Streaming\"
+default_enabled = false
+
+[[plugin]]
+feature = \"chat\"
+id = \"nesrecomp.twitch-chat\"
 ")
 endfunction()

@@ -387,3 +387,10 @@ The shared `dbg.py` preserves the JSON-lines debug CLI and accepts `--host`,
 and mapper before generation. `migrate_hints.py` migrates explicitly supplied
 revision symbols and optional original-image spans; unresolved and ambiguous
 entries remain reported, and migration is never run automatically during builds.
+
+## Optional Twitch chat package
+
+The Twitch chat overlay is opt-in per title. Add `TWITCH_CHAT` (with `MODS`) to
+`nesrecomp_add_cycle_game` to stage its default-off package; without the keyword
+the package is not staged, so it never appears on the Mods page and cannot be
+activated.
