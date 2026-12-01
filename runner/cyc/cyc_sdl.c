@@ -1228,6 +1228,18 @@ static void zapper_window_point(int wx, int wy, int *x, int *y, int *px, int *py
     else { *x = (int)lx; *y = (int)ly; }
 }
 
+/* The OS pointer is hidden exactly while the host draws its Zapper crosshair
+ * (present_frame) and the window has input focus; any other time it shows,
+ * since with Crosshair off the pointer is the only aim reference. A state
+ * change, not a call per frame. */
+static bool s_pointer_hidden;
+static void pointer_hidden(bool hide)
+{
+    if (hide == s_pointer_hidden) return;
+    s_pointer_hidden = hide;
+    SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
+}
+
 static void zapper_mouse_frame(void)
 {
     CycZapperState gun;
@@ -1542,7 +1554,9 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     int aim_x = -1, aim_y = -1;
     if (gun.port && !s_zapper_override) aim_x = s_aim_x, aim_y = s_aim_y;
     else if (gun.port && gun.x >= 0) aim_x = gun.x + picture_native_origin(w), aim_y = gun.y;
-    if (gun.port && s_set.zapper_crosshair && aim_x >= 0 && aim_x < w && !menu_open()) {
+    const bool crosshair = gun.port && s_set.zapper_crosshair && aim_x >= 0 && aim_x < w && !menu_open();
+    pointer_hidden(crosshair && (SDL_GetWindowFlags(s_win) & SDL_WINDOW_INPUT_FOCUS));
+    if (crosshair) {
         int x = aim_x, y = aim_y;
         SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
         SDL_Rect back = {x - 5, y - 1, 11, 3}; SDL_RenderFillRect(s_ren, &back);
@@ -1925,6 +1939,10 @@ int cyc_sdl_main(const char *title_in, int scale)
                 cyc_hd_gpu_destroy(s_hd_gpu,ev.type==SDL_RENDER_DEVICE_RESET);
                 s_hd_gpu=NULL;s_hd_gpu_tried=s_gpu_picture=false;
 #endif
+            }
+            else if (ev.type == SDL_WINDOWEVENT && (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                                                    ev.window.event == SDL_WINDOWEVENT_LEAVE)) {
+                pointer_hidden(false);   /* the next drawn crosshair hides it again */
             }
             else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                 int ow = 0, oh = 0;
@@ -2313,6 +2331,7 @@ int cyc_sdl_main(const char *title_in, int scale)
     cyc_hd_gpu_destroy(s_hd_gpu,false);s_hd_gpu=NULL;
 #endif
     cyc_shader_destroy(s_shader,false);s_shader=NULL;s_shader_tried=false;
+    pointer_hidden(false);   /* the launcher and the desktop get the pointer back */
     SDL_DestroyTexture(s_tex);
     SDL_DestroyRenderer(s_ren);
     SDL_DestroyWindow(s_win);

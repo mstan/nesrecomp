@@ -71,6 +71,27 @@ def default_game_id(config):
     return '-'.join(part for part in slug.split('-') if part)
 
 
+KNOWN_DEVICES = Path(__file__).resolve().parent / 'known_devices.tsv'
+
+
+def input_device(path, fds):
+    """The cartridge database's input device for this dump (tools/cyc/known_devices.tsv,
+    from the pinned MesenNesDB.txt): the NES 2.0 default expansion device number, or ''
+    when the database has none (standard controllers, an unknown dump, a disk image).
+    Keyed by the CRC-32 of PRG+CHR: the payload after the iNES header and any trainer."""
+    if fds:
+        return ''
+    data = path.read_bytes()
+    if len(data) < 16 or data[:4] != b'NES\x1a':
+        return ''
+    payload = data[16 + (512 if data[6] & 4 else 0):]
+    crc = '%08X' % zlib.crc32(payload)
+    for line in KNOWN_DEVICES.read_text(encoding='utf-8').splitlines():
+        if line.startswith(crc + '\t'):
+            return line.split('\t')[1]
+    return ''
+
+
 def native_interval_board(path, fds):
     """Build native device intervals in for every board, region and medium.
 
@@ -162,13 +183,15 @@ def main():
             raise RuntimeError(f'NESRecomp produced no cycle sources; see {log}')
         stamp.write_text(json.dumps({p.name: digest(p) for p in sources}), encoding='utf-8', newline='\n')
     manifest = ''
-    for name, values in [('CYC_PROJECT_SOURCES', sources), ('CYC_PROJECT_DEPENDS', dependencies),
+    for name, values in [('CYC_PROJECT_SOURCES', sources), ('CYC_PROJECT_DEPENDS', dependencies + [KNOWN_DEVICES]),
                          ('CYC_PROJECT_ROM', [rom]), ('CYC_PROJECT_ROM_SHA256', [digest(rom)]),
                          ('CYC_PROJECT_LAUNCHER_SHA256', [launcher_digest(rom)]),
                          ('CYC_PROJECT_NATIVE_INTERVALS', [native_interval_board(rom, fds)]),
                          ('CYC_PROJECT_MOD_CRC32', [mod_identity(rom)]),
                          # The game id mod packages target when the title names none.
                          ('CYC_PROJECT_GAME_ID', [default_game_id(config)]),
+                         # Accessories decided at build time (project.cmake).
+                         ('CYC_PROJECT_INPUT_DEVICE', [input_device(rom, fds)]),
                          # Release checks (tools/check_embedded_data.py) read these.
                          ('CYC_PROJECT_FDS_BIOS', [bios] if fds else []),
                          ('CYC_PROJECT_CODE_MAP', sorted((folder / 'generated').glob('game_cyc_code.txt')))]:

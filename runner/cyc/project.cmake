@@ -231,11 +231,59 @@ function(nesrecomp_add_cycle_game target)
             message(FATAL_ERROR "REGION must be NTSC or PAL")
         endif()
     endif()
+    # Accessories are decided at build time: the game's own code first, then the
+    # engine's cartridge database (tools/cyc/known_devices.tsv, from the pinned
+    # MesenNesDB.txt), and an explicit keyword overrides both.
+    #  - Zapper: reading the light-gun bits of $4017 (D3 light, D4 trigger) is
+    #    not proof of a Zapper (the Power Pad, Arkanoid's Vaus and the Family
+    #    Trainer read the same bits), so the code is not used; the database's
+    #    NES 2.0 input device 8 (Zapper on $4017) puts it on port 2.
+    #  - Players: 1 or 2 standard controllers cannot be told apart from the code
+    #    or the database, and the four-player adapters (devices 2 and 3) have no
+    #    emulation in the engine; PLAYERS decides, else the engine's 2.
+    set(_nes_accessories "")
+    set(_nes_db_device "${CYC_PROJECT_INPUT_DEVICE}")
     if(CYC_ZAPPER_PORT)
         if(NOT CYC_ZAPPER_PORT MATCHES "^[12]$")
             message(FATAL_ERROR "ZAPPER_PORT must be 1 or 2")
         endif()
-        target_compile_definitions(${target} PRIVATE CYC_GAME_ZAPPER_PORT=${CYC_ZAPPER_PORT})
+        set(_nes_zapper "${CYC_ZAPPER_PORT}")
+        set(_nes_zapper_from "ZAPPER_PORT")
+    elseif(_nes_db_device STREQUAL "8")
+        set(_nes_zapper 2)
+        set(_nes_zapper_from "cartridge database (input device 8, Zapper on $4017)")
+    else()
+        set(_nes_zapper "")
+        set(_nes_zapper_from "none (cartridge database input device: ${_nes_db_device})")
+        if(NOT _nes_db_device)
+            set(_nes_zapper_from "none (standard controllers or not in the cartridge database)")
+        elseif(_nes_db_device MATCHES "^(7|9)$")
+            # A Vs. System Zapper or two Zappers: one Zapper port is all the host has.
+            message(WARNING "${target}: the cartridge database names input device ${_nes_db_device} "
+                            "(Vs. Zapper / two Zappers), which the engine cannot attach; pass ZAPPER_PORT to choose a port")
+        endif()
+    endif()
+    if(_nes_zapper)
+        target_compile_definitions(${target} PRIVATE CYC_GAME_ZAPPER_PORT=${_nes_zapper})
+    endif()
+    set(_nes_players "${CYC_PLAYERS}")
+    if(CYC_PLAYERS)
+        set(_nes_players_from "PLAYERS")
+    else()
+        set(_nes_players 2)
+        set(_nes_players_from "engine default (not detectable; PLAYERS overrides)")
+    endif()
+    set_property(TARGET ${target} PROPERTY NESRECOMP_ZAPPER_PORT "${_nes_zapper}")
+    string(CONCAT _nes_accessories
+        "# Accessories decided at configure time (runner/cyc/project.cmake)\n"
+        "zapper_port=${_nes_zapper}\nzapper_source=${_nes_zapper_from}\n"
+        "players=${_nes_players}\nplayers_source=${_nes_players_from}\n"
+        "database_input_device=${_nes_db_device}\n")
+    file(WRITE "${project_dir}/accessories.txt" "${_nes_accessories}")
+    if(_nes_zapper)
+        message(STATUS "${target}: Zapper on port ${_nes_zapper} from ${_nes_zapper_from}")
+    else()
+        message(STATUS "${target}: no Zapper: ${_nes_zapper_from}")
     endif()
     # The mod package runtime (runner/include/mod_runtime.h, docs/MOD_PACKAGES.md)
     # is in every windowed game: the launcher's Mods screen, the runtime menu's
