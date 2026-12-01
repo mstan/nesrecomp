@@ -36,7 +36,7 @@
  * kind selects the dispatch shape:
  *   TRAMP_SIMPLE (0): inline order [bank, lo, hi]; a single bank-switch fn
  *     (bs_fn_addr) switches one 16KB window, target called, window restored.
- *     This is the Faxanadu $F859 / MMC1 shape.
+ *     This is the common MMC1 bank-call trampoline shape.
  *   TRAMP_MMC3_REGION (1): inline order [lo, hi, bank]; the target's hi byte
  *     selects an MMC3 8KB window — $80-$9F → R6 ($8000, bs_fn_8000/bank_save_8000),
  *     $A0-$BF → R7 ($A000, bs_fn_a000/bank_save_a000), else no switch (fixed/RAM).
@@ -247,7 +247,7 @@ typedef struct {
 } IndirectContinuation;
 
 typedef struct {
-    char            output_prefix[64];  /* e.g. "faxanadu" → generated/faxanadu_full.c */
+    char            output_prefix[64];  /* e.g. "game" -> generated/game_cyc.c */
     char            annotations_path[512]; /* override for annotations.csv */
     char            symbol_file[512]; /* optional .sym file for readable codegen comments */
 

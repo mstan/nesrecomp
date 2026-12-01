@@ -1,5 +1,6 @@
 #include "mod_runtime.h"
 #include <recomp_mod/archive.hpp>
+#include <recomp_mod/sha256.h>
 
 #include "crc32.h"
 
@@ -32,6 +33,7 @@
 namespace fs = std::filesystem;
 
 namespace NESRecomp {
+bool mod_runtime_commit_plan(const fs::path& rom_path, std::string* error, bool persist);
 namespace {
 
 constexpr uint64_t kMaxArchiveBytes = 256ull * 1024ull * 1024ull;
@@ -220,6 +222,24 @@ std::vector<NESModActivationCallback>& reset_callbacks() {
     return value;
 }
 
+/* Trusted plugins that cannot run in an online session (state outside the
+ * rollback machine, local timing): plugin id -> why. A feature that selects
+ * one is left out of online sessions, never refused (mod_runtime.h). */
+std::map<std::string, std::string>& local_only_plugins() {
+    static std::map<std::string, std::string> value;
+    return value;
+}
+
+bool feature_local_only(const Feature& feature, std::string* why) {
+    for (const PluginRef& plugin : feature.plugins) {
+        const auto it = local_only_plugins().find(plugin.id);
+        if (it == local_only_plugins().end()) continue;
+        if (why) *why = it->second;
+        return true;
+    }
+    return false;
+}
+
 struct Runtime {
     fs::path root;
     std::string game_id;
@@ -248,6 +268,15 @@ struct Runtime {
     std::string error;
     bool initialized = false;
     bool commit_succeeded = false;
+    /* Netplay: the effective set of the last successful commit (its identity
+     * is computed on demand), per-package content digests keyed id@version
+     * (cleared by scan), and the player's own selection while a host's set is
+     * adopted for one session. */
+    std::string committed_set;
+    std::string left_out;   /* features the last online commit left out, for the player */
+    std::map<std::string, std::string> content_digests;
+    bool temporary_selection = false;
+    std::map<std::string, PackageSelection> offline_selections;
 };
 
 Runtime& state() {
@@ -1292,6 +1321,7 @@ bool snapshot_committed_external_rom_paths(Runtime& runtime,
 
 bool scan(Runtime& runtime, std::string* error) {
     runtime.packages.clear();
+    runtime.content_digests.clear();
     const fs::path packages_root = runtime.root / "packages";
     std::error_code ec;
     fs::create_directories(packages_root, ec);
@@ -2208,7 +2238,7 @@ ResourceVerdict verify_hd_source(Runtime& runtime, const Package& package,
 bool install_archive(Runtime& runtime, const fs::path& archive,
                      std::string* installed_id,
                      std::string* installed_version,
-                     std::string* error) {
+                     std::string* error, bool replace = false) {
     if (archive.extension() != ".nesmod") {
         set_error(error, "NES mod archives must use the .nesmod extension");
         return false;
@@ -2247,18 +2277,38 @@ bool install_archive(Runtime& runtime, const fs::path& archive,
     }
     const fs::path destination =
         runtime.root / "packages" / package.id / package.version;
+    /* A netplay transfer whose digest the host vouched for replaces a stale
+     * copy of the same version; a file the player drops in never does. */
+    fs::path displaced;
     if (fs::exists(destination)) {
-        cleanup();
-        set_error(error, package.id + " " + package.version +
-                         " is already installed");
-        return false;
+        if (!replace) {
+            cleanup();
+            set_error(error, package.id + " " + package.version +
+                             " is already installed");
+            return false;
+        }
+        displaced = runtime.root / (".replaced-" + std::to_string(nonce));
+        fs::rename(destination, displaced, ec);
+        if (ec) {
+            cleanup();
+            set_error(error, "cannot replace the installed package: " + ec.message());
+            return false;
+        }
     }
     fs::create_directories(destination.parent_path(), ec);
     if (!ec) fs::rename(staging, destination, ec);
     if (ec) {
         cleanup();
+        if (!displaced.empty()) {
+            std::error_code ignored;
+            fs::rename(displaced, destination, ignored);
+        }
         set_error(error, "cannot publish installed package: " + ec.message());
         return false;
+    }
+    if (!displaced.empty()) {
+        std::error_code ignored;
+        fs::remove_all(displaced, ignored);
     }
     if (installed_id) *installed_id = package.id;
     if (installed_version) *installed_version = package.version;
@@ -2292,6 +2342,189 @@ bool crc32_file(const fs::path& path, std::string& out,
     std::snprintf(digest, sizeof(digest), "%08x",
                   crc32_compute(bytes.data() + skip, bytes.size() - skip));
     out = digest;
+    return true;
+}
+
+/* ---- mods in netplay (mod_runtime.h "mods in netplay") ---------------- */
+
+/* The packages a selection can run, in id order (a std::map). */
+std::vector<const Package*> catalog_packages(Runtime& runtime) {
+    std::vector<const Package*> result;
+    for (const auto& entry : runtime.packages) {
+        const Package* package = selected_package(runtime, entry.first);
+        if (!package) continue;
+#if defined(CYC_MULTI_IMAGE)
+        if (!target_matches(*package, runtime)) continue;
+#endif
+        result.push_back(package);
+    }
+    return result;
+}
+
+/* The set an online session runs: one line per enabled feature, options
+ * sorted by id, "(none)\n" if empty. Every enabled feature counts (peers run
+ * the same build, so the engine's and the title's own packages are the same
+ * bytes on both) except a local-only one, which online sessions leave out. */
+std::string effective_set_text(Runtime& runtime) {
+    std::string text;
+    for (const Package* package : catalog_packages(runtime)) {
+        for (const Feature& feature : package->features) {
+            if (!feature_enabled(runtime, *package, feature)) continue;
+            if (feature_local_only(feature, nullptr)) continue;
+            text += package->id + "@" + package->version + "/" + feature.id;
+            std::map<std::string, std::string> options;
+            for (const Option& option : package->options)
+                if (option.feature_id == feature.id)
+                    options[option.id] = option_value(runtime, *package, feature, option);
+            for (const auto& [id, value] : options) text += " " + id + "=" + value;
+            text += "\n";
+        }
+    }
+    return text.empty() ? std::string("(none)\n") : text;
+}
+
+std::string hex32(const uint8_t digest[32]) {
+    static const char* kHex = "0123456789abcdef";
+    std::string s;
+    for (int i = 0; i < 32; ++i) {
+        s.push_back(kHex[digest[i] >> 4]);
+        s.push_back(kHex[digest[i] & 0xF]);
+    }
+    return s;
+}
+
+/* SHA-256 over a package's files in sorted path order (path, size, bytes):
+ * what two peers holding "the same" id@version must actually share. */
+bool content_digest(Runtime& runtime, const Package& package, std::string& out) {
+    const std::string key = package.id + "@" + package.version;
+    const auto hit = runtime.content_digests.find(key);
+    if (hit != runtime.content_digests.end()) { out = hit->second; return !out.empty(); }
+    runtime.content_digests[key] = std::string();
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (fs::recursive_directory_iterator it(package.root, ec), end; it != end; it.increment(ec)) {
+        if (ec) return false;
+        if (it->is_regular_file(ec)) files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    rmod_sha256_state sha;
+    rmod_sha256_init(&sha);
+    std::vector<char> buf(1 << 16);
+    for (const fs::path& file : files) {
+        const std::string name = fs::relative(file, package.root, ec).generic_string();
+        if (ec) return false;
+        const uint64_t size = (uint64_t)fs::file_size(file, ec);
+        if (ec) return false;
+        const std::string head = name + "\n" + std::to_string(size) + "\n";
+        rmod_sha256_update(&sha, (const uint8_t*)head.data(), head.size());
+        std::ifstream in(file, std::ios::binary);
+        if (!in) return false;
+        while (in) {
+            in.read(buf.data(), (std::streamsize)buf.size());
+            const std::streamsize got = in.gcount();
+            if (got > 0) rmod_sha256_update(&sha, (const uint8_t*)buf.data(), (size_t)got);
+        }
+    }
+    uint8_t digest[32];
+    rmod_sha256_final(&sha, digest);
+    out = hex32(digest);
+    runtime.content_digests[key] = out;
+    return true;
+}
+
+/* The identity two peers compare: the set and every named package's content.
+ * A package that cannot be read is named with an empty digest, so it can
+ * only ever match a peer in exactly the same state. */
+std::string set_identity(Runtime& runtime, const std::string& set) {
+    std::string image = "nes-modset/1\n" + set;
+    std::set<std::string> named;
+    std::istringstream in(set);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::size_t at = line.find('@');
+        const std::size_t slash = line.find('/', at == std::string::npos ? 0 : at);
+        if (at == std::string::npos || slash == std::string::npos) continue;
+        named.insert(line.substr(0, slash));
+    }
+    for (const std::string& id_version : named) {
+        const std::size_t at = id_version.find('@');
+        std::string digest;
+        const auto by_id = runtime.packages.find(id_version.substr(0, at));
+        if (by_id != runtime.packages.end()) {
+            const auto by_ver = by_id->second.find(id_version.substr(at + 1));
+            if (by_ver != by_id->second.end()) content_digest(runtime, by_ver->second, digest);
+        }
+        image += id_version + "#" + digest + "\n";
+    }
+    uint8_t digest[32];
+    rmod_sha256_compute((const uint8_t*)image.data(), image.size(), digest);
+    return hex32(digest);
+}
+
+void end_temporary(Runtime& runtime) {
+    if (!runtime.temporary_selection) return;
+    /* Files the player picked meanwhile stay picked. */
+    for (const auto& [id, selection] : runtime.selections)
+        runtime.offline_selections[id].resources = selection.resources;
+    runtime.selections = std::move(runtime.offline_selections);
+    runtime.offline_selections.clear();
+    runtime.temporary_selection = false;
+    runtime.validation = validate(runtime);
+}
+
+void put16(std::vector<uint8_t>& v, uint16_t x) {
+    v.push_back((uint8_t)(x & 0xFF));
+    v.push_back((uint8_t)(x >> 8));
+}
+
+void put32(std::vector<uint8_t>& v, uint32_t x) {
+    for (int i = 0; i < 4; ++i) v.push_back((uint8_t)((x >> (8 * i)) & 0xFF));
+}
+
+/* A package tree as a stored (uncompressed) zip, files in sorted order, so
+ * the same package always packs to the same bytes and digest. */
+bool zip_store_tree(const fs::path& root, std::vector<uint8_t>& out, std::string* error) {
+    struct OutEntry { std::string name; uint32_t crc, size, offset; };
+    std::vector<OutEntry> entries;
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, ec), end; it != end; it.increment(ec)) {
+        if (ec) { set_error(error, "cannot walk the package: " + ec.message()); return false; }
+        if (it->is_regular_file(ec)) files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    if (files.empty()) { set_error(error, "package directory is empty"); return false; }
+    if (files.size() > kMaxArchiveFiles) { set_error(error, "package has too many files"); return false; }
+    for (const fs::path& file : files) {
+        const std::string name = fs::relative(file, root, ec).generic_string();
+        if (ec || !safe_archive_name(name)) { set_error(error, "unsafe path in package: " + name); return false; }
+        std::vector<uint8_t> data;
+        if (!read_file(file, data, error)) return false;
+        if (out.size() + data.size() > kMaxArchiveBytes) {
+            set_error(error, "package exceeds the archive size limit");
+            return false;
+        }
+        const OutEntry e{name, crc32_compute(data.data(), data.size()), (uint32_t)data.size(),
+                         (uint32_t)out.size()};
+        put32(out, 0x04034b50u); put16(out, 20); put16(out, 0); put16(out, 0);  /* STORE */
+        put16(out, 0); put16(out, 0); put32(out, e.crc); put32(out, e.size); put32(out, e.size);
+        put16(out, (uint16_t)name.size()); put16(out, 0);
+        out.insert(out.end(), name.begin(), name.end());
+        out.insert(out.end(), data.begin(), data.end());
+        entries.push_back(e);
+    }
+    const uint32_t directory = (uint32_t)out.size();
+    for (const OutEntry& e : entries) {
+        put32(out, 0x02014b50u); put16(out, 20); put16(out, 20); put16(out, 0); put16(out, 0);
+        put16(out, 0); put16(out, 0); put32(out, e.crc); put32(out, e.size); put32(out, e.size);
+        put16(out, (uint16_t)e.name.size()); put16(out, 0); put16(out, 0); put16(out, 0);
+        put16(out, 0); put32(out, 0); put32(out, e.offset);
+        out.insert(out.end(), e.name.begin(), e.name.end());
+    }
+    const uint32_t directory_size = (uint32_t)out.size() - directory;
+    put32(out, 0x06054b50u); put16(out, 0); put16(out, 0);
+    put16(out, (uint16_t)entries.size()); put16(out, (uint16_t)entries.size());
+    put32(out, directory_size); put32(out, directory); put16(out, 0);
     return true;
 }
 
@@ -2532,33 +2765,16 @@ int provider_commit(void*, const char* image_path) {
     return 1;
 }
 
+/* Netplay runs the selection like PLAY (the host's set when it was adopted
+ * for this session), without writing it to the offline selection. Peers
+ * compare the committed set's identity in the session configuration seal. */
 int provider_commit_netplay(void*, const char* image_path) {
-    Runtime& runtime = state();
-    if (runtime.hd_locked && !runtime.committed_hd_key.empty()) {
-        runtime.error = "Restart without the HD pack before starting online play.";
+    std::string error;
+    if (!mod_runtime_commit_plan(image_path ? fs::path(image_path) : fs::path(), &error, false)) {
+        state().error = error;
         return 0;
     }
-    if (image_path && image_path[0]) {
-        std::string digest;
-        if (!crc32_file(image_path, digest, &runtime.error) ||
-            digest != runtime.rom_crc32) {
-            if (runtime.error.empty())
-                runtime.error =
-                    "The selected ROM does not match this mod catalog target.";
-            return 0;
-        }
-    }
-    /* Netplay is deliberately vanilla without overwriting the user's saved
-     * offline selections. The next ordinary commit rebuilds this plan. */
-    runtime.committed = {};
-    runtime.committed_external_rom_paths.clear();
-    runtime.committed_hd = {};
-    runtime.committed_hd_key.clear();
-    runtime.committed_hd_directory.clear();
-    runtime.committed_hd_payload.clear();
-    runtime.committed_hd_original_payload.clear();
-    runtime.commit_succeeded = false;
-    runtime.error.clear();
+    state().error.clear();
     return 1;
 }
 
@@ -3022,9 +3238,12 @@ bool mod_runtime_initialize(const fs::path& root,
     return true;
 }
 
-bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
+bool mod_runtime_commit_plan(const fs::path& rom_path, std::string* error, bool persist) {
     Runtime& runtime = state();
     if (!runtime.initialized) return true;
+    /* An offline PLAY runs the player's own selection, never a host's set
+     * adopted for a session that did not start. */
+    if (persist) end_temporary(runtime);
     if (runtime.hd_locked) {
         const Validation pending = validate(runtime);
         std::string key;
@@ -3039,6 +3258,7 @@ bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
         }
     }
     runtime.committed = {};
+    runtime.committed_set.clear();
     runtime.committed_external_rom_paths.clear();
     if (!runtime.hd_locked) {
         runtime.committed_hd = {};
@@ -3048,6 +3268,47 @@ bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
         runtime.committed_hd_original_payload.clear();
     }
     runtime.commit_succeeded = false;
+    runtime.left_out.clear();
+    /* Online: features whose plugins are local-only, and features that then
+     * no longer validate (they require one), are left out of this session
+     * only. The player's selection is kept and comes back after the session
+     * (end_temporary); every peer leaves out the same, so the committed set,
+     * and the session key "mods" built from it, still agree. */
+    if (!persist) {
+        auto leave_out = [&](const Package& package, const Feature& feature, const std::string& why) {
+            if (!runtime.temporary_selection) {
+                runtime.offline_selections = runtime.selections;
+                runtime.temporary_selection = true;
+            }
+            FeatureSelection& selection = package_selection(runtime, package).features[feature.id];
+            selection.enabled = false;
+            selection.has_enabled = true;
+            if (!runtime.left_out.empty()) runtime.left_out += ", ";
+            runtime.left_out += (feature.name.empty() ? feature.id : feature.name) + " (" + why + ")";
+        };
+        for (const Package* package : catalog_packages(runtime))
+            for (const Feature& feature : package->features) {
+                std::string why;
+                if (feature_enabled(runtime, *package, feature) && feature_local_only(feature, &why))
+                    leave_out(*package, feature, why);
+            }
+        for (int pass = 0; !runtime.left_out.empty() && pass < 8; ++pass) {
+            const Validation pending = validate(runtime);
+            if (pending.ok) break;
+            bool changed = false;
+            for (const Diagnostic& diagnostic : pending.diagnostics) {
+                const Package* package = selected_package(runtime, diagnostic.package_id);
+                const Feature* feature = package ? find_feature(*package, diagnostic.feature_id) : nullptr;
+                if (!feature || !feature_enabled(runtime, *package, *feature)) continue;
+                leave_out(*package, *feature, "needs a feature left out");
+                changed = true;
+            }
+            if (!changed) break;
+        }
+        if (!runtime.left_out.empty())
+            std::fprintf(stderr, "[Mods] left out of this online session (local only): %s\n",
+                         runtime.left_out.c_str());
+    }
     if (!rom_path.empty()) {
         std::string digest;
         if (!crc32_file(rom_path, digest, &runtime.error)) {
@@ -3087,16 +3348,22 @@ bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
         set_error(error, runtime.error);
         return false;
     }
-    if (!save_state(runtime, &runtime.error)) {
+    /* A netplay commit leaves the persisted offline selection as it was. */
+    if (persist && !save_state(runtime, &runtime.error)) {
         runtime.committed_external_rom_paths.clear();
         runtime.committed_hd = {};
         set_error(error, runtime.error);
         return false;
     }
     runtime.committed = runtime.validation;
+    runtime.committed_set = effective_set_text(runtime);
     runtime.commit_succeeded = true;
     runtime.error.clear();
     return true;
+}
+
+bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
+    return mod_runtime_commit_plan(rom_path, error, true);
 }
 
 static std::set<std::string> local_only_features;
@@ -3145,6 +3412,16 @@ bool mod_runtime_retarget_image(const fs::path& image, std::string* error) {
 }
 
 }  // namespace NESRecomp
+
+extern "C" int nes_mod_register_local_only_plugin(const char* plugin_id, const char* why) {
+    if (!plugin_id || !NESRecomp::valid_id(plugin_id)) return 0;
+    NESRecomp::local_only_plugins()[plugin_id] = why && *why ? why : "local play only";
+    return 1;
+}
+
+extern "C" const char* nes_mod_runtime_left_out_c(void) {
+    return NESRecomp::state().left_out.c_str();
+}
 
 extern "C" void nes_mod_set_local_only(const char* name, int required) {
     if (!name || !*name) return;
@@ -3355,28 +3632,368 @@ extern "C" int nes_mod_runtime_retarget_c(const char* rom_path) {
         rom_path ? fs::path(rom_path) : fs::path(), &error) ? 1 : 0;
 }
 
-/* Netplay launch: vanilla, WITHOUT touching the persisted offline selection
- * (recomp-ai-rules/MODS.md §7, NETPLAY.md §4 "mods are cleared, not merged").
- * The same as the launcher provider's commit_netplay, reachable from a
- * headless / env-driven launch too. The next ordinary commit rebuilds the
- * offline plan. What a match MAY vary is its sealed session configuration
- * (nes_netplay_session_*), applied by the runner, not a mod plan. */
+/* Netplay launch: the same commit as PLAY (the launcher provider's
+ * commit_netplay), reachable from a headless / env-driven launch too, without
+ * writing the persisted offline selection. */
 extern "C" int nes_mod_runtime_commit_netplay_c(const char* rom_path) {
-    NESRecomp::Runtime& runtime = NESRecomp::state();
-    if (rom_path && rom_path[0]) {
-        std::string digest;
-        if (!NESRecomp::crc32_file(rom_path, digest, &runtime.error) ||
-            digest != runtime.rom_crc32) {
-            if (runtime.error.empty())
-                runtime.error =
-                    "The selected ROM does not match this mod catalog target.";
-            return 0;
+    std::string error;
+    return NESRecomp::mod_runtime_commit_plan(
+        rom_path ? fs::path(rom_path) : fs::path(), &error, false) ? 1 : 0;
+}
+
+namespace {
+
+int copy_out(const std::string& text, char* out, uint32_t cap) {
+    if (out && cap) std::snprintf(out, cap, "%s", text.c_str());
+    return (int)text.size();
+}
+
+struct SetLine {
+    std::string package_id, version, feature_id;
+    std::vector<std::pair<std::string, std::string>> options;
+};
+
+/* "<package>@<version>/<feature> <option>=<value> ..." lines; "(none)" and
+ * blank lines carry nothing. false on a line that is not of that form. */
+bool parse_set(const char* want, std::vector<SetLine>& lines) {
+    std::istringstream in{std::string(want)};
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line == "(none)") continue;
+        const std::size_t at = line.find('@');
+        const std::size_t slash = line.find('/', at == std::string::npos ? 0 : at);
+        if (at == std::string::npos || slash == std::string::npos || at == 0) return false;
+        SetLine item;
+        item.package_id = line.substr(0, at);
+        item.version = line.substr(at + 1, slash - at - 1);
+        std::istringstream rest(line.substr(slash + 1));
+        rest >> item.feature_id;
+        std::string token;
+        while (rest >> token) {
+            const std::size_t eq = token.find('=');
+            if (eq == std::string::npos || eq == 0) return false;
+            item.options.emplace_back(token.substr(0, eq), token.substr(eq + 1));
+        }
+        if (item.feature_id.empty()) return false;
+        lines.push_back(std::move(item));
+    }
+    return true;
+}
+
+/* NES_MODSET_OK when every line names something this build has and accepts;
+ * otherwise the first thing it cannot honour, said so a player can act. */
+int honourable(NESRecomp::Runtime& runtime, const std::vector<SetLine>& lines, std::string& why) {
+    using namespace NESRecomp;
+    for (const SetLine& item : lines) {
+        const auto by_id = runtime.packages.find(item.package_id);
+        if (by_id == runtime.packages.end() || by_id->second.empty()) {
+            why = "missing mod: " + item.package_id;
+            return NES_MODSET_MISSING;
+        }
+        const auto by_ver = by_id->second.find(item.version);
+        if (by_ver == by_id->second.end()) {
+            why = item.package_id + " needs version " + item.version;
+            return NES_MODSET_VERSION;
+        }
+        if (!find_feature(by_ver->second, item.feature_id)) {
+            why = item.package_id + " has no feature " + item.feature_id;
+            return NES_MODSET_OPTION;
+        }
+        for (const auto& [id, value] : item.options) {
+            const Option* option = find_option(by_ver->second, item.feature_id, id);
+            if (!option) { why = item.package_id + " has no option " + id; return NES_MODSET_OPTION; }
+            if (!validate_option_value(*option, value, nullptr)) {
+                why = id + "=" + value + " is not available here";
+                return NES_MODSET_OPTION;
+            }
         }
     }
-    runtime.committed = {};
-    runtime.committed_external_rom_paths.clear();
-    runtime.commit_succeeded = false;
-    runtime.error.clear();
+    return NES_MODSET_OK;
+}
+
+}  // namespace
+
+extern "C" int nes_mod_runtime_effective_set_c(char* out, uint32_t cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    return copy_out(runtime.initialized ? NESRecomp::effective_set_text(runtime) : "(none)\n", out, cap);
+}
+
+extern "C" int nes_mod_runtime_committed_identity_c(char* out, uint32_t cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    if (!runtime.initialized || !runtime.commit_succeeded) return copy_out("", out, cap);
+    return copy_out(NESRecomp::set_identity(runtime, runtime.committed_set), out, cap);
+}
+
+extern "C" int nes_mod_runtime_offer_identity_c(char* out, uint32_t cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    if (!runtime.initialized) return copy_out("", out, cap);
+    return copy_out(NESRecomp::set_identity(runtime, NESRecomp::effective_set_text(runtime)), out, cap);
+}
+
+extern "C" int nes_mod_runtime_check_set_c(const char* want, char* reason, uint32_t cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    std::string why;
+    int verdict = NES_MODSET_OK;
+    std::vector<SetLine> lines;
+    if (!want || !parse_set(want, lines)) {
+        why = "the host's mod set is not readable";
+        verdict = NES_MODSET_OPTION;
+    } else if (NESRecomp::effective_set_text(runtime) != (lines.empty() ? std::string("(none)\n") : std::string(want))) {
+        verdict = honourable(runtime, lines, why);
+        if (verdict == NES_MODSET_OK) {
+            why = "your mod selection differs from the host's";
+            verdict = NES_MODSET_OPTION;
+        }
+    }
+    copy_out(why, reason, cap);
+    return verdict;
+}
+
+extern "C" int nes_mod_runtime_adopt_set_c(const char* want, char* reason, uint32_t cap) {
+    using namespace NESRecomp;
+    Runtime& runtime = state();
+    std::string why;
+    std::vector<SetLine> lines;
+    if (!runtime.initialized) { copy_out("the mod catalog is not loaded", reason, cap); return NES_MODSET_MISSING; }
+    if (!want || !parse_set(want, lines)) { copy_out("the host's mod set is not readable", reason, cap); return NES_MODSET_OPTION; }
+    const int verdict = honourable(runtime, lines, why);
+    if (verdict != NES_MODSET_OK) { copy_out(why, reason, cap); return verdict; }
+    /* The whole selection is the host's: every feature off, then the host's
+     * features on with its option values. Nothing is persisted; the player's
+     * own selection comes back when the session ends or at an offline PLAY. */
+    const auto before = runtime.selections;
+    for (const Package* package : catalog_packages(runtime))
+        for (const Feature& feature : package->features) {
+            FeatureSelection& selection = package_selection(runtime, *package).features[feature.id];
+            selection.enabled = false;
+            selection.has_enabled = true;
+        }
+    for (const SetLine& item : lines) {
+        PackageSelection& package_state = runtime.selections[item.package_id];
+        package_state.version = item.version;
+        FeatureSelection& selection = package_state.features[item.feature_id];
+        selection.enabled = true;
+        selection.has_enabled = true;
+        for (const auto& [id, value] : item.options) selection.values[id] = value;
+    }
+    const Validation adopted = validate(runtime);
+    std::string failure;
+    if (!adopted.ok) {
+        /* The one error of an adoption: a mod in the host's set needs something
+         * this player must import (an owner ROM, a patch) that a transfer
+         * cannot bring. Name the mod and what it needs. */
+        if (adopted.diagnostics.empty()) {
+            failure = "the host's mod set does not validate here";
+        } else {
+            const Diagnostic& d = adopted.diagnostics.front();
+            const Package* package = selected_package(runtime, d.package_id);
+            const Feature* feature = package ? find_feature(*package, d.feature_id) : nullptr;
+            std::string mod = package && !package->name.empty() ? package->name : d.package_id;
+            if (feature) mod += " / " + (feature->name.empty() ? feature->id : feature->name);
+            failure = mod + " needs " + (d.resource.empty() ? d.message : d.resource + ": " + d.message);
+        }
+    }
+    else if (effective_set_text(runtime) != (lines.empty() ? std::string("(none)\n") : std::string(want)))
+        failure = "the host's mod set could not be reproduced here";
+    for (const auto& [package_id, feature_id] : runtime.locked_features) {
+        if (!failure.empty()) break;
+        const auto was = before.find(package_id);
+        const auto now = runtime.selections.find(package_id);
+        const bool on_before = was != before.end() && was->second.features.count(feature_id) &&
+                               was->second.features.at(feature_id).enabled;
+        const bool on_now = now != runtime.selections.end() && now->second.features.count(feature_id) &&
+                            now->second.features.at(feature_id).enabled;
+        if (on_before != on_now) failure = "match the host's mods in the launcher, then restart the game";
+    }
+    if (!failure.empty()) {
+        runtime.selections = before;
+        runtime.validation = validate(runtime);
+        copy_out(failure, reason, cap);
+        return NES_MODSET_OPTION;
+    }
+    if (!runtime.temporary_selection) {
+        runtime.offline_selections = before;
+        runtime.temporary_selection = true;
+    }
+    runtime.validation = adopted;
+    copy_out("", reason, cap);
+    return NES_MODSET_OK;
+}
+
+extern "C" void nes_mod_runtime_end_temporary_c(void) {
+    NESRecomp::end_temporary(NESRecomp::state());
+}
+
+namespace {
+bool row_field(char* dst, size_t cap, const std::string& value) {
+    if (value.size() + 1 > cap) return false;
+    std::memcpy(dst, value.c_str(), value.size() + 1);
+    return true;
+}
+}  // namespace
+
+extern "C" int nes_mod_runtime_plan_rows_c(NesModPkgRow* out, int max) {
+    using namespace NESRecomp;
+    Runtime& runtime = state();
+    if (!out || max <= 0 || !runtime.initialized) return 0;
+    int n = 0;
+    for (const Package* package : catalog_packages(runtime)) {
+        if (n >= max) break;
+        std::string features;
+        for (const Feature& feature : package->features) {
+            if (!feature_enabled(runtime, *package, feature)) continue;
+            if (feature_local_only(feature, nullptr)) continue;
+            if (!features.empty()) features += ',';
+            features += feature.id;
+        }
+        if (features.empty()) continue;
+        NesModPkgRow row;
+        std::memset(&row, 0, sizeof(row));
+        if (!row_field(row.id, sizeof(row.id), package->id) ||
+            !row_field(row.version, sizeof(row.version), package->version))
+            continue;
+        std::snprintf(row.name, sizeof(row.name), "%s", package->name.empty() ? package->id.c_str() : package->name.c_str());
+        std::snprintf(row.features, sizeof(row.features), "%s", features.c_str());
+        out[n++] = row;
+    }
+    return n;
+}
+
+extern "C" int nes_mod_runtime_installed_rows_c(NesModPkgRow* out, int max) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    if (!out || max <= 0 || !runtime.initialized) return 0;
+    int n = 0;
+    for (const auto& [id, versions] : runtime.packages)
+        for (const auto& [version, package] : versions) {
+            if (n >= max) return n;
+            NesModPkgRow row;
+            std::memset(&row, 0, sizeof(row));
+            if (!row_field(row.id, sizeof(row.id), id) || !row_field(row.version, sizeof(row.version), version))
+                continue;
+            std::snprintf(row.name, sizeof(row.name), "%s", package.name.empty() ? id.c_str() : package.name.c_str());
+            out[n++] = row;
+        }
+    return n;
+}
+
+extern "C" int nes_mod_runtime_have_package_c(const char* package_id, const char* version,
+                                              char* name, uint32_t name_cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    if (name && name_cap) name[0] = '\0';
+    if (!package_id) return -1;
+    const auto it = runtime.packages.find(package_id);
+    if (it == runtime.packages.end() || it->second.empty()) return -1;
+    const NESRecomp::Package& any = it->second.begin()->second;
+    copy_out(any.name.empty() ? std::string(package_id) : any.name, name, name_cap);
+    if (!version || !version[0]) return 1;
+    return it->second.count(version) ? 1 : 0;
+}
+
+extern "C" int nes_mod_runtime_missing_files_c(const char* package_id, char* out, uint32_t cap) {
+    using namespace NESRecomp;
+    Runtime& runtime = state();
+    if (out && cap) out[0] = '\0';
+    if (!package_id || !runtime.initialized) return 0;
+    const Package* package = selected_package(runtime, package_id);
+    if (!package) return 0;
+    int count = 0;
+    std::string list;
+    for (const Feature& feature : package->features) {
+        bool missing = false;
+        for (const ExternalRom& resource : package->external_roms) {
+            if (resource.feature_id != feature.id || !resource.required) continue;
+            if (!verify_external_rom(runtime, *package, resource, false).verified) { missing = true; break; }
+        }
+        if (!missing) continue;
+        ++count;
+        if (!list.empty()) list += ',';
+        list += feature.id;
+    }
+    if (out && cap && list.size() < cap) std::memcpy(out, list.c_str(), list.size() + 1);
+    return count;
+}
+
+extern "C" int nes_mod_runtime_export_package_c(const char* package_id, const char* version,
+                                                uint8_t** out, uint32_t* out_len,
+                                                char* sha256_hex, uint32_t sha_cap,
+                                                char* err, uint32_t err_cap) {
+    NESRecomp::Runtime& runtime = NESRecomp::state();
+    auto fail = [&](const std::string& why) { copy_out(why, err, err_cap); return 0; };
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    if (sha256_hex && sha_cap) sha256_hex[0] = '\0';
+    if (err && err_cap) err[0] = '\0';
+    if (!package_id || !version || !out || !out_len) return fail("bad arguments");
+    if (!runtime.initialized) return fail("the mod catalog is not loaded");
+    const auto by_id = runtime.packages.find(package_id);
+    if (by_id == runtime.packages.end()) return fail(std::string("not installed: ") + package_id);
+    const auto by_ver = by_id->second.find(version);
+    if (by_ver == by_id->second.end())
+        return fail(std::string(package_id) + " is not installed at version " + version);
+    std::vector<uint8_t> bytes;
+    std::string error;
+    if (!NESRecomp::zip_store_tree(by_ver->second.root, bytes, &error))
+        return fail(error.empty() ? "could not pack the package" : error);
+    uint8_t digest[32];
+    rmod_sha256_compute(bytes.data(), bytes.size(), digest);
+    const std::string hex = NESRecomp::hex32(digest);
+    if (sha256_hex && sha_cap < hex.size() + 1) return fail("digest buffer too small");
+    copy_out(hex, sha256_hex, sha_cap);
+    uint8_t* blob = (uint8_t*)std::malloc(bytes.size() ? bytes.size() : 1);
+    if (!blob) return fail("out of memory packing the package");
+    if (!bytes.empty()) std::memcpy(blob, bytes.data(), bytes.size());
+    *out = blob;
+    *out_len = (uint32_t)bytes.size();
+    return 1;
+}
+
+extern "C" void nes_mod_runtime_free_blob_c(uint8_t* blob) { std::free(blob); }
+
+extern "C" int nes_mod_runtime_install_blob_c(const uint8_t* data, uint32_t len,
+                                              const char* expect_sha256,
+                                              char* installed_id, uint32_t id_cap,
+                                              char* installed_ver, uint32_t ver_cap,
+                                              char* err, uint32_t err_cap) {
+    using namespace NESRecomp;
+    Runtime& runtime = state();
+    auto fail = [&](const std::string& why) { copy_out(why, err, err_cap); return 0; };
+    if (installed_id && id_cap) installed_id[0] = '\0';
+    if (installed_ver && ver_cap) installed_ver[0] = '\0';
+    if (err && err_cap) err[0] = '\0';
+    if (!data || !len) return fail("nothing was received");
+    if (!expect_sha256 || !*expect_sha256) return fail("refusing to install without a digest to check against");
+    if (!runtime.initialized) return fail("the mod catalog is not loaded");
+    /* Checked before the archive is parsed or written anywhere. */
+    uint8_t digest[32];
+    rmod_sha256_compute(data, len, digest);
+    std::string want(expect_sha256);
+    std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    if (hex32(digest) != want)
+        return fail("the package that arrived is not the one the host sent (digest mismatch); nothing was installed");
+    const uint64_t nonce = (uint64_t)std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    std::error_code ec;
+    fs::create_directories(runtime.root, ec);
+    const fs::path staged = runtime.root / (".incoming-" + std::to_string(nonce) + ".nesmod");
+    {
+        std::ofstream file(staged, std::ios::binary | std::ios::trunc);
+        if (file) file.write((const char*)data, (std::streamsize)len);
+        if (!file) {
+            std::error_code ignored;
+            fs::remove(staged, ignored);
+            return fail("cannot write the incoming package");
+        }
+    }
+    std::string id, version, error;
+    const bool ok = install_archive(runtime, staged, &id, &version, &error, /*replace=*/true);
+    std::error_code ignored;
+    fs::remove(staged, ignored);
+    if (!ok) return fail(error.empty() ? "the package could not be installed" : error);
+    if (!scan(runtime, &error)) return fail(error.empty() ? "installed, but the catalog could not be re-read" : error);
+    runtime.selections[id].version = version;
+    runtime.validation = validate(runtime);
+    copy_out(id, installed_id, id_cap);
+    copy_out(version, installed_ver, ver_cap);
     return 1;
 }
 

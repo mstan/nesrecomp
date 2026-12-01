@@ -59,7 +59,6 @@ if [ -n "${PYTHON3_EXECUTABLE:-}" ]; then
   FLAGS+=( -DPython3_EXECUTABLE="$PYTHON3_EXECUTABLE" )
 fi
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
-FLAGS+=( -DNESRECOMP_BACKEND=cycle )
 case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
 FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or

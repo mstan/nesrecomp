@@ -191,8 +191,26 @@ twice. Turbo is refused online.
   (engine: `widescreen`; SMB: `coop`). The host's offer comes from its
   offline selection, the lobby carries it in match caps (`nes_session`), every
   peer applies it before boot and never saves it, and the driver's mod-set
-  handshake confirms every peer runs the identical text. A netplay launch
-  commits no mods (`nes_mod_runtime_commit_netplay_c`).
+  handshake confirms every peer runs the identical text.
+- **Mods** stay on online. The room carries the host's effective mod set
+  (`RecompNetplayModHooks`, `nes_host_lobby.c`); a guest adopts it for the
+  session without touching its saved selection and can fetch a package it
+  lacks from the host. A netplay launch commits that selection without
+  persisting it (`nes_mod_runtime_commit_netplay_c`), and the session key
+  `mods` (SHA-256 of the committed set and the content of each package it
+  names) refuses a peer whose mods still differ before frame 0.
+  Features of plugins registered local-only
+  (`nes_mod_register_local_only_plugin`) are left out of the session on every
+  peer and logged (`[Mods] left out of this online session`); a mod never
+  refuses a session.
+- **Co-op seats** (opt-in, `nes_netplay_seat.h`): a title whose second
+  player is a mod feature calls `nes_netplay_seat_point_enter(package,
+  feature, players)` from its session key's apply and
+  `nes_netplay_seat_point_leave()` from its restore. Online play then needs
+  that feature in the committed plan, every peer plays `players` seats (one
+  player per instance), the occupied-seat capability exchange is required,
+  and the local binding row follows the feature's `online-input` choice
+  (`seat`, or `device1`..`device4`). The Mega Man titles use it.
 - **SRAM**: host-authoritative, transferred before any guest code runs
   (`nes_netplay_boot_barrier`; RNET_STATE_OP_SRAM); guests persist only to
   `saves/netplay/`.

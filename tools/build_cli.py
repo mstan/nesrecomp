@@ -74,7 +74,7 @@ def main() -> int:
     for backend, names in REQUIRED_HEADERS.items():
         destination = headers / backend / "include"
         destination.mkdir(parents=True)
-        source = root / "runner" / ("cyc" if backend == "cycle" else "include")
+        source = root / "runner" / "cyc"
         for name in names:
             shutil.copy2(source / name, destination / name)
 

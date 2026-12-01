@@ -217,7 +217,7 @@ extern uint64_t  g_brk_last_frame;
 void nes_set_brk_policy(BrkPolicy policy);
 void nes_brk_executed(uint16_t pc);
 
-/* ---- Entry Points (defined in faxanadu_full.c) ---- */
+/* ---- Entry Points (defined by the game's generated code) ---- */
 void func_RESET(void);
 void func_NMI(void);
 void func_IRQ(void);
@@ -496,7 +496,7 @@ extern uint8_t g_ws_obj_ctx_valid;   /* context valid flag (game policy sets/cle
 /* Accepted per-sprite layout offset window (written byte minus rel8). Writes
  * outside it record the plain byte, so HUD/static sprites written under a
  * stale context keep vanilla placement. Defaults (-24..56) fit SMB's <=5-tile
- * layouts; a game with wider object frames (Metroid bosses) widens it. */
+ * layouts; a game with wider object frames (large boss sprites) widens it. */
 extern int     g_ws_obj_delta_min;
 extern int     g_ws_obj_delta_max;
 

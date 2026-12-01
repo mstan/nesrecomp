@@ -1534,8 +1534,16 @@ session_restart:
         return 2;
     }
 #ifndef CYC_ORACLE
+#ifdef CYC_MULTI_PROGRAM
+    /* A multi-image build runs the program compiled from the loaded image,
+     * with that image's region (cyc_recomp.h CycNativeProgram). */
+    if (!fds && cyc_native_program_select(cyc_prg_hash()))
+        cyc_diagnostics_note("image %s: running its own compiled program", cyc_native_program->image);
+#endif
     int identity_region = region;
-#ifdef CYC_GAME_REGION
+#if defined(CYC_MULTI_PROGRAM)
+    if (identity_region < 0) identity_region = cyc_native_program->region;
+#elif defined(CYC_GAME_REGION)
     if (identity_region < 0) identity_region = CYC_GAME_REGION;
 #endif
     if (identity_region < 0) identity_region = cyc_cart_region();
@@ -1641,7 +1649,9 @@ session_restart:
 #endif
     cyc_set_console(console);
 #ifndef CYC_ORACLE
-#ifdef CYC_GAME_REGION
+#if defined(CYC_MULTI_PROGRAM)
+    if (region < 0) region = cyc_native_program->region;
+#elif defined(CYC_GAME_REGION)
     if (region < 0) region = CYC_GAME_REGION;
 #endif
     if (region < 0) region = cyc_cart_region();

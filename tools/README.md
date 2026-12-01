@@ -66,6 +66,4 @@ vast majority of function addresses.
 
 ## Other tools
 
-- `check_ppu.py` — PPU state inspector over TCP
 - `mesen_mcp.lua` / `mesen_mcp_server.py` — MCP bridge for Mesen emulator
-- `parse_trace.py` — parse recompiler trace output

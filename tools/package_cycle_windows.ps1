@@ -31,8 +31,10 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation -BuildProfile $BuildProfile
 }
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
-if ($cache -notmatch '(?m)^NESRECOMP_BACKEND:STRING=cycle\r?$') { throw 'Refusing to package a legacy build.' }
-if ($cache -notmatch '(?m)^NESRECOMP_ENABLE_TRACE:BOOL=OFF\r?$') { throw 'Refusing to package a diagnostic build.' }
+# Player packages are built on the default engine path without the developer
+# surface: the LLE reference build and NESRECOMP_DEV_UI builds are not released.
+if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
+if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
     if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
@@ -170,7 +172,9 @@ $GameNotes
     if ($ValidateStage) { & $ValidateStage $stage @($licenses.Keys) }
 
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
-        $_.Extension -in '.nes','.fds','.rom','.sav','.srm','.state','.cycstate','.log','.dmp','.pdb' -or
+        $_.Extension -in '.nes','.fds','.qd','.rom','.sav','.srm','.fdssave','.state','.cycstate','.log','.dmp','.pdb' -or
+        # Capture files hold game code bytes (game.toml cycle_capture_file).
+        $_.Name -like 'cyc_captures*' -or
         ($_.Name -in 'rom.cfg','config.ini','keybinds.ini','debug.ini','state.toml' -and
          -not ($AuthoredModState -and $_.FullName -eq (Join-Path $stage 'mods/state.toml') -and
                    (Get-Content -LiteralPath $_.FullName -Raw) -ceq $AuthoredModState))

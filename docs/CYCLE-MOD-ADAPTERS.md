@@ -33,11 +33,11 @@ refuse the commit. A caller must restore or discard speculative host side
 effects on failure. The ordinary commit and isolated call defaults are
 unchanged.
 
-`cyc_presentation.c` is an optional adapter for existing voxel profiles.
-Link it and compile the shared voxel sources with
-`NESRECOMP_CYCLE_PRESENTATION`. It exposes the cycle machine's data and
-displayed OAM, CHR, palette and geometry through the old presentation names,
-without linking the function-level CPU. Its controller ownership adapter is
+`cyc_presentation.c` is the adapter voxel profiles and other host-side
+presentation code read the machine through
+(`nesrecomp_add_cycle_components(<target> presentation)`, which `voxel`
+includes). It exposes the cycle machine's data and displayed OAM, CHR, palette
+and geometry through the presentation names. Its controller ownership adapter is
 event-scoped. `keybinds_init_readonly` reads existing camera bindings and uses
 defaults without creating a legacy INI.
 

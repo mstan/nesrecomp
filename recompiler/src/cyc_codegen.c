@@ -501,8 +501,8 @@ typedef struct {
  * $E2BB) and SetFileCount ($E301, $E305) take their count from the caller's A
  * and are left out. Found in the BIOS disassembly; the miss log confirms it
  * (the continuations after `JSR $E7BB` at $EF4C, $EF51, $F0D7, $F0ED and
- * $F42B were the only BIOS instructions interpreted in the SMB2J boot, the
- * no-disk screen and the Otocky side swap before). */
+ * $F42B were the only BIOS instructions interpreted in a disk boot, the
+ * no-disk screen and a side swap before). */
 static const struct { uint16_t target; uint8_t bytes; } FDS_BIOS_INLINE_JSR[] = {
     { 0xE7BB, 2 }, { 0xE8D2, 2 }, { 0xE8E1, 2 }, { 0xEBAF, 2 },   /* via $E844 */
     { 0xE1F8, 4 },                                              /* LoadFiles: $E3E7, A = $FF */

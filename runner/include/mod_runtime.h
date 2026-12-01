@@ -55,8 +55,72 @@ int nes_mod_runtime_commit_c(const char* rom_path);
  * actually loaded, so its [[target]] lists decide which images a package
  * serves. Call before commit; a no-op when the identity already matches. */
 int nes_mod_runtime_retarget_c(const char* rom_path);
-/* Netplay: commit NO mods without touching the persisted offline selection. */
+/* Netplay: commit the selection (the player's own, or the host's set adopted
+ * for this session with nes_mod_runtime_adopt_set_c) exactly as PLAY does,
+ * without writing it to the persisted offline selection. */
 int nes_mod_runtime_commit_netplay_c(const char* rom_path);
+
+/* ---- mods in netplay ------------------------------------------------------
+ * Peers run the same build; what may differ is the mod selection. The
+ * canonical "effective set" names it: one line per enabled feature,
+ * "<package>@<version>/<feature> <option>=<value> ...\n" (packages and options
+ * sorted), "(none)\n" when nothing is enabled. The lobby carries it so a guest
+ * can adopt the host's set; the session configuration seal carries the
+ * committed set's identity (nes_mod_runtime_committed_identity_c), so two
+ * peers whose mods differ never start a match as if they matched. */
+#define NES_MODSET_OK       0
+#define NES_MODSET_MISSING  1   /* a package the set names is not installed */
+#define NES_MODSET_VERSION  2   /* installed, but not at that version */
+#define NES_MODSET_OPTION   3   /* everything exists; the selection differs */
+#define NES_MODSET_TOO_BIG  4
+
+/* The effective set of the current selection; returns its full length
+ * (>= cap means truncated). */
+int nes_mod_runtime_effective_set_c(char* out, uint32_t cap);
+/* SHA-256 (64 hex) over the effective set committed by the last successful
+ * commit and the content of every package it names; "" before a commit.
+ * nes_mod_runtime_offer_identity_c: the same over the current selection. */
+int nes_mod_runtime_committed_identity_c(char* out, uint32_t cap);
+int nes_mod_runtime_offer_identity_c(char* out, uint32_t cap);
+/* NES_MODSET_OK when the current selection's set equals `want`. */
+int nes_mod_runtime_check_set_c(const char* want, char* reason, uint32_t cap);
+/* Make `want` the selection for the coming netplay session (nothing is
+ * written to the persisted offline selection). NES_MODSET_OK on success;
+ * nothing changes on failure. nes_mod_runtime_end_temporary_c restores the
+ * player's own selection; an offline commit does that too. */
+int nes_mod_runtime_adopt_set_c(const char* want, char* reason, uint32_t cap);
+void nes_mod_runtime_end_temporary_c(void);
+
+/* Lobby rows: one per package that contributes enabled features (plan), or
+ * one per installed (id, version) (installed). Ids and versions are never
+ * truncated: a row that would not fit is left out. */
+typedef struct NesModPkgRow {
+    char id[96];
+    char version[32];
+    char name[64];
+    char features[192];
+} NesModPkgRow;
+int nes_mod_runtime_plan_rows_c(NesModPkgRow* out, int max);
+int nes_mod_runtime_installed_rows_c(NesModPkgRow* out, int max);
+/* 1 installed at `version` (NULL/"" = any), 0 another version, -1 absent. */
+int nes_mod_runtime_have_package_c(const char* package_id, const char* version,
+                                   char* name, uint32_t name_cap);
+/* Features of the selected `package_id` whose required owner file is not
+ * provided, comma-separated; returns how many. */
+int nes_mod_runtime_missing_files_c(const char* package_id, char* out, uint32_t cap);
+/* Peer-to-peer transfer (recomp_net/lobby_client.h): pack an installed
+ * package as a .nesmod archive with its SHA-256; install one after checking
+ * the digest. Both return 1 on success. */
+int nes_mod_runtime_export_package_c(const char* package_id, const char* version,
+                                     uint8_t** out, uint32_t* out_len,
+                                     char* sha256_hex, uint32_t sha_cap,
+                                     char* err, uint32_t err_cap);
+void nes_mod_runtime_free_blob_c(uint8_t* blob);
+int nes_mod_runtime_install_blob_c(const uint8_t* data, uint32_t len,
+                                   const char* expect_sha256,
+                                   char* installed_id, uint32_t id_cap,
+                                   char* installed_ver, uint32_t ver_cap,
+                                   char* err, uint32_t err_cap);
 /* 1 when a feature is enabled in the player's offline SELECTION. */
 int nes_mod_feature_selected(const char* package_id, const char* feature_id);
 /* 1 when the catalog carries this feature (installed and loaded), enabled or not. */
@@ -79,9 +143,18 @@ int nes_mod_register_activation_plugin(const char* id,
  */
 int nes_mod_register_reset_callback(NESModActivationCallback callback);
 
-/* Trusted plugins may require local play. Requests are cleared before each
- * activation pass. The runner rejects an online launch before connecting.
- * `name` is a stable, human-readable feature name copied by the runtime. */
+/* A trusted plugin that cannot run in an online session (state outside the
+ * rollback machine, local timing) registers itself, at construction, with why.
+ * Online sessions then leave out every feature that selects it (and any that
+ * requires such a feature) for that session only: the player's selection is
+ * kept, every peer leaves out the same, the session is never refused, and
+ * nes_mod_runtime_left_out_c() names what was left out (also logged). */
+int nes_mod_register_local_only_plugin(const char* plugin_id, const char* why);
+const char* nes_mod_runtime_left_out_c(void);
+/* Older form: a request made while the plugin activates. It comes too late
+ * to leave the feature out (the session has agreed its set by then), so an
+ * online session only logs it and the feature stays on; register instead.
+ * Requests are cleared before each activation pass. */
 void nes_mod_set_local_only(const char* name, int required);
 const char* nes_mod_local_only_reason(void);
 

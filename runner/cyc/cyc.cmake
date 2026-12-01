@@ -20,6 +20,26 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesSharedRuntime.cmake")
 
 set(NESRECOMP_CYC_DIR ${CMAKE_CURRENT_LIST_DIR})
 include("${NESRECOMP_CYC_DIR}/../recomp_net.cmake")
+
+# The engine path, an engine property (a title never sets it):
+#   hle (default) the native path: the native picture service (NESRECOMP_PPU_IMPL
+#                 NATIVE), the native APU operation and native wait operations;
+#   lle           the one named reference build: the LLE PPU dot machine, the
+#                 per-cycle APU executor and every wait iteration executed as
+#                 instructions. Use its own build tree; it is never packaged
+#                 (tools/package_cycle_windows.ps1).
+# The three switches below stay individually settable for engine work in an
+# hle tree; lle sets all three to their reference values.
+set(NESRECOMP_ENGINE_PATH "hle" CACHE STRING "hle: native path (default); lle: the reference build")
+set_property(CACHE NESRECOMP_ENGINE_PATH PROPERTY STRINGS hle lle)
+if(NESRECOMP_ENGINE_PATH STREQUAL "lle")
+    set(NESRECOMP_PPU_IMPL "LLE" CACHE STRING "Cycle PPU implementation" FORCE)
+    set(NESRECOMP_APU_OPERATION OFF CACHE BOOL "Native timestamped APU operation" FORCE)
+    set(NESRECOMP_NATIVE_WAIT_LOOPS OFF CACHE BOOL "Native CPU wait operations" FORCE)
+elseif(NOT NESRECOMP_ENGINE_PATH STREQUAL "hle")
+    message(FATAL_ERROR "NESRECOMP_ENGINE_PATH must be hle or lle (got '${NESRECOMP_ENGINE_PATH}')")
+endif()
+message(STATUS "nesrecomp: engine path ${NESRECOMP_ENGINE_PATH}")
 include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 
 # The native timestamped APU operation is the default for every title and
@@ -104,6 +124,7 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_state.c
     ${NESRECOMP_CYC_DIR}/cyc_video.c
     ${NESRECOMP_CYC_DIR}/cyc_render.c
+    ${NESRECOMP_CYC_DIR}/cyc_widescreen.c
     # The trusted-plugin registries (runner/include/mod_function_hooks.h,
     # mod_savestate.h): dependency-free C, linked whether or not a game has mods.
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c
@@ -262,7 +283,12 @@ endfunction()
 # plugin it names ("nesrecomp.replay-capture") is in the shared cyc_replay.c.
 # Called by nesrecomp_add_cycle_game for every title with the mod runtime.
 function(nesrecomp_cyc_stage_replay_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -275,11 +301,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"replay-capture\"
 name = \"Replay capture\"
 description = \"Records the last hour of play (inputs and checkpoints, no ROM) in the diagnostics folder beside the program. To report a bug, quit the game, then zip the newest <game>-replay-* files there together with the session .log. Turn off to stop recording; it takes effect at once.\"
@@ -292,11 +314,76 @@ id = \"nesrecomp.replay-capture\"
 ")
 endfunction()
 
+# The engine's Widescreen mod (cyc_widescreen.h) for a title that passes
+# WIDESCREEN: on by default, Aspect = Fit to screen (default), 16:9, 21:9,
+# 32:9; off is 4:3. A title's own extra choices come from options_file
+# ([[option]] blocks for feature "widescreen"), appended as they are.
+function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
+    string(TOLOWER "${rom_crc32}" crc)
+    set(extra "")
+    if(options_file)
+        file(READ "${options_file}" extra)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}")
+    endif()
+    file(GENERATE
+        OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+        CONTENT "format_version = 1
+id = \"nesrecomp.widescreen\"
+version = \"1.0.0\"
+name = \"Widescreen\"
+author = \"NESRecomp\"
+description = \"Shows more of the game to the sides. Turn it off for the original 4:3 picture.\"
+license = \"MIT\"
+resolver = \"declarative\"
+save_compatibility = \"stock\"
+
+[[target]]
+game_id = \"${game_id}\"
+rom_crc32 = \"${crc}\"
+
+[[feature]]
+id = \"widescreen\"
+name = \"Widescreen\"
+description = \"Shows more of the game to the sides. Off is the original 4:3 picture.\"
+group = \"Display\"
+exclusive_group = \"display-mode\"
+default_enabled = true
+
+[[plugin]]
+feature = \"widescreen\"
+id = \"nesrecomp.widescreen\"
+
+[[option]]
+feature = \"widescreen\"
+id = \"aspect\"
+label = \"Aspect\"
+type = \"choice\"
+default = \"fit\"
+[[option.choice]]
+value = \"fit\"
+label = \"Fit to screen\"
+[[option.choice]]
+value = \"16-9\"
+label = \"16:9\"
+[[option.choice]]
+value = \"21-9\"
+label = \"21:9\"
+[[option.choice]]
+value = \"32-9\"
+label = \"32:9\"
+${extra}")
+endfunction()
+
 # Opt-in: only a title that passes TWITCH_CHAT stages this content-free,
 # default-off package. Without it the chat overlay never appears on the Mods page
 # and cannot be activated.
 function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.twitch-chat/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -309,11 +396,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"chat\"
 name = \"Twitch chat and effects\"
 description = \"Allows the separately started Twitch bridge to display chat and apply effects. Turning off clears messages and pending effects immediately. Game effects are blocked during online play.\"

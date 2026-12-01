@@ -1,9 +1,9 @@
 # Using the cycle backend in an existing game project
 
-Cycle is the compiler default. New games should use `nesrecomp_add_cycle_game`
-below, and migrated projects default `NESRECOMP_BACKEND` to `cycle`. Retain an
-explicit `legacy` branch in CMake when an older host is needed. Its generation
-command must pass `--legacy`; a missing backend choice now generates cycle code.
+The cycle backend is the engine's only backend: a game is one
+`nesrecomp_add_cycle_game` call (disk titles: fdsrecomp's `fdsrecomp_add_game`).
+The function/frame backend (`runner/runner.cmake`, its `runner/src` runtime and
+the recompiler's `--legacy` output) was removed, and `NESRECOMP_BACKEND` with it.
 
 Cycle targets can call `nesrecomp_enable_recomp_net(target)` after adding their
 game and launcher. This reuses the shared NES session facade, recomp-net's
@@ -54,8 +54,8 @@ Windows game repositories can call `tools/build_cycle_windows.ps1` with
 `-CMakeArgs`. It uses the installed CMake executable and hidden native
 processes, generates cycle code during configure and builds Release. It does
 not choose a PPU implementation: the title's CMakeLists selection, else the
-engine default (HLE), applies unless the caller passes `-PpuImplementation
-LLE|HLE|FRAME` (`--ppu-impl` for `build_cycle.py` and the Linux/macOS scripts).
+engine default (NATIVE), applies unless the caller passes `-PpuImplementation
+LLE|HLE|FRAME|NATIVE` (`--ppu-impl` for `build_cycle.py` and the Linux/macOS scripts).
 `tools/package_cycle_windows.ps1` adds `-Target` and `-Title` and creates a
 ROM-free ZIP with SDL2, launcher assets, pristine preloaded packages and
 licenses. `-SkipBuild` requires an existing cycle production cache. Games
@@ -81,24 +81,17 @@ off to include SDL2 when available; running without headless options opens
 its window. Building or headless verification never launches a game window.
 The compiled program checks ROM identity before execution.
 
-## Default the game's CMakeLists.txt to cycle
+## The game's CMakeLists.txt
 
-After `project(...)`, before any legacy SDL/UI dependency setup:
+After `project(...)`:
 
 ```cmake
-set(NESRECOMP_BACKEND "cycle" CACHE STRING "CPU backend: cycle or legacy")
-set_property(CACHE NESRECOMP_BACKEND PROPERTY STRINGS cycle legacy)
-if(NESRECOMP_BACKEND STREQUAL "cycle")
-    include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
-    nesrecomp_add_cycle_game(MyGame
-        ROM "${CMAKE_SOURCE_DIR}/Game.nes"
-        GAME_CONFIG "${CMAKE_SOURCE_DIR}/game.toml")
-    return()
-endif()
-if(NOT NESRECOMP_BACKEND STREQUAL "legacy")
-    message(FATAL_ERROR "Unknown NESRECOMP_BACKEND: ${NESRECOMP_BACKEND}")
-endif()
-# Existing legacy target follows here. Its generator must pass --legacy.
+set(NESRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/nesrecomp" CACHE PATH "NESRecomp engine checkout")
+set(NESRECOMP_ROM "" CACHE FILEPATH "ROM image to recompile (not distributed)")
+include("${NESRECOMP_ROOT}/runner/cyc/project.cmake")
+nesrecomp_add_cycle_game(MyGame
+    ROM "${NESRECOMP_ROM}"
+    GAME_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/game.toml")
 ```
 
 Set `NESRECOMP_ROOT` before this block. The function also accepts `HEADLESS`,
@@ -106,25 +99,20 @@ Set `NESRECOMP_ROOT` before this block. The function also accepts `HEADLESS`,
 `CAPTURE_FILE /path/to/captures.txt`. Relative
 paths are relative to the calling CMake source directory; a seed path inside
 `game.toml` is relative to that configuration file. `GAME_CONFIG` is optional.
-Existing legacy-generated C and `extras.c` are not cycle-backend inputs.
 
 `PLAYERS 1` through `PLAYERS 4` sets the launcher's controller count for the title;
 omitting it retains two controllers. Seats three and four are independent
 host inputs for trusted Mods; the physical NES still has two controller ports.
 The hosts publish all seats before game callbacks, and `nes_input_seat(1..4)`
 reads their mapped buttons. Headless input files accept `3:` and `4:` seat
-prefixes. Keep an explicit `legacy` selection in
-projects migrating their default build, with separate build directories for
-the two backends. Enhancements using legacy runtime globals need a cycle
-adapter before the project's migration is complete.
+prefixes.
 
 Windowed cartridge games with battery storage automatically load and atomically
 save `<executable dir>/saves/<ROM stem>.sav`. Headless runs persist only with
 `--save-file FILE`; `--no-save` disables loading and writing. A damaged save is
 refused before execution, and a save path pointing at the ROM is refused.
 Cartridge save-state shortcuts use `.cycstate`, leaving previous `.state` files
-available. Save states from the legacy CPU backend are incompatible; raw battery
-RAM can be copied after checking its size. FDS state-slot paths keep `.state`.
+available. Raw battery RAM from older builds can be copied after checking its size. FDS state-slot paths keep `.state`.
 Known MMC1 cartridges use their recorded chip sizes rather than the ambiguous
 iNES compatibility allocation. Zelda USA's SNROM battery is 8 KiB, so its
 legacy raw battery file imports directly. Unknown MMC1 payloads retain the
@@ -205,6 +193,15 @@ or stream overlays. Both hosts mix on the emulation thread before SDL queues
 audio or the headless host writes WAV, including audio that the host drops
 while paused or fast-forwarding. `state_loaded` lets a game resynchronize
 its host-side presentation and audio after loading a complete cycle save.
+
+`WIDESCREEN` says the title has widescreen: the engine then puts its
+Widescreen mod on the Mods page (`cyc_widescreen.h`; package
+`nesrecomp.widescreen`, on by default, Aspect = Fit to screen, 16:9, 21:9,
+32:9; off is 4:3) and sets the presented width. The title registers one hook,
+`cyc_widescreen_register`, with its projection / camera code, and may add its
+own choices with `WIDESCREEN_OPTIONS <file>` ([[option]] blocks for feature
+`widescreen`, read with `nes_mod_option_value(CYC_WIDESCREEN_PACKAGE, ...)`).
+A title no longer ships its own widescreen package.
 
 ## Optional HD texture packs
 
@@ -378,7 +375,7 @@ release validation. Their build wrappers use `tools/build_cycle.py` or
 `tools/build_cycle_windows.ps1`; Linux/macOS wrappers source
 `tools/build_cycle_linux.sh` / `tools/build_cycle_macos.sh` with title configuration
 and optional staging/validation functions. These entry points keep the title's
-own PPU selection (engine default HLE) unless the caller asks for one, and
+own PPU selection (engine default NATIVE) unless the caller asks for one, and
 retain bounded build parallelism.
 
 `tools/package_cycle_windows.ps1` owns clean runtime staging, dependency notices,

@@ -49,7 +49,7 @@ Usage:
     python nes_audio_ab.py --ref oracle.wav --test t1_apu.wav
                            [--rate 44100] [--start-s 0] [--dur-s 0]
                            [--max-lag-s 3] [--json out.json] [--label X]
-Import API (used by nes_cosim.py abaudio):
+Import API:
     compare(ref_path, test_path, rate=44100, start_s=0, dur_s=0) -> dict
 """
 import sys, os, wave, argparse, json

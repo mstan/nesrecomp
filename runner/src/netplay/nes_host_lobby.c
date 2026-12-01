@@ -42,6 +42,9 @@ int cyc_sdl_net_name_load(char *out,size_t cap);
 #include "nes_netplay_rb.h"
 #include "recomp_netplay_host.h"
 #include "recomp_net/host_ice.h"
+#if NESRECOMP_ENABLE_MODS
+#include "mod_runtime.h"
+#endif
 
 #ifndef NESRECOMP_GAME_PLAYERS
 #define NESRECOMP_GAME_PLAYERS 2
@@ -134,6 +137,84 @@ static int name_load(void *ctx, char *out, size_t cap)
 #endif
 }
 
+#if NESRECOMP_ENABLE_MODS
+/* ---- mods: the mod runtime as the lobby needs it (mod_runtime.h) --------
+ * The host publishes its plan and effective set; a guest adopts that set for
+ * the session (never persisted) and can fetch a package it lacks from the
+ * host; the session seal's "mods" key then confirms both committed the same
+ * set before frame 0. */
+
+static int rows_out(const NesModPkgRow *rows, int n, RNetLobbyModPkg *out, int max)
+{
+    int i;
+    if (n > max) n = max;
+    for (i = 0; i < n; ++i) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].id, sizeof(out[i].id), "%s", rows[i].id);
+        snprintf(out[i].ver, sizeof(out[i].ver), "%s", rows[i].version);
+        snprintf(out[i].name, sizeof(out[i].name), "%s", rows[i].name);
+        snprintf(out[i].feats, sizeof(out[i].feats), "%s", rows[i].features);
+    }
+    return n;
+}
+static int mods_plan_rows(void *ctx, RNetLobbyModPkg *out, int max)
+{
+    NesModPkgRow rows[RNET_LOBBY_MAX_MODS];
+    (void)ctx;
+    if (!out || max <= 0) return 0;
+    return rows_out(rows, nes_mod_runtime_plan_rows_c(rows, RNET_LOBBY_MAX_MODS), out, max);
+}
+static int mods_installed_rows(void *ctx, RNetLobbyModPkg *out, int max)
+{
+    NesModPkgRow rows[RNET_LOBBY_MAX_MODS];
+    (void)ctx;
+    if (!out || max <= 0) return 0;
+    return rows_out(rows, nes_mod_runtime_installed_rows_c(rows, RNET_LOBBY_MAX_MODS), out, max);
+}
+static int mods_effective_set(void *ctx, char *out, uint32_t cap)
+{
+    (void)ctx;
+    return nes_mod_runtime_effective_set_c(out, cap);
+}
+static int mods_check_set(void *ctx, const char *want, char *reason, uint32_t cap)
+{
+    (void)ctx;
+    return nes_mod_runtime_check_set_c(want, reason, cap);
+}
+static int mods_adopt_set(void *ctx, const char *want, char *reason, uint32_t cap)
+{
+    (void)ctx;
+    return nes_mod_runtime_adopt_set_c(want, reason, cap);
+}
+static int mods_have_package(void *ctx, const char *id, const char *version, char *name, uint32_t cap)
+{
+    (void)ctx;
+    return nes_mod_runtime_have_package_c(id, version, name, cap);
+}
+static int mods_missing_files(void *ctx, const char *id, char *out, uint32_t cap)
+{
+    (void)ctx;
+    return nes_mod_runtime_missing_files_c(id, out, cap);
+}
+static int mods_export(const char *id, const char *version, uint8_t **out, uint32_t *out_len,
+                       char *sha, uint32_t sha_cap, char *err, uint32_t err_cap, void *ctx)
+{
+    (void)ctx;
+    return nes_mod_runtime_export_package_c(id, version, out, out_len, sha, sha_cap, err, err_cap);
+}
+static int mods_install(const uint8_t *data, uint32_t len, const char *sha, char *id, uint32_t id_cap,
+                        char *version, uint32_t ver_cap, char *err, uint32_t err_cap, void *ctx)
+{
+    (void)ctx;
+    return nes_mod_runtime_install_blob_c(data, len, sha, id, id_cap, version, ver_cap, err, err_cap);
+}
+static RecompNetplayModHooks s_mods = {
+    mods_plan_rows, mods_installed_rows, mods_effective_set, NULL,
+    mods_check_set, mods_adopt_set, mods_have_package, NULL, NULL,
+    mods_export, nes_mod_runtime_free_blob_c, mods_install, NULL, mods_missing_files,
+};
+#endif
+
 static int last_fork(void *ctx, uint32_t *tick, const char **partition,
                      uint32_t *mine, uint32_t *theirs)
 {
@@ -181,11 +262,13 @@ const RecompLauncherCNetplayCallbacks *nes_host_lobby_init(const char *game_name
     h.fill_match_caps = fill_caps;
     h.last_fork = last_fork;
     h.rematch_set_ready = 0;
-    /* No mod hooks: an NES netplay launch is vanilla (the mod runtime's
-     * netplay commit), and what a match may vary is exactly the session
-     * configuration above -- a room whose host requires mods is refused
-     * (last_error "mods_unsupported") rather than started as a desync. */
-    h.mods = NULL;
+#if NESRECOMP_ENABLE_MODS
+    /* Mods stay on online: the room carries the host's set, guests adopt it,
+     * and the session seal compares what each peer committed. */
+    h.mods = &s_mods;
+#else
+    h.mods = NULL;   /* a build without the mod runtime (headless tools) */
+#endif
     if (recomp_netplay_host_init(&h) != 0)
         return NULL;
     s_inited = 1;
