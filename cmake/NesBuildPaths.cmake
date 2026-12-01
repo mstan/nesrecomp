@@ -3,10 +3,13 @@
 # A compiler writes the paths it was given into the program: __FILE__ in
 # asserts and log macros (libjuice's JLOG_*, for example), DWARF debug info
 # when -g is on, and on MSVC the PDB path. Every directory a build compiles
-# from is mapped to a fixed name instead, so a program built on any machine
-# carries "nesrecomp/runner/cyc/cyc_host.c", "build/_deps/...", never
-# "G:/Temp/.../cyc_host.c". Directory scope: call this at file scope before the
-# targets and subdirectories it should cover are created.
+# from is mapped to a fixed name instead (the title checkout is "."), so a
+# program built on any machine carries "./nesrecomp/runner/cyc/cyc_host.c",
+# "./build/_deps/...", never "G:/Temp/.../cyc_host.c". A debugger finds the
+# sources with gdb "directory <checkout>" (and "directory <dir>" for an
+# engine or build tree outside it, which is named "nesrecomp" or "build").
+# Directory scope: call this at file scope before the targets and
+# subdirectories it should cover are created.
 #
 #   nesrecomp_map_build_paths(<dir> <name> [<dir> <name> ...])
 #
@@ -30,8 +33,7 @@ function(nesrecomp_map_build_paths)
         get_filename_component(tc "${tc}/.." ABSOLUTE)
         list(APPEND pairs "${tc}" "toolchain")
     endif()
-    # Longest first, so a directory inside another (the engine submodule in
-    # a title, a build tree in a source tree) keeps its own name.
+    # Each directory once, by its absolute and its real path.
     set(entries "")
     list(LENGTH pairs n)
     math(EXPR last "${n} - 2")
@@ -51,6 +53,28 @@ function(nesrecomp_map_build_paths)
         endforeach()
     endforeach()
     list(REMOVE_DUPLICATES entries)
+    # A directory inside another listed one (the engine submodule in a title
+    # checkout, a build tree inside it) keeps its path relative to that one,
+    # so a debugger finds every file from the enclosing checkout.
+    set(kept "")
+    foreach(e IN LISTS entries)
+        string(REPLACE "|" ";" f "${e}")
+        list(GET f 1 d)
+        set(inside FALSE)
+        foreach(o IN LISTS entries)
+            string(REPLACE "|" ";" g "${o}")
+            list(GET g 1 od)
+            string(LENGTH "${od}/" olen)
+            string(SUBSTRING "${d}/" 0 ${olen} head)
+            if(NOT od STREQUAL d AND head STREQUAL "${od}/")
+                set(inside TRUE)
+            endif()
+        endforeach()
+        if(NOT inside)
+            list(APPEND kept "${e}")
+        endif()
+    endforeach()
+    set(entries "${kept}")
     list(SORT entries COMPARE NATURAL ORDER DESCENDING)
 
     set(lang "$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>")

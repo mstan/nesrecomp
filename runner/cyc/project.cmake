@@ -58,12 +58,8 @@ endif()
 # directory the game compiles from has a fixed name in __FILE__ and debug info.
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesBuildPaths.cmake")
 get_filename_component(_nes_engine_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
-set(_nes_source_name "${PROJECT_NAME}")
-if(NOT _nes_source_name)
-    set(_nes_source_name "source")
-endif()
 nesrecomp_map_build_paths(
-    "${CMAKE_SOURCE_DIR}" "${_nes_source_name}"
+    "${CMAKE_SOURCE_DIR}" "."
     "${CMAKE_BINARY_DIR}" "build"
     "${_nes_engine_root}" "nesrecomp"
     "${NESRECOMP_CYC_RECOMP_UI_ROOT}" "recomp-ui"
