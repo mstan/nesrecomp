@@ -203,6 +203,9 @@ if(SDL2_FOUND)
         target_include_directories(${t} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
             "${NESRECOMP_RECOMP_UI}/src" "${NESRECOMP_RECOMP_UI}/src/common")
         target_link_libraries(${t} PRIVATE SDL2::SDL2)
+        if(NESRECOMP_DISK_SOURCES)
+            target_compile_definitions(${t} PRIVATE CYC_TEST_DISK_PROVIDER=1)
+        endif()
         target_compile_definitions(${t} PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS
             "CYC_GAME_PASSWORD_SAVE=\"test-password.srm\"" "CYC_GAME_PASSWORD_SAVE_LABEL=\"Mantra\""
             "CYC_LAUNCHER_ROM_SHA256=\"ab00000000000000000000000000000000000000000000000000000000000001\"")
