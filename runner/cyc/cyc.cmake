@@ -128,10 +128,13 @@ set(NESRECOMP_CYC_SCHEDULER_SOURCES
     ${NESRECOMP_CYC_DIR}/../src/mod_savestate.c
 )
 option(NESRECOMP_DEV_UI "Window developer surface: FDS drive bar, dev keys (F1-F4, F6+), coverage title" OFF)
-# Generated programs keep the build machine's disk image and BIOS paths as
-# headless/development defaults. Release packages turn this off so the
-# program carries no path of the machine that built it.
-option(NESRECOMP_BUILD_INPUT_PATHS "Compile the build machine's input paths in as headless defaults (OFF for releases)" ON)
+# A headless (development) program keeps the build machine's disk image and
+# BIOS paths as its defaults. A windowed program never does: the player picks
+# the image in the launcher, so it carries no path of the machine that built
+# it. AUTO follows the target; ON or OFF forces it for every target.
+set(NESRECOMP_BUILD_INPUT_PATHS "AUTO" CACHE STRING
+    "Compile the build machine's input paths in as defaults (AUTO: headless targets only)")
+set_property(CACHE NESRECOMP_BUILD_INPUT_PATHS PROPERTY STRINGS AUTO ON OFF)
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")
 if(UNIX)

@@ -54,6 +54,23 @@ if(NOT NESRECOMP_HEADLESS AND NOT NESRECOMP_RECOMP_UI STREQUAL "OFF")
     endif()
 endif()
 
+# No build-machine path in the program (cmake/NesBuildPaths.cmake): every
+# directory the game compiles from has a fixed name in __FILE__ and debug info.
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesBuildPaths.cmake")
+get_filename_component(_nes_engine_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(_nes_source_name "${PROJECT_NAME}")
+if(NOT _nes_source_name)
+    set(_nes_source_name "source")
+endif()
+nesrecomp_map_build_paths(
+    "${CMAKE_SOURCE_DIR}" "${_nes_source_name}"
+    "${CMAKE_BINARY_DIR}" "build"
+    "${_nes_engine_root}" "nesrecomp"
+    "${NESRECOMP_CYC_RECOMP_UI_ROOT}" "recomp-ui"
+    "${NESRECOMP_RECOMP_NET_ROOT}" "recomp-net"
+    "${NESRECOMP_RBENGINE_ROOT}" "retcomm-rbengine"
+    "${NESRECOMP_SHARED_CORE_ROOT}" "shared-cores")
+
 function(nesrecomp_add_cycle_game target)
     cmake_parse_arguments(CYC "HEADLESS;NO_RECOMP_UI;MODS;HD_PACKS;TWITCH_CHAT" "ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;RECOMPILER;BIOS;BOXART;GAME_ID;PLAYERS;ZAPPER_PORT;REGION;PASSWORD_SAVE;PASSWORD_SAVE_LABEL"
         "HOST_EXTRAS" ${ARGN})
@@ -144,7 +161,6 @@ function(nesrecomp_add_cycle_game target)
     # Every board builds the interval executor in; each board states its
     # deadlines or declines at runtime (hw_cart_native_deadline/_decline).
     target_compile_definitions(${target} PRIVATE NESRECOMP_NATIVE_INTERVALS=${CYC_PROJECT_NATIVE_INTERVALS})
-    target_compile_definitions(${target} PRIVATE NESRECOMP_BUILD_INPUT_PATHS=$<BOOL:${NESRECOMP_BUILD_INPUT_PATHS}>)
     if(NOT CYC_HOST_EXTRAS)
         target_compile_definitions(${target} PRIVATE CYC_HOST_EXTRAS_STRONG=1)
     endif()
@@ -278,6 +294,21 @@ function(nesrecomp_add_cycle_game target)
     elseif(CYC_HOST_EXTRAS)
         message(STATUS "${target}: headless; HOST_EXTRAS only matter to the window")
     endif()
+    # The build machine's image/BIOS paths (cyc.cmake NESRECOMP_BUILD_INPUT_PATHS):
+    # a headless program may default to them; a windowed one never carries them.
+    get_target_property(_nes_windowed ${target} NESRECOMP_CYC_SDL)
+    if(NESRECOMP_BUILD_INPUT_PATHS STREQUAL "AUTO")
+        if(_nes_windowed)
+            set(_nes_input_paths 0)
+        else()
+            set(_nes_input_paths 1)
+        endif()
+    elseif(NESRECOMP_BUILD_INPUT_PATHS)
+        set(_nes_input_paths 1)
+    else()
+        set(_nes_input_paths 0)
+    endif()
+    target_compile_definitions(${target} PRIVATE NESRECOMP_BUILD_INPUT_PATHS=${_nes_input_paths})
     set_property(TARGET ${target} PROPERTY NESRECOMP_ROM "${CYC_PROJECT_ROM}")
     message(STATUS "${target}: cycle backend, ROM SHA256 ${CYC_PROJECT_ROM_SHA256}")
     if(CYC_MODS)

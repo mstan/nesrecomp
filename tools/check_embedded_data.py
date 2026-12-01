@@ -24,7 +24,8 @@ The FDS disk-format structure every disk reader carries (the fwNES header and
 the block-1 signature "*NINTENDO-HVC*") counts as code, not data.
 
 The build machine's input paths (image, BIOS and their folders) must not
-appear either (build with -DNESRECOMP_BUILD_INPUT_PATHS=OFF). Exit status 1
+appear either (a windowed build carries none; a headless one needs
+-DNESRECOMP_BUILD_INPUT_PATHS=OFF). Exit status 1
 when any data byte or input path is found, 0 otherwise.
 
   check_embedded_data.py --exe Game.exe --build-dir build
