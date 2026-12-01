@@ -30,7 +30,8 @@ Not checked here (needs release downloads): the latest release's pins and exe st
 import argparse, json, re, subprocess, sys
 from pathlib import Path
 
-LEGACY = re.compile(r'^(extras\.[ch]|nes_snapshot\.[ch]|verify_mode\.[ch]|recomp_stack\.[ch]|watchdog\.[ch]|tests/regression\.test\.ts)$')
+# The function/frame backend's per-title files, in any directory (src/extras.c too).
+LEGACY = re.compile(r'(^|/)(extras\.[ch]|nes_snapshot\.[ch]|verify_mode\.[ch]|recomp_stack\.[ch]|watchdog\.[ch]|regression\.test\.ts)$')
 PRIVATE = re.compile(r'^(tools/release\.py|tools/package\.ps1|routes/run_routes\.py|tools/verify_\w*rom\.py)$')
 FORBIDDEN = re.compile(r'NESRECOMP_BACKEND|runner\.cmake|\bgenerated/|INTERPROCEDURAL|\w*_ENABLE_NETPLAY|\w*_QUALIFIED\b|'
                        r'NESRECOMP_(PPU_IMPL|APU_OPERATION|NATIVE_WAIT_LOOPS|ENABLE_TRACE)')
