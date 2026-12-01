@@ -164,6 +164,12 @@ and says so. `BOXART file.tga` gives the launcher its art. Settings and every
 binding live in config.ini beside the executable
 ([README.md, The window](README.md#the-window)).
 
+`NESRECOMP_BUILD_PROFILE` decides how hard the compiler works, for every title:
+`quick` (the default; -O1, MSVC /O1) for day-to-day builds, `release` (CMake's
+Release flags, -O3) for published builds. It is an engine setting
+(`cmake/NesBuildProfile.cmake`); the build scripts take `-BuildProfile` /
+`--build-profile`. A title's CMakeLists does not set it.
+
 `-DNESRECOMP_DEV_UI=ON` builds the developer surface (the FDS drive bar, the
 F1-F4 and F6+ keys, coverage in the title bar); release builds leave it off.
 

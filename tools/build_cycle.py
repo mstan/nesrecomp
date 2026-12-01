@@ -36,6 +36,8 @@ def main():
     parser.add_argument('--ppu-impl', choices=('LLE', 'HLE', 'FRAME', 'NATIVE'),
                         help="Cycle PPU implementation; default: the title's own selection, else the engine default (HLE)")
     parser.add_argument('--rom', required=True, type=Path)
+    parser.add_argument('--build-profile', choices=('quick', 'release'), default='quick',
+                        help='quick (default): fast day-to-day build; release: full optimization')
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--jobs', type=int, default=2)
@@ -91,6 +93,7 @@ def main():
         if args.generator:
             configure += ['-G', args.generator]
     configure += [f'-DNESRECOMP_HEADLESS:BOOL={"ON" if args.headless else "OFF"}']
+    configure += [f'-DNESRECOMP_BUILD_PROFILE:STRING={args.build_profile}']
     if args.revision:
         configure += [f'-DNESRECOMP_BUILD_REVISION:STRING={args.revision}']
     # Never force a PPU implementation the caller did not ask for. Without a

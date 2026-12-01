@@ -14,6 +14,7 @@ DO_PACKAGE=1
 NOPIN=0
 JOBS="${NESRECOMP_JOBS:-4}"
 PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
+BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-quick}"   # quick (default) or release (cmake/NesBuildProfile.cmake)
 VERSION=""
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-linux"
@@ -34,7 +35,8 @@ while [ $# -gt 0 ]; do
     --region) REGION="$2"; shift 2;;
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
     --ppu-impl) PPU_IMPL="$2"; shift 2;;
-    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE'; exit 0;;
+    --build-profile) BUILD_PROFILE="$2"; shift 2;;
+    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE --build-profile quick|release'; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -58,6 +60,8 @@ if [ -n "${PYTHON3_EXECUTABLE:-}" ]; then
 fi
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
 FLAGS+=( -DNESRECOMP_BACKEND=cycle )
+case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
+FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
 # versions forced HLE) so the title's CMakeLists or the engine default wins.

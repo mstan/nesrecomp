@@ -5,6 +5,7 @@ source "$NES_ENGINE/tools/platform_common.sh"
 CONFIG="prod"; DO_REGEN=0; DO_DMG=1
 ARCH="$(uname -m)"   # arm64 on Apple Silicon, x86_64 on Intel
 PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
+BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-quick}"   # quick (default) or release (cmake/NesBuildProfile.cmake)
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-macos"
 
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
     --jobs) NESRECOMP_JOBS="$2"; shift 2;;
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
     --ppu-impl) PPU_IMPL="$2"; shift 2;;
+    --build-profile) BUILD_PROFILE="$2"; shift 2;;
     -h|--help) sed -n '2,30p' "$0"; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
@@ -31,6 +33,8 @@ case "$CONFIG" in prod) FLAGS=( "${PROD_CMAKE_FLAGS[@]}" );; debug) FLAGS=( "${D
 [ "$(uname -s)" = "Darwin" ] || { echo "ERROR: run this on macOS." >&2; exit 1; }
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
 FLAGS+=( -DNESRECOMP_BACKEND=cycle )
+case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
+FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
 # versions forced HLE) so the title's CMakeLists or the engine default wins.
