@@ -289,7 +289,9 @@ id = \"nesrecomp.replay-capture\"
 ")
 endfunction()
 
-# Windowed mod-enabled titles carry this content-free, default-off package.
+# Opt-in: only a title that passes TWITCH_CHAT (with MODS) stages this content-free,
+# default-off package. Without it the chat overlay never appears on the Mods page
+# and cannot be activated.
 function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
     string(TOLOWER "${rom_crc32}" crc)
     file(GENERATE
