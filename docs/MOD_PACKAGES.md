@@ -318,10 +318,13 @@ be used with or without the older singular `exclusive_group`; both contribute
 to the same set. Enabling a feature disables every overlapping selection, and
 commit also rejects conflicts introduced by editing `state.toml` directly.
 
-A trusted plugin that requires local play calls
-`nes_mod_set_local_only("Feature name", 1)` during activation. These requests
-are cleared before the next activation pass. An online launch is rejected
-before connecting while any request remains active.
+A trusted plugin that cannot run in an online session registers itself at
+construction: `nes_mod_register_local_only_plugin("plugin.id", "why")`. Online
+sessions leave out every feature that selects it (and any feature that requires
+one) for that session only, the same on every peer, and log which ones; the
+player's selection is kept and the session is never refused. A request made
+during activation (`nes_mod_set_local_only`) comes after the session agreed its
+set, so online it is only logged and the feature stays on.
 
 ## Conditional plugin activation
 
@@ -475,9 +478,9 @@ state in the game's mod record. Titles that omit the capability keep two seats.
 
 Register a pure `nes_mod_register_savestate_validator` alongside a mod's save
 hook when mode/configuration mismatches must be rejected before restoring core
-state. It receives `NULL, 0` for an absent record. Activation plugins may call
-`nes_mod_set_local_only` to reject requested online sessions before connection;
-the requirement is cleared and rebuilt on each activation pass.
+state. It receives `NULL, 0` for an absent record. Plugins that cannot run online
+register with `nes_mod_register_local_only_plugin` and are left out of online
+sessions (see above); nothing refuses a session.
 
 Mod-enabled game targets must define string literals for
 `NESRECOMP_GAME_ID` and `NESRECOMP_GAME_ROM_CRC32`. On Play, the runtime

@@ -2199,9 +2199,8 @@ int nesrecomp_runner_run(int argc, char *argv[]) {
             else if (s_loadstate_path) refuse = "--loadstate";
             else if (nes_rb_probe_active()) refuse = "NES_RB_PROBE";
             else if (s_smoke_frames || s_benchmark_frames) refuse = "--smoke/--benchmark";
-#if NESRECOMP_ENABLE_MODS
-            else if (nes_mod_local_only_reason()) refuse = nes_mod_local_only_reason();
-#endif
+            /* Mods never refuse a session: local-only plugins are left out at the
+             * netplay commit (mod_runtime.h nes_mod_register_local_only_plugin). */
             if (refuse) {
                 fprintf(stderr, "[Netplay] %s requires local play — refusing the "
                                 "online session before connecting.\n", refuse);

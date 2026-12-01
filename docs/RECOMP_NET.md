@@ -52,8 +52,10 @@ backend (b688ca7 or later; SMB pins 9edc243).
    be a mod save-state record (`mod_savestate.h`); it is then in the rollback
    snapshot and the digest automatically. Prove it with `NES_RB_PROBE` over
    the mod's scenes (0 divergences, 0 symmetry failures).
-4. **Local-only features.** `nes_mod_set_local_only()` still refuses an online
-   launch; use it only for a feature that genuinely cannot run networked.
+4. **Local-only features.** A plugin that genuinely cannot run networked calls
+   `nes_mod_register_local_only_plugin()` at construction; online sessions leave
+   its features out (logged, the player's selection kept). Nothing refuses a
+   session for a mod.
 
 ### Soft-return / rematch checklist
 

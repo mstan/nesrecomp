@@ -665,7 +665,12 @@ static int bootstrap_apply(const uint8_t *p,size_t n) {
     if(len<=0||len>=sizeof g_np.session_text||strcmp(g_np.session_text,(const char *)p+448))return 0;
 #if NESRECOMP_ENABLE_MODS
     extern const char *nes_mod_local_only_reason(void);
-    const char *local=nes_mod_local_only_reason();if(local){fprintf(stderr,"nes_netplay: local-only feature: %s\n",local);return 0;}
+    /* Never a refusal: registered local-only plugins were left out at the
+     * netplay commit (nes_mod_register_local_only_plugin); a request made
+     * during activation came after the set was agreed, so it stays on. */
+    const char *local=nes_mod_local_only_reason();
+    if(local)fprintf(stderr,"nes_netplay: '%s' asked for local play while activating; it stays on in this session "
+                            "(its plugin should call nes_mod_register_local_only_plugin to be left out online)\n",local);
 #endif
     if(storage_len&&!np_sram_load(p+448+config_len,storage_len))return 0;
 #ifdef NESRECOMP_CYCLE_NET

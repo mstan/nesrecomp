@@ -199,6 +199,10 @@ twice. Turbo is refused online.
   persisting it (`nes_mod_runtime_commit_netplay_c`), and the session key
   `mods` (SHA-256 of the committed set and the content of each package it
   names) refuses a peer whose mods still differ before frame 0.
+  Features of plugins registered local-only
+  (`nes_mod_register_local_only_plugin`) are left out of the session on every
+  peer and logged (`[Mods] left out of this online session`); a mod never
+  refuses a session.
 - **SRAM**: host-authoritative, transferred before any guest code runs
   (`nes_netplay_boot_barrier`; RNET_STATE_OP_SRAM); guests persist only to
   `saves/netplay/`.

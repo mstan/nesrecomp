@@ -222,6 +222,24 @@ std::vector<NESModActivationCallback>& reset_callbacks() {
     return value;
 }
 
+/* Trusted plugins that cannot run in an online session (state outside the
+ * rollback machine, local timing): plugin id -> why. A feature that selects
+ * one is left out of online sessions, never refused (mod_runtime.h). */
+std::map<std::string, std::string>& local_only_plugins() {
+    static std::map<std::string, std::string> value;
+    return value;
+}
+
+bool feature_local_only(const Feature& feature, std::string* why) {
+    for (const PluginRef& plugin : feature.plugins) {
+        const auto it = local_only_plugins().find(plugin.id);
+        if (it == local_only_plugins().end()) continue;
+        if (why) *why = it->second;
+        return true;
+    }
+    return false;
+}
+
 struct Runtime {
     fs::path root;
     std::string game_id;
@@ -255,6 +273,7 @@ struct Runtime {
      * (cleared by scan), and the player's own selection while a host's set is
      * adopted for one session. */
     std::string committed_set;
+    std::string left_out;   /* features the last online commit left out, for the player */
     std::map<std::string, std::string> content_digests;
     bool temporary_selection = false;
     std::map<std::string, PackageSelection> offline_selections;
@@ -2342,15 +2361,16 @@ std::vector<const Package*> catalog_packages(Runtime& runtime) {
     return result;
 }
 
-/* One line per enabled feature, options sorted by id, "(none)\n" if empty.
- * Every enabled feature counts: peers run the same build, so the engine's
- * and the title's own packages are the same bytes on both, and a feature
- * that changes nothing in the simulation costs nothing to agree on. */
+/* The set an online session runs: one line per enabled feature, options
+ * sorted by id, "(none)\n" if empty. Every enabled feature counts (peers run
+ * the same build, so the engine's and the title's own packages are the same
+ * bytes on both) except a local-only one, which online sessions leave out. */
 std::string effective_set_text(Runtime& runtime) {
     std::string text;
     for (const Package* package : catalog_packages(runtime)) {
         for (const Feature& feature : package->features) {
             if (!feature_enabled(runtime, *package, feature)) continue;
+            if (feature_local_only(feature, nullptr)) continue;
             text += package->id + "@" + package->version + "/" + feature.id;
             std::map<std::string, std::string> options;
             for (const Option& option : package->options)
@@ -3248,6 +3268,47 @@ bool mod_runtime_commit_plan(const fs::path& rom_path, std::string* error, bool 
         runtime.committed_hd_original_payload.clear();
     }
     runtime.commit_succeeded = false;
+    runtime.left_out.clear();
+    /* Online: features whose plugins are local-only, and features that then
+     * no longer validate (they require one), are left out of this session
+     * only. The player's selection is kept and comes back after the session
+     * (end_temporary); every peer leaves out the same, so the committed set,
+     * and the session key "mods" built from it, still agree. */
+    if (!persist) {
+        auto leave_out = [&](const Package& package, const Feature& feature, const std::string& why) {
+            if (!runtime.temporary_selection) {
+                runtime.offline_selections = runtime.selections;
+                runtime.temporary_selection = true;
+            }
+            FeatureSelection& selection = package_selection(runtime, package).features[feature.id];
+            selection.enabled = false;
+            selection.has_enabled = true;
+            if (!runtime.left_out.empty()) runtime.left_out += ", ";
+            runtime.left_out += (feature.name.empty() ? feature.id : feature.name) + " (" + why + ")";
+        };
+        for (const Package* package : catalog_packages(runtime))
+            for (const Feature& feature : package->features) {
+                std::string why;
+                if (feature_enabled(runtime, *package, feature) && feature_local_only(feature, &why))
+                    leave_out(*package, feature, why);
+            }
+        for (int pass = 0; !runtime.left_out.empty() && pass < 8; ++pass) {
+            const Validation pending = validate(runtime);
+            if (pending.ok) break;
+            bool changed = false;
+            for (const Diagnostic& diagnostic : pending.diagnostics) {
+                const Package* package = selected_package(runtime, diagnostic.package_id);
+                const Feature* feature = package ? find_feature(*package, diagnostic.feature_id) : nullptr;
+                if (!feature || !feature_enabled(runtime, *package, *feature)) continue;
+                leave_out(*package, *feature, "needs a feature left out");
+                changed = true;
+            }
+            if (!changed) break;
+        }
+        if (!runtime.left_out.empty())
+            std::fprintf(stderr, "[Mods] left out of this online session (local only): %s\n",
+                         runtime.left_out.c_str());
+    }
     if (!rom_path.empty()) {
         std::string digest;
         if (!crc32_file(rom_path, digest, &runtime.error)) {
@@ -3351,6 +3412,16 @@ bool mod_runtime_retarget_image(const fs::path& image, std::string* error) {
 }
 
 }  // namespace NESRecomp
+
+extern "C" int nes_mod_register_local_only_plugin(const char* plugin_id, const char* why) {
+    if (!plugin_id || !NESRecomp::valid_id(plugin_id)) return 0;
+    NESRecomp::local_only_plugins()[plugin_id] = why && *why ? why : "local play only";
+    return 1;
+}
+
+extern "C" const char* nes_mod_runtime_left_out_c(void) {
+    return NESRecomp::state().left_out.c_str();
+}
 
 extern "C" void nes_mod_set_local_only(const char* name, int required) {
     if (!name || !*name) return;
@@ -3760,6 +3831,7 @@ extern "C" int nes_mod_runtime_plan_rows_c(NesModPkgRow* out, int max) {
         std::string features;
         for (const Feature& feature : package->features) {
             if (!feature_enabled(runtime, *package, feature)) continue;
+            if (feature_local_only(feature, nullptr)) continue;
             if (!features.empty()) features += ',';
             features += feature.id;
         }

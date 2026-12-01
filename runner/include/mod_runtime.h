@@ -143,9 +143,18 @@ int nes_mod_register_activation_plugin(const char* id,
  */
 int nes_mod_register_reset_callback(NESModActivationCallback callback);
 
-/* Trusted plugins may require local play. Requests are cleared before each
- * activation pass. The runner rejects an online launch before connecting.
- * `name` is a stable, human-readable feature name copied by the runtime. */
+/* A trusted plugin that cannot run in an online session (state outside the
+ * rollback machine, local timing) registers itself, at construction, with why.
+ * Online sessions then leave out every feature that selects it (and any that
+ * requires such a feature) for that session only: the player's selection is
+ * kept, every peer leaves out the same, the session is never refused, and
+ * nes_mod_runtime_left_out_c() names what was left out (also logged). */
+int nes_mod_register_local_only_plugin(const char* plugin_id, const char* why);
+const char* nes_mod_runtime_left_out_c(void);
+/* Older form: a request made while the plugin activates. It comes too late
+ * to leave the feature out (the session has agreed its set by then), so an
+ * online session only logs it and the feature stays on; register instead.
+ * Requests are cleared before each activation pass. */
 void nes_mod_set_local_only(const char* name, int required);
 const char* nes_mod_local_only_reason(void);
 
