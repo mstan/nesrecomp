@@ -12,7 +12,7 @@
 #
 # GCC and Clang take -ffile-prefix-map (or the -fdebug-/-fmacro- pair on older
 # compilers), MSVC takes /pathmap (which needs /experimental:deterministic)
-# and links with /PDBALTPATH:%_PDB% (the PDB's file name, not its path).
+# and links with /PDBALTPATH:<the PDB's file name> (not its path).
 # A compiler with none of these builds unchanged and says so.
 include_guard(GLOBAL)
 include(CheckCCompilerFlag)
@@ -69,7 +69,9 @@ function(nesrecomp_map_build_paths)
         else()
             message(STATUS "nesrecomp: this MSVC has no /pathmap; __FILE__ keeps build paths")
         endif()
-        add_link_options("/PDBALTPATH:%_PDB%")
+        # The PDB's file name, not its path. Spelled through the target's own
+        # PDB name: the Visual Studio generators escape a literal %_PDB%.
+        add_link_options("/PDBALTPATH:$<TARGET_PDB_FILE_NAME:$<TARGET_PROPERTY:NAME>>")
         return()
     endif()
     set(prefix "")
