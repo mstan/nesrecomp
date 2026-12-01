@@ -392,6 +392,8 @@ endfunction()
 #   foreign_controller  foreign_controller.c: a non-NES player character driven
 #                       through the game's own movement
 #   mod_audio           mod_audio.c: sound clips and streams mixed by mods
+#   chr_override        override_chr.c + chr_codec.c: CHR dumps and PNG tile
+#                       overrides a title's content tools load
 function(nesrecomp_add_cycle_components target)
     if(NOT TARGET ${target})
         message(FATAL_ERROR "nesrecomp_add_cycle_components: '${target}' is not a target")
@@ -409,9 +411,12 @@ function(nesrecomp_add_cycle_components target)
             target_sources(${target} PRIVATE "${root}/runner/src/foreign_controller.c")
         elseif(component STREQUAL "mod_audio")
             target_sources(${target} PRIVATE "${root}/runner/src/mod_audio.c")
+        elseif(component STREQUAL "chr_override")
+            target_sources(${target} PRIVATE "${root}/runner/src/override_chr.c" "${root}/runner/src/chr_codec.c")
+            target_include_directories(${target} PRIVATE "${root}/runner/src")
         else()
             message(FATAL_ERROR "nesrecomp_add_cycle_components: unknown component '${component}' "
-                                "(presentation, voxel, foreign_controller, mod_audio)")
+                                "(presentation, voxel, foreign_controller, mod_audio, chr_override)")
         endif()
     endforeach()
     target_include_directories(${target} PRIVATE "${root}/runner/include")
