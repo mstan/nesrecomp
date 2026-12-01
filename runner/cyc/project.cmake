@@ -393,3 +393,38 @@ function(nesrecomp_add_cycle_game target)
         message(STATUS "${target}: mods for ${CYC_GAME_ID} (from ${_nes_game_id_from}), image identity ${CYC_PROJECT_MOD_CRC32}")
     endif()
 endfunction()
+
+# Shared host components a title opts into by name, so no title lists engine
+# source paths in HOST_EXTRAS:
+#   nesrecomp_add_cycle_components(<target> <component>...)
+#   presentation        cyc_presentation.c: the cycle machine's RAM and input
+#                       for host-side presentation code
+#   voxel               the voxel renderer, its screen profile and camera keys
+#                       (adds presentation, which it needs)
+#   foreign_controller  foreign_controller.c: a non-NES player character driven
+#                       through the game's own movement
+#   mod_audio           mod_audio.c: sound clips and streams mixed by mods
+function(nesrecomp_add_cycle_components target)
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR "nesrecomp_add_cycle_components: '${target}' is not a target")
+    endif()
+    set(cyc_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    get_filename_component(root "${cyc_dir}/../.." ABSOLUTE)
+    foreach(component IN LISTS ARGN)
+        if(component STREQUAL "presentation")
+            target_sources(${target} PRIVATE "${cyc_dir}/cyc_presentation.c")
+        elseif(component STREQUAL "voxel")
+            target_sources(${target} PRIVATE "${cyc_dir}/cyc_presentation.c"
+                "${root}/runner/src/voxel_renderer.c" "${root}/runner/src/voxel_screen_profile.c"
+                "${root}/runner/src/keybinds.c")
+        elseif(component STREQUAL "foreign_controller")
+            target_sources(${target} PRIVATE "${root}/runner/src/foreign_controller.c")
+        elseif(component STREQUAL "mod_audio")
+            target_sources(${target} PRIVATE "${root}/runner/src/mod_audio.c")
+        else()
+            message(FATAL_ERROR "nesrecomp_add_cycle_components: unknown component '${component}' "
+                                "(presentation, voxel, foreign_controller, mod_audio)")
+        endif()
+    endforeach()
+    target_include_directories(${target} PRIVATE "${root}/runner/include")
+endfunction()
