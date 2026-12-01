@@ -104,6 +104,7 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_state.c
     ${NESRECOMP_CYC_DIR}/cyc_video.c
     ${NESRECOMP_CYC_DIR}/cyc_render.c
+    ${NESRECOMP_CYC_DIR}/cyc_widescreen.c
     # The trusted-plugin registries (runner/include/mod_function_hooks.h,
     # mod_savestate.h): dependency-free C, linked whether or not a game has mods.
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c
@@ -290,6 +291,66 @@ default_enabled = true
 feature = \"replay-capture\"
 id = \"nesrecomp.replay-capture\"
 ")
+endfunction()
+
+# The engine's Widescreen mod (cyc_widescreen.h) for a title that passes
+# WIDESCREEN: on by default, Aspect = Fit to screen (default), 16:9, 21:9,
+# 32:9; off is 4:3. A title's own extra choices come from options_file
+# ([[option]] blocks for feature "widescreen"), appended as they are.
+function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
+    string(TOLOWER "${rom_crc32}" crc)
+    set(extra "")
+    if(options_file)
+        file(READ "${options_file}" extra)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}")
+    endif()
+    file(GENERATE
+        OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+        CONTENT "format_version = 1
+id = \"nesrecomp.widescreen\"
+version = \"1.0.0\"
+name = \"Widescreen\"
+author = \"NESRecomp\"
+description = \"Shows more of the game to the sides. Turn it off for the original 4:3 picture.\"
+license = \"MIT\"
+resolver = \"declarative\"
+save_compatibility = \"stock\"
+
+[[target]]
+game_id = \"${game_id}\"
+rom_crc32 = \"${crc}\"
+
+[[feature]]
+id = \"widescreen\"
+name = \"Widescreen\"
+description = \"Shows more of the game to the sides. Off is the original 4:3 picture.\"
+group = \"Display\"
+exclusive_group = \"display-mode\"
+default_enabled = true
+
+[[plugin]]
+feature = \"widescreen\"
+id = \"nesrecomp.widescreen\"
+
+[[option]]
+feature = \"widescreen\"
+id = \"aspect\"
+label = \"Aspect\"
+type = \"choice\"
+default = \"fit\"
+[[option.choice]]
+value = \"fit\"
+label = \"Fit to screen\"
+[[option.choice]]
+value = \"16-9\"
+label = \"16:9\"
+[[option.choice]]
+value = \"21-9\"
+label = \"21:9\"
+[[option.choice]]
+value = \"32-9\"
+label = \"32:9\"
+${extra}")
 endfunction()
 
 # Opt-in: only a title that passes TWITCH_CHAT stages this content-free,
