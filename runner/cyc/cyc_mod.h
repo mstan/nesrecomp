@@ -168,7 +168,10 @@ void cyc_mod_isolated_job_resume(uint64_t cycles, uint16_t last_read,
  * returned with. False when it did not return within the budget
  * (cyc_mod_set_call_budget, CPU cycles; default 2,000,000), jammed, or
  * returned past the caller's frame, or reached modified ROM without native
- * coverage. Ending the scope restores the scratch machine after failure. */
+ * coverage. Ending the scope restores the scratch machine after failure.
+ * Re-entry from an explicitly allowed hook shares the enclosing call's
+ * remaining cycle budget; it cannot reset it. A fresh call after the
+ * enclosing call returns has its own complete budget. */
 bool cyc_mod_call(uint16_t routine, CycModRegs *regs);
 void cyc_mod_isolate_end(void);
 void cyc_mod_set_call_budget(uint64_t cycles);
@@ -177,6 +180,12 @@ void cyc_mod_set_call_budget(uint64_t cycles);
  * scope end resets the permission. The game's callbacks must keep their own
  * speculative presentation/simulation state separate from live state. */
 void cyc_mod_set_return_hook(void (*hook)(void));
+/* Pure observation of an isolated routine's 2A03 register writes. Cycle is
+ * relative to the current outer call. No gameplay clocks run; scope end
+ * clears the observer. Never mutate/reenter the machine from the callback. */
+typedef void (*CycModApuWriteHook)(uint16_t addr,uint8_t value,uint64_t cycle);
+extern CycModApuWriteHook cyc_mod_apu_write_hook;
+bool cyc_mod_set_apu_write_hook(CycModApuWriteHook hook);
 /* CPU adapter installed above: commits native device time before invoking
  * the trusted game callback. Other external RTS observers retain fallback. */
 void cyc_mod_return_observer(void);
@@ -184,6 +193,18 @@ void cyc_mod_return_observer(void);
  * RAM, bus values and clocks are untouched. The callback must not mutate the
  * machine or reenter guest execution. NULL restores unmodified reads. */
 void cyc_mod_set_ram_read_hook(uint8_t (*hook)(uint16_t pc, uint16_t addr, uint8_t value));
+/* Paired trusted operand storage, including RMW reads and both writes. A true
+ * writer handles the store in mod-owned state; physical RAM is unchanged.
+ * Bus timing, open bus, instruction fetches and DMA remain physical. The mod
+ * owns validation and serialization of its storage and isolated-call effects.
+ * Install both callbacks or clear both. Refuses a partial pair without mutation.
+ * Callbacks must not reenter guest execution. Legacy read-only hooks clear the
+ * paired writer, retaining their original read-only/RMW-excluded contract. */
+bool cyc_mod_set_ram_view(uint8_t (*read)(uint16_t,uint16_t,uint8_t),
+                          bool (*write)(uint16_t,uint16_t,uint8_t));
+/* Physical cartridge PRG offset for an ordinary ROM address, SIZE_MAX otherwise.
+ * A pure mapping query; RAM/open mappings and FDS never impersonate ROM. */
+size_t cyc_mod_prg_offset(uint16_t address);
 void cyc_mod_allow_isolated_hooks(bool allow);
 bool cyc_mod_call_commit_hooked(uint16_t routine, CycModRegs *regs);
 bool cyc_mod_call_commit(uint16_t routine, CycModRegs *regs);

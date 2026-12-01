@@ -1762,7 +1762,11 @@ int cyc_sdl_main(const char *title_in, int scale)
             cyc_settings_profile(&s_set, s_extras->input_profile);
         }
     }
+    memset(s_key_hold, 0, sizeof s_key_hold);
+    memset(s_pad_hold, 0, sizeof s_pad_hold);
+    memset(s_act_hold, 0, sizeof s_act_hold);
     memset(s_game_hold, 0, sizeof s_game_hold);
+    memset(s_sc_hold, 0, sizeof s_sc_hold);
     if (scale > 0) s_set.window_scale = scale;
     s_fds = cyc_is_fds();
     s_set.bind.shortcut_off = s_fds ? 0u : (1u << CYC_SC_DISK);
@@ -2032,10 +2036,12 @@ int cyc_sdl_main(const char *title_in, int scale)
             cyc_host_window_game_input(st.game_buttons, CYC_INPUT_PLAYERS);
             uint8_t pad0 = st.buttons[0], pad1 = st.buttons[1];
             if (hold_input) {
-                bool any_game = false;
-                for (int p = 0; p < CYC_INPUT_PLAYERS; p++) any_game |= st.game_buttons[p] != 0;
-                if (pad0 || pad1 || any_game) {
+                bool any_held = false;
+                for (int p = 0; p < CYC_INPUT_PLAYERS; p++)
+                    any_held |= st.buttons[p] != 0 || st.game_buttons[p] != 0;
+                if (any_held) {
                     pad0 = pad1 = 0;
+                    memset(st.buttons, 0, sizeof st.buttons);
                     memset(st.game_buttons, 0, sizeof st.game_buttons);
                 }
                 else hold_input = false;
@@ -2045,9 +2051,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             const uint8_t phys[2] = {pad0, pad1};
 #ifdef NESRECOMP_NET
             if(online) {
-                int player=nes_netplay_input_player();if(player<0||player>=CYC_INPUT_PLAYERS)player=0;
-                int admit=cyc_net_admit_game(open||inactive||hold_input?0:st.buttons[player],
-                    open||inactive||hold_input?0:st.game_buttons[player]);
+                int admit=cyc_net_admit_players(st.buttons,st.game_buttons,open||inactive||hold_input);
                 if(!admit){SDL_Delay(1);continue;}
                 s_frames_done=(long)cyc_ring_frame;replay=cyc_net_replaying();cyc_net_input(buttons);
                 cyc_replay_suspend("online play");
@@ -2298,8 +2302,13 @@ int cyc_sdl_main(const char *title_in, int scale)
     s_audio_dev = 0;
     s_audio_rate = 0;
     s_audio_dev = 0;
-    for (int i = 0; i < s_pad_count; ++i) SDL_GameControllerClose(s_pads[i]);
+    for (int i = 0; i < s_pad_count; ++i) {
+        SDL_GameControllerClose(s_pads[i]);s_pads[i]=NULL;
+    }
+    s_pad_count=0;
     if (s_vpad_joy) SDL_JoystickClose(s_vpad_joy);
+    s_vpad_joy=NULL;
+    free(s_vpad);s_vpad=NULL;s_vpad_count=s_vpad_next=0;
 #ifdef NESRECOMP_CYCLE_HDPACK
     cyc_hd_gpu_destroy(s_hd_gpu,false);s_hd_gpu=NULL;
 #endif

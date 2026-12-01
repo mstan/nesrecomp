@@ -36,7 +36,18 @@ if(NOT NESRECOMP_RBENGINE_ROOT)
 endif()
 
 option(NESRECOMP_ENABLE_NET "Build recomp-net rollback netplay for game targets" OFF)
-option(NESRECOMP_NET_ICE "Enable recomp-net ICE/libjuice WAN transport (not wired in the NES host yet)" OFF)
+option(NESRECOMP_NET_ICE "Enable recomp-net ICE/libjuice lobby transport" OFF)
+
+# The NES shared runtime is linked into every target of the engine's directory
+# (cmake/NesSharedRuntime.cmake link_libraries). The netplay libraries and their
+# third-party dependencies (libjuice, which exports its targets) do not use it;
+# add them without that directory default.
+macro(_nesrecomp_add_net_subdirectory source binary)
+    get_property(_nes_net_saved_links DIRECTORY PROPERTY LINK_LIBRARIES)
+    set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
+    add_subdirectory("${source}" "${binary}" EXCLUDE_FROM_ALL)
+    set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${_nes_net_saved_links}")
+endmacro()
 
 function(_nesrecomp_add_recomp_net)
     if(TARGET recomp_net)
@@ -50,8 +61,8 @@ function(_nesrecomp_add_recomp_net)
     set(RNET_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(RNET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(RNET_ENABLE_ICE ${NESRECOMP_NET_ICE} CACHE BOOL "" FORCE)
-    add_subdirectory("${NESRECOMP_RECOMP_NET_ROOT}"
-                     "${CMAKE_BINARY_DIR}/recomp-net-build" EXCLUDE_FROM_ALL)
+    _nesrecomp_add_net_subdirectory("${NESRECOMP_RECOMP_NET_ROOT}"
+                                    "${CMAKE_BINARY_DIR}/recomp-net-build")
     if(WIN32 AND NESRECOMP_NET_ICE)
         target_include_directories(recomp_net PRIVATE
             "${NESRECOMP_RUNNER_ROOT}/src/netplay/compat")
@@ -78,8 +89,8 @@ function(_nesrecomp_add_rbengine)
     enable_language(CXX)
     set(RECOMP_NET_ROOT "${NESRECOMP_RECOMP_NET_ROOT}" CACHE PATH "" FORCE)
     set(RBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${NESRECOMP_RBENGINE_ROOT}"
-                     "${CMAKE_BINARY_DIR}/retcomm-rbengine-build" EXCLUDE_FROM_ALL)
+    _nesrecomp_add_net_subdirectory("${NESRECOMP_RBENGINE_ROOT}"
+                                    "${CMAKE_BINARY_DIR}/retcomm-rbengine-build")
     if(NOT TARGET retcomm_rbengine)
         message(FATAL_ERROR
             "retcomm-rbengine CMake did not create target retcomm_rbengine")

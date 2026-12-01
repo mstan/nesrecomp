@@ -56,7 +56,7 @@ void nes_rb_digest_image(const uint8_t *img,size_t len,NesRbDigest *out) {
          * its read cursor follows the host audio consumer, not emulated time.
          * Keep it in local rollback/save images, outside simulation digests.
          * The actual APU/DMC/controller state remains hashed below. */
-        if(!memcmp(img+at,"AOUT",4)){at+=8+n;continue;}
+        if(!memcmp(img+at,"AOUT",4)||!memcmp(img+at,"MOUT",4)){at+=8+n;continue;}
         /* PIC* (picture index, line captures, background opacity, native raster
          * scratch) is presentation: a function of the simulation state, and not
          * produced at all on frames nobody sees. The CPU-visible PPU (PPU ),
