@@ -7,6 +7,8 @@ option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dump
 set(NESRECOMP_GAME_VERSION "development" CACHE STRING "Game release version in diagnostic logs")
 set(NESRECOMP_BUILD_REVISION "unknown" CACHE STRING "Source revision in diagnostic logs")
 include("${CMAKE_CURRENT_LIST_DIR}/../recomp_net.cmake")
+# Quick builds by default; release is a named choice (cmake/NesBuildProfile.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesBuildProfile.cmake")
 
 # recomp-ui (launcher + in-game menu, runner/cyc/cyc_ui.h) for windowed
 # targets. NESRECOMP_RECOMP_UI names a checkout; empty uses the calling

@@ -19,7 +19,8 @@ param(
     [scriptblock]$ValidateStage,
     [string]$AuthoredModState,
     [switch]$SkipBuild,
-    [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = ''
+    [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = '',
+    [ValidateSet('quick', 'release')][string]$BuildProfile = 'quick'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release_windows_common.ps1')
@@ -27,7 +28,7 @@ $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $ProjectRoot $BuildDir }
 if (-not $SkipBuild) {
     if (-not $Rom) { throw 'Supply -Rom with the original ROM path.' }
-    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation
+    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation -BuildProfile $BuildProfile
 }
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
 if ($cache -notmatch '(?m)^NESRECOMP_BACKEND:STRING=cycle\r?$') { throw 'Refusing to package a legacy build.' }
