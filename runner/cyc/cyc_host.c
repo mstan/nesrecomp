@@ -165,7 +165,7 @@
 #include "cyc_core.h"
 #include "cyc_host.h"
 #include "../../common/nes_cart.h"
-#include "cyc_png.h"
+#include "retro_presentation/png.h"
 #include "cyc_ring.h"
 #include "cyc_trace.h"
 #include "../../common/nes_fds.h"
@@ -991,7 +991,7 @@ static void write_presentation(const char *base, long frame, uint64_t now_ms, bo
     char path[1024];
     if (numbered) numbered_path(path, sizeof(path), base, frame);
     else snprintf(path, sizeof(path), "%s", base);
-    if (!cyc_write_png(path, buf, w, h)) fprintf(stderr, "cannot write %s\n", path);
+    if (rp_png_write_argb(path, buf, w, h, w) != 0) fprintf(stderr, "cannot write %s\n", path);
 }
 
 /* ---- save states: the headless host's section (cyc_state.h) ----
@@ -1968,7 +1968,7 @@ session_restart:
         if (screenshot && shot_every > 0 && frame % shot_every == 0) {
             char path[1024];
             numbered_path(path, sizeof path, screenshot, frame);
-            if (!cyc_write_png(path, cyc_frame_argb(), 256, 240)) fprintf(stderr, "cannot write %s\n", path);
+            if (rp_png_write_argb(path, cyc_frame_argb(), 256, 240, 256) != 0) fprintf(stderr, "cannot write %s\n", path);
         }
         if (mem_out && frame == mem_frame) {
             FILE *mf = fopen(mem_out, "w");
@@ -2125,7 +2125,7 @@ session_restart:
     }
     if (hash_f) fclose(hash_f);
     if (trace_f) fclose(trace_f);
-    if (screenshot && !cyc_write_png(screenshot, cyc_frame_argb(), 256, 240))
+    if (screenshot && rp_png_write_argb(screenshot, cyc_frame_argb(), 256, 240, 256) != 0)
         fprintf(stderr, "cannot write %s\n", screenshot);
 #ifndef CYC_ORACLE
     if (present_out) write_presentation(present_out, frame - 1, emulated_ms(frame), false);

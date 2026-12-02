@@ -23,6 +23,7 @@ void cyc_settings_default(CycSettings *s)
     s->fullscreen = 0;
     s->integer_scale = 1;
     s->linear_filter = 0;
+    s->sharp_filter = 0;
     s->vsync = 1;
     s->audio_enabled = 1;
     s->audio_synthesis = 0;
@@ -179,6 +180,7 @@ bool cyc_settings_load(CycSettings *s, const char *path, FILE *log, const CycSet
             else if (eq_ci(key, "Fullscreen")) bad = !parse_int(val, &v) || (s->fullscreen = clampi(v, 0, 2), 0);
             else if (eq_ci(key, "IntegerScale")) bad = !parse_int(val, &v) || (s->integer_scale = v != 0, 0);
             else if (eq_ci(key, "LinearFilter")) bad = !parse_int(val, &v) || (s->linear_filter = v != 0, 0);
+            else if (eq_ci(key, "SharpFilter")) bad = !parse_int(val, &v) || (s->sharp_filter = v != 0, 0);
             else if (eq_ci(key, "Shader")) {
                 size_t length = strlen(val);
                 if (length >= sizeof s->shader_path) bad = true;
@@ -283,8 +285,8 @@ bool cyc_settings_save(const CycSettings *s, const char *path, const CycSettings
     if (!f) return false;
     fprintf(f, "# NESRecomp cycle-backend settings: the launcher, the in-game menu and the\n"
                "# window write this file. Keys are SDL key and controller names.\n");
-    fprintf(f, "[Display]\nWindowScale = %d\nFullscreen = %d\nIntegerScale = %d\nLinearFilter = %d\nVSync = %d\n",
-            s->window_scale, s->fullscreen, s->integer_scale, s->linear_filter, s->vsync);
+    fprintf(f, "[Display]\nWindowScale = %d\nFullscreen = %d\nIntegerScale = %d\nLinearFilter = %d\nSharpFilter = %d\nVSync = %d\n",
+            s->window_scale, s->fullscreen, s->integer_scale, s->linear_filter, s->sharp_filter, s->vsync);
     if (s->shader_path[0]) fprintf(f, "Shader = %s\n", s->shader_path);
     fprintf(f,"HdPackEnabled = %d\nHdPackDir = %s\n",s->hdpack_enabled,s->hdpack_dir);
 #ifdef NESRECOMP_CYCLE_HDPACK

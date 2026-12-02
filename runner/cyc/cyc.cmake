@@ -110,7 +110,6 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_diagnostics.c
     ${NESRECOMP_CYC_DIR}/cyc_path_report.c
     ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
-    ${NESRECOMP_CYC_DIR}/cyc_png.c
     ${NESRECOMP_CYC_DIR}/cyc_overlay.c
     # Game additions (cyc_host_extras.h, cyc_session.h), mod hook sites
     # (cyc_hooks.h), the machine as mods see it (cyc_mod.h), save states
@@ -186,7 +185,6 @@ function(nesrecomp_cyc_add_oracle target)
         ${NESRECOMP_CYC_DIR}/cyc_trace.c
         ${NESRECOMP_CYC_DIR}/cyc_host.c
         ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
-        ${NESRECOMP_CYC_DIR}/cyc_png.c
     )
     target_compile_definitions(${target} PRIVATE CYC_ORACLE)
     target_include_directories(${target} PRIVATE ${NESRECOMP_CYC_DIR})
@@ -230,7 +228,8 @@ function(nesrecomp_cyc_enable_sdl target)
     target_sources(${target} PRIVATE ${NESRECOMP_CYC_DIR}/cyc_sdl.c ${NESRECOMP_CYC_DIR}/cyc_input.c
         ${NESRECOMP_CYC_DIR}/cyc_settings.c ${NESRECOMP_CYC_DIR}/cyc_tcp.c
         ${NESRECOMP_CYC_DIR}/cyc_chat.c ${NESRECOMP_CYC_DIR}/cyc_affinity.c
-        ${NESRECOMP_CYC_DIR}/cyc_shader.c)
+        ${NESRECOMP_CYC_DIR}/cyc_shader.c
+        "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/src/sdl2.c")
     target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)

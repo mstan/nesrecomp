@@ -63,6 +63,7 @@ static void to_launcher(const CycSettings *s, RecompLauncherCSettings *io, const
     io->fullscreen = s->fullscreen;
     io->integer_scale = s->integer_scale;
     io->linear_filter = s->linear_filter;
+    io->sharp_filter = s->sharp_filter;
 #ifdef CYC_WITH_GLSL
     snprintf(io->shader_path, sizeof io->shader_path, "%s", s->shader_path);
 #endif
@@ -111,7 +112,8 @@ static void from_launcher(const RecompLauncherCSettings *io, CycSettings *s, con
     s->window_scale = io->window_scale < 1 ? 1 : io->window_scale > 8 ? 8 : io->window_scale;
     s->fullscreen = io->fullscreen < 0 ? 0 : io->fullscreen > 2 ? 2 : io->fullscreen;
     s->integer_scale = io->integer_scale != 0;
-    s->linear_filter = io->linear_filter != 0;
+    s->sharp_filter = io->sharp_filter != 0;
+    s->linear_filter = io->linear_filter != 0 && !s->sharp_filter;
 #ifdef CYC_WITH_GLSL
     snprintf(s->shader_path, sizeof s->shader_path, "%s", io->shader_path);
 #endif
@@ -263,6 +265,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     gi.hdpack_supported = 0;
 #endif
     gi.has_integer_scale = 1;
+    gi.has_sharp_filter = 1;          /* Scaling filter: Nearest, Linear or Sharp fractional */
 #ifdef CYC_WITH_GLSL
     gi.has_shader = cyc_shader_available();
 #endif

@@ -5,9 +5,10 @@
  * (48000 Hz, or the title's CycHostExtras.audio_rate). Registration copies the
  * caller's samples, so a game may release its loader buffer immediately. The
  * title's audio_mix hook (cyc_host_extras.h) calls nes_mod_audio_mix on each
- * block the host produces, before SDL queues it (or the headless host writes
- * WAV); it never opens a second audio device and therefore follows the host's
- * volume and timing.
+ * block the host produces, before the SDL host's clock-domain bridge
+ * (recomp-audio-core) takes it (or the headless host writes WAV); it never
+ * opens a second audio device and therefore follows the host's volume and
+ * timing.
  *
  * All functions are called on the emulation thread. The audio callback only
  * consumes the already-mixed bridge output and never touches this state.
