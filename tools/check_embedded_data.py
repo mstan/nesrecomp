@@ -13,7 +13,8 @@ RAM) sit at their CPU address inside every disk file loaded there that holds
 the same bytes (fwNES or raw .fds sides); a cartridge's RAM-view runs are
 located by their bytes (runs of MIN_RUN bytes or more). The program keeps each
 RAM view's runs back to back (the bytes it checks RAM against), so a window
-across two consecutive code map runs counts as code.
+across two consecutive code map runs counts as code, as does one across a
+run's end and the zero padding after the program's array.
 
 Every WINDOW-byte run of each input that occurs verbatim in the program is
 found. A found run is data when at least half of its bytes are not code
@@ -288,8 +289,12 @@ def main() -> int:
     prg_runs, ram_runs = read_code_map(code_map)
     mark_code(parts, prg_runs, ram_runs)
     # A RAM view keeps its runs back to back (the bytes it checks RAM against,
-    # in code map order), so a window across two consecutive runs is code too.
-    code_content = [run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)]
+    # in code map order), so a window across two consecutive runs is code too,
+    # and so is one across a view's end and the zero padding the compiler
+    # places after its array.
+    pad = bytes(args.window - 1)
+    code_content = ([run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)] +
+                    [pad + run + pad for _, run in ram_runs])
     machine_paths = [p.resolve() for p in (image, bios) if p]
     machine_paths += [p.parent for p in machine_paths]
     failed = False
