@@ -7,6 +7,7 @@
 #include "cyc_tcp.h"
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,28 @@ void cyc_tcp_ok(int id, const char *fields)
     snprintf(b, n, "{\"id\":%d,\"ok\":true%s%s}", id, fields && *fields ? "," : "", fields ? fields : "");
     send_line(b);
     free(b);
+}
+
+void cyc_tcp_reply_fmt(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    va_list copy;
+    va_copy(copy, args);
+    int len = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    char *raw = len >= 0 ? (char *)malloc((size_t)len + 1) : NULL;
+    if (raw) vsnprintf(raw, (size_t)len + 1, format, args);
+    va_end(args);
+    if (!raw) return;
+    int id = 0;
+    char *fields = strchr(raw, ',');
+    char *end = strrchr(raw, '}');
+    if (sscanf(raw, "{\"id\":%d", &id) == 1 && fields && end && end > fields) {
+        *end = 0;
+        cyc_tcp_ok(id, fields + 1);
+    }
+    free(raw);
 }
 
 void cyc_tcp_quote(const char *s, char *out, size_t n)

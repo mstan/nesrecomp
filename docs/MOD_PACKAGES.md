@@ -1,16 +1,5 @@
 # NESRecomp mod packages and trusted plugins
 
-NES mod support is an explicit per-game build feature:
-
-```cmake
-set(NESRECOMP_ENABLE_MODS ON CACHE BOOL "" FORCE)
-include(${NESRECOMP_ROOT}/runner/runner.cmake)
-```
-
-The normal default is `OFF`. Opting in compiles the package runtime and opens
-recomp-ui's compile-time Mods gate. The launcher shows Mods only after the game
-also initializes a valid provider.
-
 Every windowed cycle game (`nesrecomp_add_cycle_game`) has the package runtime
 and the Mods screen with no option. Packages target its game id: `GAME_ID "my-game"`
 when the call names one, else game.toml `[game] output_prefix`, else the

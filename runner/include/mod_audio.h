@@ -1,11 +1,13 @@
 /*
  * mod_audio.h -- small host-side PCM overlay mixer for trusted game mods.
  *
- * Clips are immutable mono signed-16 PCM at the NES runner's 44100 Hz output
- * rate. Registration copies the caller's samples, so a game may release its
- * loader buffer immediately. Playback is mixed into the same frame as the NES
- * APU; it never opens a second audio device and therefore stays synchronized
- * with the runner's existing volume and clock-domain bridge.
+ * Clips are immutable mono signed-16 PCM at the cycle host's output rate
+ * (48000 Hz, or the title's CycHostExtras.audio_rate). Registration copies the
+ * caller's samples, so a game may release its loader buffer immediately. The
+ * title's audio_mix hook (cyc_host_extras.h) calls nes_mod_audio_mix on each
+ * block the host produces, before SDL queues it (or the headless host writes
+ * WAV); it never opens a second audio device and therefore follows the host's
+ * volume and timing.
  *
  * All functions are called on the emulation thread. The audio callback only
  * consumes the already-mixed bridge output and never touches this state.
