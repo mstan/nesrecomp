@@ -8,7 +8,8 @@
  * The window (cyc_sdl.c) registers its commands: input actions and device
  * input through the bindings, the Disk action, the runtime menu, the HLE
  * axes, screenshots of the picture and of everything the window presents
- * (picture, toast, menu, dev bar), the state, the always-on event ring, quit.
+ * (picture, toast, menu, dev bar), the state, the event ring (development
+ * builds only: a player build has none, cyc_ring.h), quit.
  * With it every window check runs on a hidden or offscreen window.
  */
 #pragma once
