@@ -462,7 +462,7 @@ player turns the disk with the bindable Disk action ([The window](#the-window));
 see also [Disk saves and sides](#disk-saves-and-sides).
 
 In development builds (headless, developer surface, LLE reference, Debug;
-`NESRECOMP_EVENT_RING`, `cyc.cmake`) the drive and the board record every
+`NESRECOMP_DEBUG_RINGS`, `cyc.cmake`) the drive and the board record every
 event from power-on into the event ring (`cyc_ring.h`); the player program
 has no ring. It holds register accesses (a polling loop folds into one event
 with a repeat count), IRQ edges and acknowledges, each clocked byte with its

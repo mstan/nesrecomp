@@ -38,7 +38,7 @@ controller's buttons), `action`, `disk` (press / choose / eject / insert), `menu
 `ring_dump`, `zapper`, `mod_feature`, `save_state`, `quit`. Debug and development
 builds keep the always-on rings; `ring_dump` queries them retroactively. Do not
 pause the game to inspect one frame: read the ring for the window of interest.
-The player program is built without the event ring (`NESRECOMP_EVENT_RING`,
+The player program is built without the event ring (`NESRECOMP_DEBUG_RINGS`,
 `runner/cyc/cyc.cmake`) and does not register `ring_dump`; the rest of the
 server is the same.
 

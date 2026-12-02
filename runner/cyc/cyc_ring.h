@@ -4,7 +4,7 @@
  * Devices whose behaviour a run needs to be explained after the fact (the FDS
  * RAM Adapter and drive first) record every event here from power-on, in
  * every development build (headless, developer surface, LLE reference, Debug,
- * tests). Player builds do not have it (NESRECOMP_EVENT_RING below). Nothing
+ * tests). Player builds do not have it (NESRECOMP_DEBUG_RINGS below). Nothing
  * arms it: a probe joins late and queries the window it wants by event index
  * or by frame. The ring keeps the newest
  * CYC_RING_CAPACITY events; older ones are evicted, and per-kind totals keep
@@ -19,7 +19,7 @@
  * or NESRECOMP_CYC_RING_DUMP=FILE for any host, written at exit; the TCP
  * server's ring_dump).
  *
- * NESRECOMP_EVENT_RING is an engine property decided per target by
+ * NESRECOMP_DEBUG_RINGS is an engine property decided per target by
  * nesrecomp_add_cycle_game (runner/cyc/project.cmake): 1 in development
  * builds, 0 in the windowed player program. With 0 the recording calls
  * compile to nothing, the query and dump functions do not exist, and only the
@@ -31,8 +31,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef NESRECOMP_EVENT_RING
-#define NESRECOMP_EVENT_RING 1
+#ifndef NESRECOMP_DEBUG_RINGS
+#define NESRECOMP_DEBUG_RINGS 1
 #endif
 
 #ifdef __cplusplus
@@ -239,7 +239,7 @@ typedef struct {
  * build: it is the machine's frame count, not part of the ring. */
 extern uint32_t cyc_ring_frame;
 
-#if NESRECOMP_EVENT_RING
+#if NESRECOMP_DEBUG_RINGS
 void cyc_ring_reset(void);
 /* Record an event at the current cycle. Reads fold into an identical
  * previous read, RAM_INTERP events into the previous one of the same chunk

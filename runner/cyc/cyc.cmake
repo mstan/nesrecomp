@@ -156,17 +156,18 @@ option(NESRECOMP_DEV_UI "Window developer surface: FDS drive bar, dev keys (F1-F
 set(NESRECOMP_BUILD_INPUT_PATHS "AUTO" CACHE STRING
     "Compile the build machine's input paths in as defaults (AUTO: headless targets only)")
 set_property(CACHE NESRECOMP_BUILD_INPUT_PATHS PROPERTY STRINGS AUTO ON OFF)
-# The event ring (cyc_ring.h) is a debug tool: development builds record it,
-# the player program does not. AUTO (default) decides per target in
+# The debug rings (the machine's event ring, cyc_ring.h, and the foreign
+# movement controllers' trace ring, foreign_controller.h) are a debug tool:
+# development builds record them, the player program does not. AUTO (default) decides per target in
 # nesrecomp_add_cycle_game: on for a headless target, a target with the
 # developer surface (NESRECOMP_DEV_UI or DEV_UI), the LLE reference build and
 # the Debug configuration; off for the windowed player program. ON or OFF
 # forces it for every target (the packager refuses a windowed ON build).
-set(NESRECOMP_EVENT_RING "AUTO" CACHE STRING
-    "Event ring (cyc_ring.h): AUTO (development builds only), ON or OFF")
-set_property(CACHE NESRECOMP_EVENT_RING PROPERTY STRINGS AUTO ON OFF)
-if(NOT NESRECOMP_EVENT_RING MATCHES "^(AUTO|ON|OFF)$")
-    message(FATAL_ERROR "NESRECOMP_EVENT_RING must be AUTO, ON or OFF (got '${NESRECOMP_EVENT_RING}')")
+set(NESRECOMP_DEBUG_RINGS "AUTO" CACHE STRING
+    "Debug rings (cyc_ring.h, foreign_controller.h): AUTO (development builds only), ON or OFF")
+set_property(CACHE NESRECOMP_DEBUG_RINGS PROPERTY STRINGS AUTO ON OFF)
+if(NOT NESRECOMP_DEBUG_RINGS MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "NESRECOMP_DEBUG_RINGS must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_RINGS}')")
 endif()
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")

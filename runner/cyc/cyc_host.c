@@ -1133,7 +1133,7 @@ static int host_main(int argc, char **argv) {
     long ring_first = 0, ring_last = -1, log_first = 0, log_last = -1;
     CycFdsOptions fds_opt;
     cyc_fds_default_options(&fds_opt);
-#if NESRECOMP_EVENT_RING
+#if NESRECOMP_DEBUG_RINGS
     cyc_ring_dump_at_exit_from_env();
 #endif
 #endif
@@ -1209,7 +1209,7 @@ static int host_main(int argc, char **argv) {
 #ifndef CYC_ORACLE
         else if (!strcmp(argv[i], "--interp-only")) cyc_run_native = false;
         else if (!strcmp(argv[i], "--ring-out") && i + 1 < argc) {
-#if NESRECOMP_EVENT_RING
+#if NESRECOMP_DEBUG_RINGS
             ring_out = argv[++i], headless = true;
 #else
             fprintf(stderr, "--ring-out: this is a player build without the event ring; use a development build\n");
@@ -2075,7 +2075,7 @@ session_restart:
     bool disk_ok = fds_save_flush(CYC_FDS_SAVE_EXIT);
     if (cyc_is_fds()) {
         char ring_note[64] = "";
-#if NESRECOMP_EVENT_RING
+#if NESRECOMP_DEBUG_RINGS
         snprintf(ring_note, sizeof(ring_note), ", %llu FDS events recorded", (unsigned long long)cyc_ring_total());
 #endif
         printf("fds: side %d in the drive at exit, %u disk bytes written, %u disk save%s written%s%s%s\n",
@@ -2093,7 +2093,7 @@ session_restart:
                (double)load_frames * cyc_host_frame_seconds(), load_wall, realtime ? " (paced)" : " (unpaced)",
                wall_seconds() - run_start);
     }
-#if NESRECOMP_EVENT_RING
+#if NESRECOMP_DEBUG_RINGS
     if (ring_out) {
         FILE *rf = fopen(ring_out, "w");
         if (!rf) { fprintf(stderr, "cannot write %s\n", ring_out); return 2; }
