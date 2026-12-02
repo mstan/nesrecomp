@@ -25,6 +25,11 @@ followed by a counting sequence, two such sequences interleaved byte by byte
 or four interleaved, or a bit mask with at most four bit edges) are ignored: any program contains
 them (code-position bitsets, integer constants, compression and font tables),
 while a real copy of graphics, tables or text shows in its many other windows.
+PE windows overlapping validated base-relocation pointers are ignored: their
+linker-assigned address bytes are not image content. Only fully file-backed
+PE32 HIGHLOW or PE32+ DIR64 slots pointing into mapped image headers or sections qualify.
+Unknown or malformed PE metadata grants no exclusions. Another occurrence of
+the same window outside those slots still counts normally.
 The FDS disk-format structure every disk reader carries (the fwNES header and
 the block-1 signature "*NINTENDO-HVC*") counts as code, not data.
 
@@ -214,6 +219,98 @@ def mark_code(parts: list[dict], prg_runs, ram_runs) -> None:
             mark_format(part)
 
 
+def pe_relocation_bytes(blob: bytes) -> set[int]:
+    """File offsets of validated PE base-relocation pointers, else no exclusions.
+
+    Do not infer pointers from their values alone: require the relocation
+    directory, a supported relocation type, and a mapped in-image target.
+    """
+    def uint(at: int, size: int) -> int:
+        if at < 0 or at + size > len(blob):
+            raise ValueError('truncated PE field')
+        return int.from_bytes(blob[at:at + size], 'little')
+
+    try:
+        if blob[:2] != b'MZ':
+            return set()
+        pe = uint(0x3C, 4)
+        if pe < 0x40 or blob[pe:pe + 4] != b'PE\0\0':
+            return set()
+        count, opt_size = uint(pe + 6, 2), uint(pe + 20, 2)
+        opt = pe + 24
+        table = opt + opt_size
+        if not count or table + count * 40 > len(blob):
+            return set()
+        magic = uint(opt, 2)
+        if magic == 0x10B:
+            width, kind, dirs, base_at = 4, 3, 96, 28
+        elif magic == 0x20B:
+            width, kind, dirs, base_at = 8, 10, 112, 24
+        else:
+            return set()
+        if opt_size < dirs:
+            return set()
+        directory_count = uint(opt + dirs - 4, 4)
+        if directory_count <= 5 or dirs + directory_count * 8 > opt_size:
+            return set()
+        image_base, image_size = uint(opt + base_at, width), uint(opt + 56, 4)
+        headers = uint(opt + 60, 4)
+        if (not image_size or image_base + image_size > 1 << (width * 8) or
+                not table + count * 40 <= headers <= len(blob)):
+            return set()
+        # Keep both virtual and raw ranges unambiguous. A zero-filled virtual
+        # tail may be a pointer target, but a relocation slot must be on disk.
+        sections: list[tuple[int, int, int, int]] = []
+        for i in range(count):
+            at = table + i * 40
+            virtual, rva = uint(at + 8, 4), uint(at + 12, 4)
+            size, raw = uint(at + 16, 4), uint(at + 20, 4)
+            span = max(virtual, size)
+            if (not span or rva < headers or rva + span > image_size or
+                    (size and (raw < headers or raw + size > len(blob)))):
+                return set()
+            for old_rva, old_span, old_raw, old_size in sections:
+                if (rva < old_rva + old_span and old_rva < rva + span or
+                        size and old_size and raw < old_raw + old_size and old_raw < raw + size):
+                    return set()
+            sections.append((rva, span, raw, size))
+
+        def file_offset(rva: int, size: int) -> int:
+            for start, _, raw, raw_size in sections:
+                if start <= rva and rva + size <= start + raw_size:
+                    return raw + rva - start
+            raise ValueError('PE RVA is not fully file-backed')
+
+        reloc_rva, reloc_size = uint(opt + dirs + 5 * 8, 4), uint(opt + dirs + 5 * 8 + 4, 4)
+        if not reloc_rva or not reloc_size:
+            return set()
+        cursor = file_offset(reloc_rva, reloc_size)
+        end = cursor + reloc_size
+        relocated: set[int] = set()
+        while cursor < end:
+            if cursor + 8 > end:
+                return set()
+            page, block_size = uint(cursor, 4), uint(cursor + 4, 4)
+            if page & 0xFFF or block_size < 8 or block_size % 4 or cursor + block_size > end:
+                return set()
+            for at in range(cursor + 8, cursor + block_size, 2):
+                entry = uint(at, 2)
+                if entry >> 12 == 0:  # IMAGE_REL_BASED_ABSOLUTE padding
+                    continue
+                if entry >> 12 != kind:
+                    return set()
+                slot = file_offset(page + (entry & 0xFFF), width)
+                target = uint(slot, width) - image_base
+                if not (0 <= target < headers or
+                        any(rva <= target < rva + span for rva, span, _, _ in sections)):
+                    return set()
+                relocated.update(range(slot, slot + width))
+            cursor += block_size
+        return relocated
+    except ValueError:
+        return set()
+
+
 def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int) -> list[dict]:
     # Windows of compiled instruction runs, wherever the image holds them.
     content = {run[i:i + window] for run in runs for i in range(len(run) - window + 1)}
@@ -224,10 +321,11 @@ def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int) -> 
             w = data[i:i + window]
             if not trivial(w):
                 wanted.setdefault(w, []).append((index, i))
+    relocated = pe_relocation_bytes(blob)
     present = set()
     for j in range(len(blob) - window + 1):
         w = blob[j:j + window]
-        if w in wanted:
+        if w in wanted and w not in present and not any(k in relocated for k in range(j, j + window)):
             present.add(w)
     explained = [bytearray(len(p['data'])) for p in parts]
     data_hit = [bytearray(len(p['data'])) for p in parts]
