@@ -1029,6 +1029,23 @@ static void tcp_state(int id, const char *line)
     cyc_tcp_ok(id, f);
 }
 
+/* One bug-report file from the replay recorder (cyc_replay_report): the
+ * newest segments, the machine now, the picture and an optional "text". */
+static void tcp_replay_report(int id, const char *line)
+{
+    char text[1024] = "", path[1400], q[1500], f[1600];
+    cyc_tcp_str(line, "text", text, sizeof(text));
+    int w, h;
+    const uint32_t *pic = picture(&w, &h);
+    if (!cyc_replay_report(pic, (unsigned)w, (unsigned)h, text, path, sizeof(path))) {
+        cyc_tcp_err(id, "replay_report: replay recording is not running");
+        return;
+    }
+    cyc_tcp_quote(path, q, sizeof(q));
+    snprintf(f, sizeof(f), "\"path\":%s", q);
+    cyc_tcp_ok(id, f);
+}
+
 static void tcp_screenshot(int id, const char *line)
 {
     char layer[16] = "picture", path[1024];
@@ -1457,6 +1474,7 @@ static void tcp_setup(void)
     cyc_tcp_register("zapper", "aim x/y, trigger, mouse true; optional window_x/window_y", tcp_zapper);
     cyc_tcp_register("state", "frame, menu, drive, toast, HLE, disk save, bindings, build", tcp_state);
     cyc_tcp_register("headroom", "cumulative device and guest cost counters", tcp_headroom);
+    cyc_tcp_register("replay_report", "one bug-report ZIP: the newest replay segments, the machine now, the picture; text (optional)", tcp_replay_report);
     cyc_tcp_register("audio", "the audio bridge: queued_ms, rates, pushed/pulled frames, underruns, overflow drops, concealed stalls", tcp_audio);
     cyc_tcp_register("key", "hold an SDL key through the bindings: name, frames", tcp_key);
     cyc_tcp_register("pad", "hold virtual game controller buttons: buttons (a+start), frames", tcp_pad);

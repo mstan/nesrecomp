@@ -41,7 +41,9 @@
  * normal exit drains the queue.
  *
  * Retention: CYC_REPLAY_SEGMENTS segments (one hour at 600 frames) and a
- * CYC_REPLAY_HISTORY_BYTES budget for checkpoints, oldest evicted first.
+ * CYC_REPLAY_HISTORY_BYTES budget for checkpoints, oldest evicted first, by
+ * recomp-diagnostics-core's DiagnosticSession (session_c.h), which also owns
+ * the queue, the writer thread and the file names.
  *
  * Control. Titles built with mods (nesrecomp_add_cycle_game MODS) get the
  * framework package CYC_REPLAY_MOD_PACKAGE, staged beside the executable, whose
@@ -121,6 +123,12 @@ void cyc_replay_shutdown(void);
 bool cyc_replay_active(void);
 /* The path of the segment being written ("" when none). */
 const char *cyc_replay_path(void);
+/* One bug-report ZIP beside the segments (recomp-diagnostics-core's session
+ * report): the newest segments with their checkpoints, the machine now (a save
+ * state), the ARGB picture and `text`. The worker writes it; its path goes into
+ * out. False when not recording. */
+bool cyc_replay_report(const uint32_t *pixels, unsigned width, unsigned height, const char *text,
+                       char *out, size_t out_size);
 
 /* Hooks other modules call through function pointers they own, so a program
  * that does not link this module (tests, the oracle) is unaffected. */

@@ -15,6 +15,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include "recomp_diagnostics/json_command.h"   /* recomp-diagnostics-core: the JSON line layer */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,12 +38,16 @@ void cyc_tcp_err(int id, const char *message);
  * a title's diagnostic commands answer this way. */
 void cyc_tcp_reply_fmt(const char *format, ...);
 
-/* Request fields: a string or number member of the request line. */
-bool cyc_tcp_str(const char *line, const char *key, char *out, size_t n);
-bool cyc_tcp_long(const char *line, const char *key, long *out);
-bool cyc_tcp_bool(const char *line, const char *key, bool *out);
-/* A JSON string literal of `s` (quotes, escapes) into out. */
-void cyc_tcp_quote(const char *s, char *out, size_t n);
+/* Request fields: a string or number member of the request line, and a JSON
+ * string literal of `s` (quotes, escapes) into out. These are the shared
+ * readers of recomp-diagnostics-core (json_command.h) under this API's names. */
+static inline bool cyc_tcp_str(const char *line, const char *key, char *out, size_t n)
+{ return recomp_json_str(line, key, out, n); }
+static inline bool cyc_tcp_long(const char *line, const char *key, long *out)
+{ return recomp_json_long(line, key, out); }
+static inline bool cyc_tcp_bool(const char *line, const char *key, bool *out)
+{ return recomp_json_bool(line, key, out); }
+static inline void cyc_tcp_quote(const char *s, char *out, size_t n) { recomp_json_quote(s, out, n); }
 
 #ifdef __cplusplus
 }
