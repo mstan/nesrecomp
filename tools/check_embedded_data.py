@@ -11,15 +11,17 @@ Code positions: PRG runs sit at their recorded offset (in the cartridge PRG,
 or in the FDS BIOS for a disk title); RAM-view runs (code a disk loads into
 RAM) sit at their CPU address inside every disk file loaded there that holds
 the same bytes (fwNES or raw .fds sides); a cartridge's RAM-view runs are
-located by their bytes (runs of MIN_RUN bytes or more).
+located by their bytes (runs of MIN_RUN bytes or more). The program keeps each
+RAM view's runs back to back (the bytes it checks RAM against), so a window
+across two consecutive code map runs counts as code.
 
 Every WINDOW-byte run of each input that occurs verbatim in the program is
 found. A found run is data when at least half of its bytes are not code
 positions (a code run next to a padding byte stays code); its non-code bytes
 are reported. Low-information runs (at most three distinct values, one value
 in three quarters of the run, at most two arithmetic pieces such as zero fill
-followed by a counting sequence, two such sequences interleaved byte by byte,
-or a bit mask with at most four bit edges) are ignored: any program contains
+followed by a counting sequence, two such sequences interleaved byte by byte
+or four interleaved, or a bit mask with at most four bit edges) are ignored: any program contains
 them (code-position bitsets, integer constants, compression and font tables),
 while a real copy of graphics, tables or text shows in its many other windows.
 The FDS disk-format structure every disk reader carries (the fwNES header and
@@ -75,6 +77,10 @@ def trivial(window: bytes) -> bool:
     # Two interleaved counting sequences (16-bit counters, pairs of a counter
     # and a constant): compression tables and font data hold these.
     if two_pieces(window[0::2]) and two_pieces(window[1::2]):
+        return True
+    # Four interleaved counting sequences (32-bit counters, each value repeated
+    # four times as in zlib's length and distance tables).
+    if all(linear(window[k::4]) for k in range(4)):
         return True
     # A bit mask with at most four bit edges (a few solid runs of set and
     # clear bits): bitsets of code positions and integer constants such as
@@ -281,7 +287,9 @@ def main() -> int:
     parts = inputs_for(image, bios)
     prg_runs, ram_runs = read_code_map(code_map)
     mark_code(parts, prg_runs, ram_runs)
-    code_content = [run for _, run in prg_runs] + [run for _, run in ram_runs]
+    # A RAM view keeps its runs back to back (the bytes it checks RAM against,
+    # in code map order), so a window across two consecutive runs is code too.
+    code_content = [run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)]
     machine_paths = [p.resolve() for p in (image, bios) if p]
     machine_paths += [p.parent for p in machine_paths]
     failed = False
