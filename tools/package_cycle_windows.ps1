@@ -70,7 +70,8 @@ if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to pack
 if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
-    if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
+    # An empty cache entry (e.g. NESRECOMP_RECOMP_UI:STRING=) means "not set".
+    if ($match.Success -and $match.Groups[1].Value.TrimEnd("`r")) { return $match.Groups[1].Value.TrimEnd("`r") }
     return $Fallback
 }
 $EngineRoot = Cache-Path 'NESRECOMP_ROOT' (Join-Path $ProjectRoot 'nesrecomp')
