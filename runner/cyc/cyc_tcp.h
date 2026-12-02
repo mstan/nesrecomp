@@ -31,6 +31,10 @@ void cyc_tcp_register(const char *name, const char *summary, CycTcpHandler handl
  * the reply goes to whichever client is connected then. */
 void cyc_tcp_ok(int id, const char *fields);
 void cyc_tcp_err(int id, const char *message);
+/* A whole reply object the caller formats, "{\"id\":N,...}" (anything after
+ * its closing brace is ignored), sent as cyc_tcp_ok(N, its other members):
+ * a title's diagnostic commands answer this way. */
+void cyc_tcp_reply_fmt(const char *format, ...);
 
 /* Request fields: a string or number member of the request line. */
 bool cyc_tcp_str(const char *line, const char *key, char *out, size_t n);

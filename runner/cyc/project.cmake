@@ -196,6 +196,27 @@ function(nesrecomp_add_cycle_game target)
                     "${runtime}" "$<TARGET_FILE_DIR:${target}>"
                 VERBATIM)
         endforeach()
+    elseif(WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        # A MinGW build links the GCC/libc++ runtime, the unwinder and the
+        # threads shim dynamically: stage them from the compiler's own bin
+        # directory beside the executable, or a machine without the toolchain
+        # stops in the loader with 0xC0000135 (STATUS_DLL_NOT_FOUND).
+        get_filename_component(_nes_cc_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+        set(_nes_mingw_dlls "")
+        foreach(pattern "libgcc_s_*.dll" "libstdc++-*.dll" "libwinpthread-*.dll" "libc++.dll" "libunwind.dll")
+            file(GLOB _nes_found "${_nes_cc_bin}/${pattern}")
+            list(APPEND _nes_mingw_dlls ${_nes_found})
+        endforeach()
+        foreach(runtime IN LISTS _nes_mingw_dlls)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${runtime}" "$<TARGET_FILE_DIR:${target}>"
+                VERBATIM)
+        endforeach()
+        if(NOT _nes_mingw_dlls)
+            message(WARNING "${target}: no MinGW runtime DLLs beside ${CMAKE_C_COMPILER}; "
+                            "the program will need the toolchain on PATH to start")
+        endif()
     endif()
     set_property(TARGET ${target} PROPERTY NESRECOMP_CYCLE_BACKEND TRUE)
     if(NESRECOMP_CYC_EXTRA_ROM_SHA256)
