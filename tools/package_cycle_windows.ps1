@@ -35,8 +35,8 @@ $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
 # surface: the LLE reference build and NESRECOMP_DEV_UI builds are not released.
 if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
 if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
-# The event ring is a debug tool; a player package never has it (cyc.cmake).
-if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the event ring (NESRECOMP_DEBUG_RINGS=ON).' }
+# The debug rings are a debug tool; a player package never has them (cyc.cmake).
+if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
     if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
