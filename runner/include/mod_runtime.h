@@ -215,6 +215,16 @@ const char* nes_mod_external_rom_path(const char* package_id,
                                       const char* feature_id,
                                       const char* resource_id);
 
+/* Read a file its own package ships (a patch, a table) into memory, for a
+ * trusted plugin of a package in the committed plan: `relative` is a path
+ * under the installed package's folder (no parent, absolute or linked parts).
+ * Game data never goes into the program; a plugin that needs a creator's file
+ * reads it from its package here. Returns 1 and a buffer the caller frees
+ * with nes_mod_runtime_free_blob_c, or 0 (nes_mod_runtime_last_error_c says
+ * why when the file is missing or unreadable). */
+int nes_mod_read_package_file(const char* package_id, const char* relative,
+                              uint8_t** out, uint32_t* out_len);
+
 typedef struct NESModHdNativeArea {
     unsigned x0, y0, x1, y1;  /* Half-open bounds at native resolution. */
 } NESModHdNativeArea;

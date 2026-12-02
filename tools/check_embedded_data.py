@@ -18,7 +18,9 @@ found. A found run is data when at least half of its bytes are not code
 positions (a code run next to a padding byte stays code); its non-code bytes
 are reported. Low-information runs (at most three distinct values, one value
 in three quarters of the run, at most two arithmetic pieces such as zero fill
-followed by a counting sequence) are ignored: any program contains them,
+followed by a counting sequence, two such sequences interleaved byte by byte,
+or a bit mask with at most four bit edges) are ignored: any program contains
+them (code-position bitsets, integer constants, compression and font tables),
 while a real copy of graphics, tables or text shows in its many other windows.
 The FDS disk-format structure every disk reader carries (the fwNES header and
 the block-1 signature "*NINTENDO-HVC*") counts as code, not data.
@@ -53,11 +55,31 @@ def linear(run: bytes) -> bool:
     return all(((run[i + 1] - run[i]) & 0xFF) == step for i in range(len(run) - 1))
 
 
+def two_pieces(run: bytes) -> bool:
+    """At most two arithmetic pieces: zero fill then a counting sequence, etc."""
+    return linear(run) or any(linear(run[:s]) and linear(run[s:]) for s in range(1, len(run)))
+
+
+def bit_transitions(window: bytes) -> int:
+    """Changes between neighbouring bits, read least significant bit first
+    (the order of a per-byte bitset such as the generated PRG_CODE_BYTES)."""
+    bits = int.from_bytes(window, 'little')
+    return bin((bits ^ (bits >> 1)) & ((1 << (len(window) * 8 - 1)) - 1)).count('1')
+
+
 def trivial(window: bytes) -> bool:
     if len(set(window)) <= 3 or max(window.count(b) for b in set(window)) * 4 >= len(window) * 3:
         return True
-    # At most two arithmetic pieces: zero fill then a counting sequence, etc.
-    return any(linear(window[:s]) and linear(window[s:]) for s in range(1, len(window)))
+    if two_pieces(window):
+        return True
+    # Two interleaved counting sequences (16-bit counters, pairs of a counter
+    # and a constant): compression tables and font data hold these.
+    if two_pieces(window[0::2]) and two_pieces(window[1::2]):
+        return True
+    # A bit mask with at most four bit edges (a few solid runs of set and
+    # clear bits): bitsets of code positions and integer constants such as
+    # 1, -2 or $3FFFFFFFFF read this way, and so does a solid graphics fill.
+    return bit_transitions(window) <= 4
 
 
 # Disk-format structure every FDS reader carries as constants (the block 1
