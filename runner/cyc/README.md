@@ -803,9 +803,18 @@ they read, the controller shift registers — follows the measured behavior and
 is checked against the oracle. The tone generators (pulse duty and sweep,
 envelopes, triangle linear counter, noise LFSR, DMC output unit) and the mixer
 follow the nesdev descriptions, run only when audio is enabled, and are
-checked against NES_MiSTer's APU. Audio is 16-bit mono at the host's rate
-(`cyc_audio_enable`/`cyc_audio_read`) through a console output stage; the SDL
-host plays it and `--wav-out FILE` records it.
+checked against NES_MiSTer's APU. Audio is 16-bit mono at a fixed machine
+rate (48 kHz, or the title's `audio_rate`; `cyc_audio_enable`/`cyc_audio_read`)
+through a console output stage; `--wav-out FILE` records it. The SDL host plays
+it through recomp-audio-core's clock-domain bridge
+(`external/shared-cores/recomp-audio-core`): the device runs at its own rate,
+and the bridge resamples and nudges the ratio to hold about 50 ms queued, so
+the device and frame clocks never drift apart and no audio is skipped. The
+title's and HD pack's mixers run before it. Fast forward, the menu, pause, an
+unfocused window, sound off and a loaded state empty the bridge at once, so
+they are silent and nothing older is heard afterwards; a stall longer than
+100 ms fades out. The TCP command `audio` reports the fill and the bridge's
+counters.
 
 A sprite DMA runs as one operation once it is in its steady get/put
 alternation (`native_oam_transfer`, `hw_machine.c`): the bytes go straight

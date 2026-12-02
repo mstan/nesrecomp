@@ -84,6 +84,7 @@
 #include "cyc_tcp.h"
 #include "cyc_video.h"
 #include "cyc_window_geometry.h"
+#include "recomp_audio.h"
 #include "../../common/nes_cart.h"
 #include "../../common/nes_fds.h"
 #ifdef CYC_WITH_RECOMP_UI
@@ -287,14 +288,117 @@ static bool          s_bar;          /* dev builds: the drive bar */
 static long          s_frames_done;
 static bool          s_running = true;
 static bool          s_have_menu;
+/* Audio output. The machine produces PCM at s_audio_rate (the title's
+ * audio_rate or AUDIO_RATE, fixed for the session); the device plays at its own
+ * rate and clock. recomp-audio-core's clock-domain bridge sits between them:
+ * the frame loop pushes each heard frame's PCM, the device callback pulls, and
+ * the bridge resamples while nudging the ratio to hold its fill near the
+ * target, so the two clocks never drift apart. Every touch of the bridge
+ * holds the device lock (the callback runs with it held). */
 static SDL_AudioDeviceID s_audio_dev;
 static int s_audio_rate;
+static int s_audio_device_rate;
+static recomp_audio *s_audio_bridge;
+/* Under the device lock: the bridge holds PCM pushed since its last reset,
+ * when the newest push was, and how many unplanned stalls were faded out. */
+static bool s_audio_fed;
+static Uint64 s_audio_last_push;
+static uint64_t s_audio_stall_silences;
+static rab_stats s_audio_past;   /* counters of the bridge's runs before its last reset */
 static CycShader *s_shader;
 static bool s_shader_tried;
 #ifdef NESRECOMP_CYCLE_HDPACK
 static CycHdGpu *s_hd_gpu;
 static bool s_hd_gpu_tried,s_gpu_picture;
 #endif
+
+/* An unplanned stall (netplay waiting for its peer, a window being dragged, a
+ * long hitch): the bridge covers a short one by looping its newest audio. Past
+ * this long without a push, the callback fades that block out and the device
+ * plays silence, as the old queue simply ran dry. */
+#define AUDIO_STALL_MS 100
+
+/* Device lock held. Empty the bridge; keep its counters. */
+static void audio_reset_locked(void)
+{
+    rab_stats s;
+    recomp_audio_stats(s_audio_bridge, &s);
+    s_audio_past.pushed_frames += s.pushed_frames;
+    s_audio_past.pulled_frames += s.pulled_frames;
+    s_audio_past.underrun_events += s.underrun_events;
+    s_audio_past.overflow_drops += s.overflow_drops;
+    s_audio_past.stretch_frames += s.stretch_frames;
+    s_audio_past.stretch_events += s.stretch_events;
+    recomp_audio_reset(s_audio_bridge);
+    s_audio_fed = false;
+}
+
+static void SDLCALL audio_callback(void *user, Uint8 *stream, int bytes)
+{
+    (void)user;
+    int16_t *out = (int16_t *)stream;
+    const int frames = bytes / (int)sizeof(int16_t);
+    if (!s_audio_bridge || !s_audio_fed) {
+        memset(stream, 0, (size_t)bytes);
+        return;
+    }
+    recomp_audio_pull(s_audio_bridge, out, frames);
+    if (SDL_GetPerformanceCounter() - s_audio_last_push >
+        SDL_GetPerformanceFrequency() * AUDIO_STALL_MS / 1000) {
+        for (int i = 0; i < frames; ++i)
+            out[i] = (int16_t)((int32_t)out[i] * (frames - 1 - i) / frames);
+        audio_reset_locked();
+        s_audio_stall_silences++;
+    }
+}
+
+/* One heard block of the machine's PCM, volume applied, to the device. */
+static void audio_push(const int16_t *pcm, size_t n)
+{
+    SDL_LockAudioDevice(s_audio_dev);
+    recomp_audio_push(s_audio_bridge, pcm, (int)n);
+    s_audio_fed = true;
+    s_audio_last_push = SDL_GetPerformanceCounter();
+    SDL_UnlockAudioDevice(s_audio_dev);
+}
+
+/* Silence at once (menu, pause, fast forward, an unfocused window, sound off, a
+ * loaded state): everything the bridge holds is dropped, the device plays
+ * silence, and the next push starts from an empty bridge, so nothing produced
+ * before this point is ever heard (releasing fast forward plays only new audio). */
+static void audio_silence(void)
+{
+    if (!s_audio_dev || !s_audio_bridge) return;
+    SDL_LockAudioDevice(s_audio_dev);
+    if (s_audio_fed) audio_reset_locked();
+    SDL_UnlockAudioDevice(s_audio_dev);
+}
+
+/* Counters since the device opened (recomp_audio_stats), the current fill. */
+static double audio_observe(rab_stats *total, bool *fed, uint64_t *stall_silences)
+{
+    memset(total, 0, sizeof(*total));
+    *fed = false;
+    *stall_silences = 0;
+    if (!s_audio_dev || !s_audio_bridge) return 0;
+    SDL_LockAudioDevice(s_audio_dev);
+    rab_stats s;
+    recomp_audio_stats(s_audio_bridge, &s);
+    const double fill = recomp_audio_fill_ms(s_audio_bridge);
+    *total = s_audio_past;
+    total->pushed_frames += s.pushed_frames;
+    total->pulled_frames += s.pulled_frames;
+    total->underrun_events += s.underrun_events;
+    total->overflow_drops += s.overflow_drops;
+    total->stretch_frames += s.stretch_frames;
+    total->stretch_events += s.stretch_events;
+    total->last_fill_ms = s.last_fill_ms;
+    total->last_correction = s.last_correction;
+    *fed = s_audio_fed;
+    *stall_silences = s_audio_stall_silences;
+    SDL_UnlockAudioDevice(s_audio_dev);
+    return fill;
+}
 
 /* VSync belongs to presentation. The guest retains its own deadline, and
  * fast-forward / measurement must be able to turn blocking presents off.
@@ -443,7 +547,7 @@ static bool load_state_from(const char *path, char *err, size_t n)
 #ifdef CYC_WITH_RECOMP_UI
     cyc_state_ui_reset();
 #endif
-    if (s_audio_dev) SDL_ClearQueuedAudio(s_audio_dev);
+    audio_silence();
     return true;
 }
 
@@ -462,7 +566,7 @@ static bool restore_state_blob(const uint8_t *data, size_t len, char *err, size_
     if (!cyc_state_load(data, len, err, cap)) return false;
     s_frames_done = (long)cyc_ring_frame;
     cyc_session_state_loaded();
-    if (s_audio_dev) SDL_ClearQueuedAudio(s_audio_dev);
+    audio_silence();
     return true;
 }
 
@@ -541,7 +645,7 @@ static void apply_settings(void)
         cyc_set_audio_synthesis(synthesis);
         if (s_audio_dev && s_audio_rate) {
             cyc_audio_enable(s_audio_rate);
-            SDL_ClearQueuedAudio(s_audio_dev);
+            audio_silence();
         }
     }
     if (!s_win) return;
@@ -804,6 +908,26 @@ static void tcp_action(int id, const char *line)
             s_game_hold[player - 1][b] = frames; cyc_tcp_ok(id, NULL); return;
         }
     cyc_tcp_err(id, "action: a shortcut, NES button (a ... right), or game button (l, r)");
+}
+
+static void tcp_audio(int id, const char *line)
+{
+    (void)line;
+    rab_stats a;
+    bool fed;
+    uint64_t stalls;
+    const double fill = audio_observe(&a, &fed, &stalls);
+    char f[640];
+    snprintf(f, sizeof f,
+        "\"device\":%s,\"rate\":%d,\"device_rate\":%d,\"queued_ms\":%.2f,\"fed\":%s,"
+        "\"pushed\":%llu,\"pulled\":%llu,\"underruns\":%llu,\"overflow_drops\":%llu,"
+        "\"concealed_events\":%llu,\"concealed_frames\":%llu,\"stall_silences\":%llu,\"correction\":%.6f",
+        s_audio_dev ? "true" : "false", s_audio_rate, s_audio_device_rate, fill, fed ? "true" : "false",
+        (unsigned long long)a.pushed_frames, (unsigned long long)a.pulled_frames,
+        (unsigned long long)a.underrun_events, (unsigned long long)a.overflow_drops,
+        (unsigned long long)a.stretch_events, (unsigned long long)a.stretch_frames,
+        (unsigned long long)stalls, a.last_correction);
+    cyc_tcp_ok(id, f);
 }
 
 static void tcp_headroom(int id, const char *line)
@@ -1186,7 +1310,7 @@ static void review_cancel_step(void) {
 static void tcp_pause(int id,const char *line) {
     (void)line;if(!review_control_allowed(id))return;
     review_cancel_step();s_review_paused=true;
-    if(s_audio_dev){SDL_PauseAudioDevice(s_audio_dev,1);SDL_ClearQueuedAudio(s_audio_dev);}
+    if(s_audio_dev){SDL_PauseAudioDevice(s_audio_dev,1);audio_silence();}
     review_status(id);
 }
 static void tcp_resume(int id,const char *line) {
@@ -1311,6 +1435,7 @@ static void tcp_setup(void)
     cyc_tcp_register("zapper", "aim x/y, trigger, mouse true; optional window_x/window_y", tcp_zapper);
     cyc_tcp_register("state", "frame, menu, drive, toast, HLE, disk save, bindings, build", tcp_state);
     cyc_tcp_register("headroom", "cumulative device and guest cost counters", tcp_headroom);
+    cyc_tcp_register("audio", "the audio bridge: queued_ms, rates, pushed/pulled frames, underruns, overflow drops, concealed stalls", tcp_audio);
     cyc_tcp_register("key", "hold an SDL key through the bindings: name, frames", tcp_key);
     cyc_tcp_register("pad", "hold virtual game controller buttons: buttons (a+start), frames", tcp_pad);
     cyc_tcp_register("action", "hold an action: name (a..right, disk, menu, ...), player, frames", tcp_action);
@@ -1851,19 +1976,41 @@ int cyc_sdl_main(const char *title_in, int scale)
     s_have_menu = cyc_ui_init(s_win, s_ren, &host);
 #endif
 
-    /* Audio is queued as frames produce it; fast forward and the menu drop it. */
+    /* Audio: the machine's rate is fixed for the session (netplay boots the
+     * same one); the device may run at its own rate, and the bridge resamples
+     * and absorbs the drift between the two clocks (see s_audio_bridge). Heard
+     * frames are pushed as they finish; fast forward and the menu push nothing. */
+    const int machine_rate = (int)cyc_session_audio_rate(AUDIO_RATE);
     SDL_AudioSpec want = { 0 }, have;
-    want.freq = (int)cyc_session_audio_rate(AUDIO_RATE);
+    want.freq = machine_rate;
     want.format = AUDIO_S16SYS;
     want.channels = 1;
     want.samples = 1024;
-    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    want.callback = audio_callback;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+    if (!dev) cyc_diagnostics_error("SDL audio: %s (continuing without sound)\n", SDL_GetError());
+    else {
+        rab_config bridge;
+        rab_config_defaults(&bridge);
+        bridge.delivery_profile = RECOMP_AUDIO_GENESIS;
+        bridge.channels = 1;
+        bridge.source_rate = machine_rate;
+        bridge.host_rate = have.freq;
+        s_audio_bridge = recomp_audio_create(&bridge);
+        if (!s_audio_bridge) {
+            cyc_diagnostics_error("audio bridge: cannot start for %d -> %d Hz (continuing without sound)\n",
+                                  machine_rate, have.freq);
+            SDL_CloseAudioDevice(dev);
+            dev = 0;
+        }
+    }
     s_audio_dev = dev;
-    s_audio_rate = dev ? have.freq : 0;
-    if (dev && cyc_audio_enable(have.freq)) SDL_PauseAudioDevice(dev, s_review_paused?1:0);
-    else if (!dev) cyc_diagnostics_error("SDL audio: %s (continuing without sound)\n", SDL_GetError());
-    cyc_diagnostics_note("audio device=%u driver=%s rate=%d game_controllers=%d", dev,
-        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", dev ? have.freq : 0, SDL_NumJoysticks());
+    s_audio_rate = dev ? machine_rate : 0;
+    s_audio_device_rate = dev ? have.freq : 0;
+    if (dev && cyc_audio_enable(machine_rate)) SDL_PauseAudioDevice(dev, s_review_paused?1:0);
+    cyc_diagnostics_note("audio device=%u driver=%s rate=%d device_rate=%d bridge=recomp-audio-core game_controllers=%d", dev,
+        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", s_audio_rate, s_audio_device_rate,
+        SDL_NumJoysticks());
 #ifdef NESRECOMP_NET
     if(cyc_net_boot()!=0)s_running=false;
     if(s_review_paused && nes_netplay_active()) {
@@ -2017,7 +2164,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             if (cyc_write_png(name, pic, pw, ph)) printf("saved %s\n", name);
         }
         open = menu_open();
-        if (open && dev) SDL_ClearQueuedAudio(dev);
+        if (open) audio_silence();
         if (was_open && !open) {
             hold_input = true;
             s_zapper_release = true;
@@ -2143,15 +2290,22 @@ int cyc_sdl_main(const char *title_in, int scale)
         }
         int16_t pcm[4096];
         size_t n;
+        /* Every sample still goes through the title's and the HD pack's
+         * mixers (they keep state). Heard audio goes to the bridge; anything
+         * else empties it at once, so silence stays silence and nothing from
+         * before is heard when sound returns. Resimulated netplay frames are
+         * not heard and do not silence the live frames around them. Audio
+         * never flows back into the machine. */
+        const bool heard = dev && !fast && !open && !inactive && !s_review_paused && s_set.audio_enabled;
+        if (!heard && !replay) audio_silence();
         while ((n = cyc_audio_read(pcm, 4096)) > 0) {
             cyc_session_audio_mix(pcm,n,(unsigned)s_audio_rate);
             audio_samples_produced += n;
-            /* Keep latency bounded: skip a frame's audio if ~100 ms are queued. */
-            if (replay || !dev || fast || open || inactive || s_review_paused || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)
+            if (replay || !heard)
                 continue;
             if (s_set.volume < 100)
                 for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);
-            SDL_QueueAudio(dev, pcm, (Uint32)(n * sizeof(int16_t)));
+            audio_push(pcm, n);
             audio_samples_queued += n;
         }
         if(s_review_step_id>=0 && !s_review_steps) {
@@ -2321,10 +2475,24 @@ int cyc_sdl_main(const char *title_in, int scale)
 #ifdef CYC_WITH_RECOMP_UI
     if (s_have_menu) cyc_ui_shutdown();
 #endif
-    if (dev) SDL_CloseAudioDevice(dev);
+    if (dev) {
+        rab_stats a; bool fed; uint64_t stalls;
+        audio_observe(&a, &fed, &stalls);
+        cyc_diagnostics_note("audio bridge: pushed=%llu pulled=%llu underruns=%llu overflow_drops=%llu concealed=%llu/%llu stall_silences=%llu",
+            (unsigned long long)a.pushed_frames, (unsigned long long)a.pulled_frames,
+            (unsigned long long)a.underrun_events, (unsigned long long)a.overflow_drops,
+            (unsigned long long)a.stretch_events, (unsigned long long)a.stretch_frames,
+            (unsigned long long)stalls);
+        SDL_CloseAudioDevice(dev);
+    }
+    recomp_audio_destroy(s_audio_bridge);   /* after the callback has stopped */
+    s_audio_bridge = NULL;
+    s_audio_fed = false;
+    memset(&s_audio_past, 0, sizeof(s_audio_past));
+    s_audio_stall_silences = 0;
     s_audio_dev = 0;
     s_audio_rate = 0;
-    s_audio_dev = 0;
+    s_audio_device_rate = 0;
     for (int i = 0; i < s_pad_count; ++i) {
         SDL_GameControllerClose(s_pads[i]);s_pads[i]=NULL;
     }
