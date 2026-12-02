@@ -63,7 +63,6 @@
 #include "cyc_mod.h"
 #include "cyc_cheat.h"
 #include "cyc_overlay.h"
-#include "cyc_png.h"
 #include "cyc_replay.h"
 #include "cyc_recomp.h"
 #include "cyc_render.h"
@@ -84,6 +83,8 @@
 #include "cyc_tcp.h"
 #include "cyc_video.h"
 #include "cyc_window_geometry.h"
+#include "retro_presentation/png.h"
+#include "retro_presentation/sdl2.h"
 #include "../../common/nes_cart.h"
 #include "../../common/nes_fds.h"
 #ifdef CYC_WITH_RECOMP_UI
@@ -254,7 +255,7 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk 
 #endif
     SDL_version linked; SDL_GetVersion(&linked);
     cyc_diagnostics_note("settings scale=%d fullscreen=%d integer=%d linear=%d audio=%d volume=%d skip_launcher=%d view=%d SDL=%u.%u.%u platform=%s",
-        s_set.window_scale, s_set.fullscreen, s_set.integer_scale, s_set.linear_filter,
+        s_set.window_scale, s_set.fullscreen, s_set.integer_scale, s_set.sharp_filter ? 2 : s_set.linear_filter,
         s_set.audio_enabled, s_set.volume, s_set.skip_launcher, s_set.view_mode,
         linked.major, linked.minor, linked.patch, SDL_GetPlatform());
     if (s_extras && s_extras->set_view_mode && s_set.view_mode) s_extras->set_view_mode(s_extras->ctx, s_set.view_mode);
@@ -281,7 +282,11 @@ bool cyc_sdl_error_box(const char *title, const char *text)
 
 static SDL_Window   *s_win;
 static SDL_Renderer *s_ren;
-static SDL_Texture  *s_tex;
+/* The picture's texture: recomp-presentation-core's SDL2 backend owns its
+ * upload and the sharp-bilinear pass; this host keeps the renderer, the
+ * logical size, clear and present. */
+static RpSdl2       *s_pres;
+static bool          s_tex_ok;
 static int           s_tex_w, s_tex_h;
 static bool          s_bar;          /* dev builds: the drive bar */
 static long          s_frames_done;
@@ -494,6 +499,10 @@ static bool load_state_slot(void)
 
 static int logical_h(void) { return s_tex_h + (s_bar ? BAR_ROWS : 0); }
 
+/* The picture texture's own sampling: Linear smooths it; Nearest and Sharp
+ * sample whole pixels (Sharp smooths only after its whole-pixel prescale). */
+static int picture_linear(void) { return s_set.linear_filter && !s_set.sharp_filter; }
+
 static void apply_picture_scale(void)
 {
     int ow = 0, oh = 0;
@@ -565,20 +574,33 @@ static void apply_settings(void)
     }
     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
     apply_picture_scale();
-    if (s_tex) SDL_SetTextureScaleMode(s_tex, s_set.linear_filter ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+    rp_sdl2_set_linear(s_pres, picture_linear());
 }
 
 static bool ensure_texture(int w, int h)
 {
-    if (s_tex && w == s_tex_w && h == s_tex_h) return true;
-    if (s_tex) SDL_DestroyTexture(s_tex);
-    s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (s_pres && s_tex_ok && w == s_tex_w && h == s_tex_h) return true;
+    if (s_pres) s_tex_ok = rp_sdl2_resize(s_pres, w, h) != 0;
+    else s_tex_ok = (s_pres = rp_sdl2_create(s_ren, SDL_PIXELFORMAT_ARGB8888, w, h, picture_linear())) != NULL;
     s_tex_w = w;
     s_tex_h = h;
-    if (s_tex) SDL_SetTextureScaleMode(s_tex, s_set.linear_filter ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
     apply_picture_scale();
-    return s_tex != NULL;
+    return s_tex_ok;
+}
+
+/* Sharp: recomp-presentation-core's prescale factor (layout.hpp
+ * compute_sharp_prescale_factor) for SDL's logical-size layout: the largest
+ * whole multiple of the picture inside its drawn size, then a linear finish.
+ * None when integer scaling already gives whole pixels or the picture is
+ * drawn at less than twice its size (nearest then). */
+static int sharp_factor(void)
+{
+    if (!s_set.sharp_filter || SDL_RenderGetIntegerScale(s_ren)) return 0;
+    float sx = 0, sy = 0;
+    SDL_RenderGetScale(s_ren, &sx, &sy);
+    const int f = (int)(sx < sy ? sx : sy);
+    return f >= 2 ? f : 0;
 }
 
 /* ---- controllers ---- */
@@ -891,7 +913,7 @@ static void tcp_screenshot(int id, const char *line)
     if (!strcmp(layer, "picture")) {
         int w, h;
         const uint32_t *pic = picture(&w, &h);
-        if (!cyc_write_png(path, pic, w, h)) { cyc_tcp_err(id, "cannot write the file"); return; }
+        if (rp_png_write_argb(path, pic, w, h, w) != 0) { cyc_tcp_err(id, "cannot write the file"); return; }
         char q[1100], fl[1200];
         cyc_tcp_quote(path, q, sizeof(q));
         snprintf(fl, sizeof(fl), "\"path\":%s,\"size\":[%d,%d]", q, w, h);
@@ -1455,7 +1477,7 @@ static void present_shot(long frame)
         const char *base = s_present_out, *dot = strrchr(base, '.');
         int stem = (int)(dot ? (size_t)(dot - base) : strlen(base));
         snprintf(path, sizeof(path), "%.*s_%05ld%s", stem, base, frame, dot ? dot : ".png");
-        if (!cyc_write_png(path, px, w, h)) fprintf(stderr, "cannot write %s\n", path);
+        if (rp_png_write_argb(path, px, w, h, w) != 0) fprintf(stderr, "cannot write %s\n", path);
     }
     free(px);
 }
@@ -1479,7 +1501,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     if(allow_gpu){
         w=256*hdpack_scale();h=240*hdpack_scale();
         if(!ensure_texture(w,h))return;
-        if(!s_hd_gpu_tried){s_hd_gpu=cyc_hd_gpu_create(s_ren,s_tex);s_hd_gpu_tried=true;
+        if(!s_hd_gpu_tried){s_hd_gpu=cyc_hd_gpu_create(s_ren,rp_sdl2_texture(s_pres));s_hd_gpu_tried=true;
             if(!s_hd_gpu)fprintf(stderr,"[HD GPU] unavailable; portable pack resolution %d\n",hdpack_scale());}
         if(s_hd_gpu){
             uint64_t begin=SDL_GetPerformanceCounter();
@@ -1524,17 +1546,18 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     (void)toast_title;
     (void)toast_body;
 #endif
-    if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);
+    if(!gpu_texture)rp_sdl2_upload(s_pres, pic, w * 4);
     SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
     SDL_RenderClear(s_ren);
     SDL_Rect dst = { 0, 0, w, h };
 #ifdef NESRECOMP_CYCLE_HDPACK
     if(gpu_texture){
-        SDL_SetTextureScaleMode(gpu_texture,s_set.linear_filter?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
+        /* already drawn at a multiple of the NES size: Sharp finishes it linearly */
+        SDL_SetTextureScaleMode(gpu_texture,s_set.linear_filter||s_set.sharp_filter?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
         cyc_hd_gpu_present_begin(s_hd_gpu);
     }
 #endif
-    SDL_Texture *display_texture = gpu_texture ? gpu_texture : s_tex;
+    SDL_Texture *display_texture = gpu_texture ? gpu_texture : rp_sdl2_texture(s_pres);
     if (s_set.shader_path[0] && !s_shader_tried) {
         s_shader_tried = true;
         s_shader = cyc_shader_create(s_ren, s_set.shader_path);
@@ -1547,7 +1570,8 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #endif
     bool shader_drawn = allow_shader &&
         cyc_shader_draw(s_shader, s_win, s_ren, display_texture, &dst, s_set.linear_filter != 0);
-    if (!shader_drawn) SDL_RenderCopy(s_ren, display_texture, NULL, &dst);
+    if (!shader_drawn)
+        rp_sdl2_copy(s_pres, display_texture, NULL, &dst, w, h, gpu_texture ? 0 : sharp_factor());
     CycZapperState gun;
     if (s_emu_frame_active) gun = s_present_zapper;
     else cyc_zapper_state(&gun);
@@ -1585,7 +1609,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         SDL_RenderGetViewport(s_ren, &viewport);
         SDL_RenderSetViewport(s_ren, NULL);
         bool ok = px && SDL_RenderReadPixels(s_ren, NULL, SDL_PIXELFORMAT_ARGB8888, px, ow * 4) == 0 &&
-                  cyc_write_png(s_ui_shot, px, ow, oh);
+                  rp_png_write_argb(s_ui_shot, px, ow, oh, ow) == 0;
         SDL_RenderSetViewport(s_ren, &viewport);
         free(px);
         char q[1100], fl[1200];
@@ -1749,7 +1773,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         fprintf(stderr, "--uncapped requires a positive --exit-after frame limit\n");
         return 2;
     }
-    s_running=true;s_frames_done=(long)cyc_ring_frame;s_tex=NULL;s_pad_count=0;s_vpad_joy=NULL;
+    s_running=true;s_frames_done=(long)cyc_ring_frame;s_pres=NULL;s_tex_ok=false;s_pad_count=0;s_vpad_joy=NULL;
     /* a path names the game by its file's stem */
     char title[256];
     const char *base = title_in, *s1 = strrchr(title_in, '/'), *s2 = strrchr(title_in, '\\');
@@ -2009,7 +2033,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             int pw, ph;
             const uint32_t *pic = picture(&pw, &ph);
             snprintf(name, sizeof(name), "cyc_shot_%04d.png", shot++);
-            if (cyc_write_png(name, pic, pw, ph)) printf("saved %s\n", name);
+            if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) printf("saved %s\n", name);
         }
         open = menu_open();
         if (open && dev) SDL_ClearQueuedAudio(dev);
@@ -2332,7 +2356,9 @@ int cyc_sdl_main(const char *title_in, int scale)
 #endif
     cyc_shader_destroy(s_shader,false);s_shader=NULL;s_shader_tried=false;
     pointer_hidden(false);   /* the launcher and the desktop get the pointer back */
-    SDL_DestroyTexture(s_tex);
+    rp_sdl2_destroy(s_pres);   /* before its renderer */
+    s_pres = NULL;
+    s_tex_ok = false;
     SDL_DestroyRenderer(s_ren);
     SDL_DestroyWindow(s_win);
     SDL_Quit();
