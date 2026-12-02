@@ -319,7 +319,12 @@ endfunction()
 # 32:9; off is 4:3. A title's own extra choices come from options_file
 # ([[option]] blocks for feature "widescreen"), appended as they are.
 function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     set(extra "")
     if(options_file)
         file(READ "${options_file}" extra)
@@ -337,11 +342,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"widescreen\"
 name = \"Widescreen\"
 description = \"Shows more of the game to the sides. Off is the original 4:3 picture.\"
