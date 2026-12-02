@@ -1592,13 +1592,14 @@ describes trace equality, while the printed test scores describe accuracy.
 
 ## Startup and crash diagnostics
 
-Games can default `NESRECOMP_STARTUP_DIAGNOSTICS` to `ON` before including
-`project.cmake`. This starts diagnostics at the first statement of `main`,
+`NESRECOMP_STARTUP_DIAGNOSTICS` is `ON` for every game (an engine default; no
+title sets it). This starts diagnostics at the first statement of `main`,
 before settings, the mod catalog or the launcher is initialized. Mod selections
 cannot turn this startup capture off. Set `NESRECOMP_GAME_VERSION` and
 `NESRECOMP_BUILD_REVISION` for identifiable reports. MSVC keeps optimized release
 code and generates a matching PDB; retain that file with the exact executable.
-The shared option defaults off for other games.
+The Windows release package carries `DIAGNOSTICS.md` and
+`Collect-Diagnostics.cmd` for the program (`tools/release-diagnostics/`).
 
 `tools/Collect-Diagnostics.ps1 -Target Game.exe`, staged beside that executable,
 also captures the process exit code, stdout/stderr, Windows and GPU driver

@@ -3,7 +3,10 @@ include_guard(GLOBAL)
 # Generated code is never committed; refuse a source tree that tracks it.
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesGeneratedCodePolicy.cmake")
 nesrecomp_reject_tracked_generated_code("${CMAKE_CURRENT_SOURCE_DIR}")
-option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dumps before opening the launcher" OFF)
+# Startup logs and Windows crash dumps from the first statement of main: an
+# engine default for every title (the release package then carries
+# DIAGNOSTICS.md and Collect-Diagnostics.cmd, tools/package_cycle_windows.ps1).
+option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dumps before opening the launcher" ON)
 set(NESRECOMP_GAME_VERSION "development" CACHE STRING "Game release version in diagnostic logs")
 set(NESRECOMP_BUILD_REVISION "unknown" CACHE STRING "Source revision in diagnostic logs")
 include("${CMAKE_CURRENT_LIST_DIR}/../recomp_net.cmake")
