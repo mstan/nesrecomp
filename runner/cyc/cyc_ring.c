@@ -10,6 +10,8 @@
 uint32_t cyc_ring_frame;
 uint8_t  cyc_ring_muted;
 
+#if NESRECOMP_EVENT_RING
+
 static CycRingEvent *ring;          /* allocated on first use, never freed */
 static uint64_t ring_total;
 static uint64_t kind_totals[CYC_EV_KINDS];
@@ -257,3 +259,4 @@ void cyc_ring_dump_at_exit_from_env(void)
         atexit(dump_at_exit);
     }
 }
+#endif /* NESRECOMP_EVENT_RING */

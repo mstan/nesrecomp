@@ -461,8 +461,10 @@ before frame F runs, where nesref applies its script's disk commands. The
 player turns the disk with the bindable Disk action ([The window](#the-window));
 see also [Disk saves and sides](#disk-saves-and-sides).
 
-The drive and the board record every event from power-on into an always-on
-ring (`cyc_ring.h`): register accesses (a polling loop folds into one event
+In development builds (headless, developer surface, LLE reference, Debug;
+`NESRECOMP_EVENT_RING`, `cyc.cmake`) the drive and the board record every
+event from power-on into the event ring (`cyc_ring.h`); the player program
+has no ring. It holds register accesses (a polling loop folds into one event
 with a repeat count), IRQ edges and acknowledges, each clocked byte with its
 position, motor, rewind, ready and end-of-side transitions, CRC checks and side
 changes. `--ring-out FILE [--ring-frames A:B]` writes it at exit, and
@@ -1369,7 +1371,7 @@ the executable for port 4370): JSON over newline as in [debug protocol](../../do
 `key` and `pad` (an SDL virtual controller) hold input through the bindings,
 `action` holds an action, `disk`, `menu`, `hle`, `screenshot` (layer
 `picture`: the game alone; `ui`: everything the window drew), `state`,
-`read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump`, `save_state` / `load_state` (path), `video` (the
+`read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump` (development builds: the player program has no event ring), `save_state` / `load_state` (path), `video` (the
 presented width and mode, optionally setting the mode), `window_size` (w, h:
 Fit follows the new drawable), `mod_stats` (hook sites, isolated calls,
 compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
