@@ -372,10 +372,15 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
 #ifdef RECOMP_LAUNCHER_HAS_PRESERVE_SDL
     recomp_launcher_set_preserve_sdl(1);
 #endif
+    /* *rom_path is out_rom itself after an earlier launch (a netplay match or
+     * the in-game menu returned here): copy it before out_rom is cleared, or
+     * the launcher reopens with no image and the room asks for the ROM. */
+    static char in_rom[sizeof(out_rom)];
+    snprintf(in_rom, sizeof(in_rom), "%s", *rom_path ? *rom_path : "");
     out_rom[0] = 0;
     cyc_diagnostics_note("entering launcher");
     int act = recomp_launcher_run_window(title, &io, &gi, base ? base : ".",
-                                         *rom_path ? *rom_path : "", out_rom, sizeof(out_rom));
+                                         in_rom, out_rom, sizeof(out_rom));
     SDL_free(base);
     cyc_diagnostics_note("launcher returned action=%d", act);
     /* The edits come back whichever way the launcher closed. */
@@ -387,5 +392,6 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     }
 #endif
     if (act == RECOMP_LAUNCHER_RESULT_LAUNCH && out_rom[0]) *rom_path = out_rom;
+    else if (*rom_path == out_rom) snprintf(out_rom, sizeof(out_rom), "%s", in_rom);
     return act == RECOMP_LAUNCHER_RESULT_LAUNCH ? 0 : act == RECOMP_LAUNCHER_RESULT_QUIT ? 1 : 2;
 }
