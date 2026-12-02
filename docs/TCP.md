@@ -15,7 +15,16 @@ do not work around it with a side-channel log.
 
 ## Activation and port
 
-The server is off unless asked for: `--tcp PORT`, `NESRECOMP_CYC_TCP=PORT`, or a
+Player programs compile the server out: `--tcp` reports that the build has no
+TCP debug server, and neither `NESRECOMP_CYC_TCP` nor `debug.ini` can activate it.
+`NESRECOMP_DEBUG_TCP=AUTO` follows the debug rings' build policy: enabled for
+headless, developer-UI, LLE reference and Debug targets, disabled for the normal
+windowed player program (including the quick profile's Release configuration).
+Use `-DNESRECOMP_DEBUG_TCP=ON` for a deliberate development build with TCP;
+`OFF` removes it even from a development target. Player packaging rejects `ON`.
+
+In a build with TCP enabled, the server is off unless asked for:
+`--tcp PORT`, `NESRECOMP_CYC_TCP=PORT`, or a
 `debug.ini` beside the executable (port 4370). Run the window with `--hidden`
 and `SDL_VIDEODRIVER=dummy` to keep it off the desktop; see
 [runner/cyc/README.md](../runner/cyc/README.md), The window.
@@ -40,9 +49,9 @@ controller's buttons), `action`, `disk` (press / choose / eject / insert), `menu
 `ring_dump`, `zapper`, `mod_feature`, `save_state`, `quit`. Debug and development
 builds keep the always-on rings; `ring_dump` queries them retroactively. Do not
 pause the game to inspect one frame: read the ring for the window of interest.
-The player program is built without the event ring (`NESRECOMP_DEBUG_RINGS`,
-`runner/cyc/cyc.cmake`) and does not register `ring_dump`; the rest of the
-server is the same.
+The event ring has its own gate (`NESRECOMP_DEBUG_RINGS`,
+`runner/cyc/cyc.cmake`); a TCP-enabled development build with rings disabled
+does not register `ring_dump`.
 
 ## Adding a command
 

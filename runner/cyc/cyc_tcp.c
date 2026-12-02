@@ -9,6 +9,7 @@
  */
 #include "cyc_tcp.h"
 
+#if NESRECOMP_DEBUG_TCP
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,3 +135,4 @@ void cyc_tcp_stop(void)
     diag_server_destroy(s_server);
     s_server = NULL;
 }
+#endif

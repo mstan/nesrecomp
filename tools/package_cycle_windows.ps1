@@ -68,6 +68,7 @@ if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing
 if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
 # The debug rings are a debug tool; a player package never has them (cyc.cmake).
 if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
+if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
     # An empty cache entry (e.g. NESRECOMP_RECOMP_UI:STRING=) means "not set".
@@ -209,6 +210,12 @@ $GameNotes
     if ($StageHook) { & $StageHook $stage $bin }
     if ($ValidateStage) { & $ValidateStage $stage @($licenses.Keys) }
 
+    # Engine-owned metadata follows the title's strict payload allowlist. Read
+    # the compiled tree's saved facts, never the packaging tool checkout HEAD.
+    $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
+    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target
+    if ($LASTEXITCODE -ne 0) { throw 'Could not write the release build record.' }
+
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
         $_.Extension -in '.nes','.fds','.qd','.rom','.sav','.srm','.fdssave','.state','.cycstate','.log','.dmp','.pdb' -or
         # Capture files hold game code bytes (game.toml cycle_capture_file).
@@ -220,7 +227,6 @@ $GameNotes
     if ($forbidden.Count) { throw 'Player or ROM data found in release staging.' }
     # The program may carry the image's compiled code, never its other bytes
     # (graphics, tables, text, BIOS data) or the build machine's paths.
-    $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
     & $python (Join-Path $PSScriptRoot 'check_embedded_data.py') --exe (Join-Path $stage "$Target.exe") --build-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'Release program carries image data or a build input path (check_embedded_data.py).' }
     if (-not $ArchiveName) { $ArchiveName = "$Target-windows-x64.zip" }

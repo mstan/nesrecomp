@@ -151,7 +151,8 @@
  *     --uncapped           omit pacing; requires --exit-after, retains normal
  *                          rendering/audio synthesis and reports measured FPS
  *     --config FILE        the settings file (default <exe dir>/config.ini)
- *     --tcp PORT           the TCP debug server (cyc_tcp.h; also NESRECOMP_CYC_TCP,
+ *     --tcp PORT           development builds only: the TCP debug server
+ *                          (cyc_tcp.h; also NESRECOMP_CYC_TCP,
  *                          or debug.ini beside the executable: port 4370): input,
  *                          the Disk action, the menu, screenshots of the picture
  *                          and of the window, state, the event ring
@@ -167,6 +168,7 @@
 #include "../../common/nes_cart.h"
 #include "retro_presentation/png.h"
 #include "cyc_ring.h"
+#include "cyc_tcp.h"
 #include "cyc_trace.h"
 #include "../../common/nes_fds.h"
 #include "../../common/nes_fds_hle.h"
@@ -1300,8 +1302,17 @@ static int host_main(int argc, char **argv) {
             cyc_sdl_option("--mods-root",mods_root);
 #endif
         }
+        else if (!strcmp(argv[i], "--tcp") && i + 1 < argc) {
+#if NESRECOMP_DEBUG_TCP && defined(CYC_WITH_SDL)
+            cyc_sdl_option(argv[i], argv[i + 1]);
+            ++i;
+#else
+            fprintf(stderr, "--tcp: this build has no TCP debug server; use a development build\n");
+            return 2;
+#endif
+        }
         else if ((!strcmp(argv[i], "--virtual-pad") || !strcmp(argv[i], "--exit-after") ||
-                  !strcmp(argv[i], "--config") || !strcmp(argv[i], "--tcp")) && i + 1 < argc) {
+                  !strcmp(argv[i], "--config")) && i + 1 < argc) {
 #if defined(CYC_WITH_SDL)
             cyc_sdl_option(argv[i], argv[i + 1]);
 #endif
@@ -1402,7 +1413,10 @@ session_restart:
                         "       [--region ntsc|pal] (game default, or NES 2.0 header)\n"
                         "       [--extra-scanlines N] MMC1/UxROM/MMC3 CPU budget enhancement, 0..262 (0: stock)\n"
                         "       [--zapper-port N] [--zapper-input FILE] FRAME X Y TRIGGER schedule\n"
-                        "       window: [--pause-unfocused] [--tcp PORT] [--config FILE]\n"
+                        "       window: [--pause-unfocused] [--config FILE]\n"
+#if NESRECOMP_DEBUG_TCP && defined(CYC_WITH_SDL)
+                        "               [--tcp PORT]\n"
+#endif
                         "       [--present-out FILE [--present-every N] [--present-size WxH]]\n",
                 argv[0]);
 #ifndef CYC_ORACLE

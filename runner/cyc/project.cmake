@@ -385,6 +385,7 @@ function(nesrecomp_add_cycle_game target)
         include("${cyc_dir}/hdpack.cmake")
         nesrecomp_cyc_enable_hdpack(${target} MODS)
     endif()
+    set(_nes_linked_ui_root "")
     if(NOT CYC_HEADLESS)
         nesrecomp_cyc_enable_sdl(${target})
         get_target_property(_chat_sdl ${target} NESRECOMP_CYC_SDL)
@@ -408,6 +409,9 @@ function(nesrecomp_add_cycle_game target)
                 endif()
             endforeach()
             nesrecomp_cyc_enable_recomp_ui(${target} ${boxart} ROM_SHA256 "${_nesrecomp_launcher_sha256}")
+            if(_chat_sdl)
+                set(_nes_linked_ui_root "${NESRECOMP_CYC_RECOMP_UI_ROOT}")
+            endif()
             if(EXISTS "${NESRECOMP_CYC_RECOMP_UI_ROOT}/src/common/launcher_icons.h")
                 target_compile_definitions(${target} PRIVATE CYC_LAUNCHER_SHORTCUTS=1)
             endif()
@@ -430,25 +434,24 @@ function(nesrecomp_add_cycle_game target)
         set(_nes_input_paths 0)
     endif()
     target_compile_definitions(${target} PRIVATE NESRECOMP_BUILD_INPUT_PATHS=${_nes_input_paths})
-    # The debug rings (cyc.cmake NESRECOMP_DEBUG_RINGS): development builds only.
-    get_target_property(_nes_dev_ui ${target} NESRECOMP_CYC_DEV_UI)
-    if(NESRECOMP_DEBUG_RINGS STREQUAL "ON")
-        set(_nes_ring 1)
-    elseif(NESRECOMP_DEBUG_RINGS STREQUAL "OFF")
-        set(_nes_ring 0)
-    elseif(NOT _nes_windowed OR _nes_dev_ui OR NESRECOMP_ENGINE_PATH STREQUAL "lle")
-        set(_nes_ring 1)
-    else()
-        # The player program; a Debug configuration of it is a development build.
-        set(_nes_ring "$<IF:$<CONFIG:Debug>,1,0>")
+    # Development-only debug facilities share one AUTO policy (cyc.cmake).
+    _nesrecomp_cyc_debug_setting(${target} NESRECOMP_DEBUG_RINGS)
+    if(NOT _nes_windowed)
+        _nesrecomp_cyc_debug_setting(${target} NESRECOMP_DEBUG_TCP)
     endif()
-    target_compile_definitions(${target} PRIVATE "NESRECOMP_DEBUG_RINGS=${_nes_ring}")
-    set_property(TARGET ${target} PROPERTY NESRECOMP_DEBUG_RINGS "${_nes_ring}")
     set_property(TARGET ${target} PROPERTY NESRECOMP_ROM "${CYC_PROJECT_ROM}")
     message(STATUS "${target}: cycle backend, ROM SHA256 ${CYC_PROJECT_ROM_SHA256}")
     if(_nes_mods)
         message(STATUS "${target}: mods for ${CYC_GAME_ID} (from ${_nes_game_id_from}), image identity ${CYC_PROJECT_MOD_CRC32}")
     endif()
+    # Capture source identity and effective flags only after a completed link;
+    # reconfiguring an older binary must not relabel it for -SkipBuild.
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${Python3_EXECUTABLE}" "${root}/tools/build_record.py" capture
+            --build "${CMAKE_BINARY_DIR}" --project "${CMAKE_CURRENT_SOURCE_DIR}"
+            --engine "${root}" --target "${target}" --configuration "$<CONFIG>"
+            --launcher "${_nes_linked_ui_root}"
+        VERBATIM)
 endfunction()
 
 # Shared host components a title opts into by name, so no title lists engine
