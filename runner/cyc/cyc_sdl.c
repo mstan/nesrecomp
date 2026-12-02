@@ -1033,6 +1033,7 @@ static void tcp_write_ram(int id, const char *line)
     tcp_cheat_reply(id);
 }
 
+#if NESRECOMP_DEBUG_RINGS
 static void tcp_ring(int id, const char *line)
 {
     char path[1024];
@@ -1046,6 +1047,7 @@ static void tcp_ring(int id, const char *line)
     fclose(f);
     cyc_tcp_ok(id, NULL);
 }
+#endif
 
 static void tcp_state_file(int id, const char *line, bool save)
 {
@@ -1319,7 +1321,10 @@ static void tcp_setup(void)
     cyc_tcp_register("read_ram", "CPU address space bytes: addr, len", tcp_read_ram);
     cyc_tcp_register("write_ram", "QA poke one RAM byte: addr, val", tcp_write_ram);
     cyc_tcp_register("cheat", "QA cheat: text \"POKE|HOLD|HOLD_MAX|HOLD_MIN addr[-last] byte [IF addr op byte]\" or \"UNHOLD addr|ALL\"; no text lists holds", tcp_cheat);
-    cyc_tcp_register("ring_dump", "the always-on event ring to a file: path, first, last", tcp_ring);
+#if NESRECOMP_DEBUG_RINGS
+    /* Development builds only: a player build has no event ring (cyc_ring.h). */
+    cyc_tcp_register("ring_dump", "the event ring to a file: path, first, last", tcp_ring);
+#endif
     cyc_tcp_register("save_state", "write a save state (cyc_state.h): path", tcp_save_state);
     cyc_tcp_register("load_state", "load a save state: path", tcp_load_state);
     cyc_tcp_register("video", "the presented width: mode stock|16:9|21:9|32:9|fit (optional)", tcp_video);
