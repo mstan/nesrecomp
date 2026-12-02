@@ -1681,8 +1681,11 @@ pause screen, a wrong sprite), quit the game normally (a kill can lose the last
 `diagnostics` folder beside the executable (`%LOCALAPPDATA%\NESRecomp\diagnostics`
 when that is read-only) together with the session's `nesrecomp-*.log`: every
 `.cycreplay`, `.cycreplay.state`, `.cycreplay.config.ini` and `.cycreplay.mods.toml`
-of the session. The files hold no ROM bytes. They do hold the machine's RAM and
-the game's save data. `NESRECOMP_REPLAY_RECORD=0` turns recording off;
+of the session. Or ask the running game for one file: the TCP command
+`replay_report` writes `bug-report-<stem>-NNNNNNNNNNNN.zip` beside the segments
+with the newest six segments and their checkpoints, the machine now and the
+picture (the two newest reports are kept). The files hold no ROM bytes. They do
+hold the machine's RAM and the game's save data. `NESRECOMP_REPLAY_RECORD=0` turns recording off;
 `NESRECOMP_REPLAY_DIR` picks the folder.
 
 **Mods switch (default on).** A title built with mods lists **Replay capture**
@@ -1739,7 +1742,11 @@ so a replay never runs on the wrong machine.
 **Retention and cost.** Up to 360 segments (one hour) and 256 MiB of
 checkpoints (about 330 KiB each), oldest evicted first
 (`NESRECOMP_REPLAY_HISTORY_MIB` 2-256, `NESRECOMP_REPLAY_SEGMENT_FRAMES` 2-600
-shrink them for tests). The emulation thread formats a few hundred bytes per
+shrink them for tests). Segments, retention, eviction, the queue and the
+writer thread are recomp-diagnostics-core's `DiagnosticSession` (C interface
+`recomp_diagnostics/session_c.h`, streaming Hashed64 profile, stop on
+overflow); `cyc_replay.c` decides when a segment starts and writes its header
+and rows. The emulation thread formats a few hundred bytes per
 frame and copies them into a fixed 16 MiB queue; one writer thread owns all
 files and flushes every 100 ms. A full queue or a failed write stops recording
 with a log line (`[replay] recording stopped: ...`, a `replay` ring event) and

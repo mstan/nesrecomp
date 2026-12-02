@@ -4,8 +4,10 @@ The TCP debug server is the sanctioned debugging interface for NESRecomp game
 projects. If a piece of state cannot be observed over TCP, **add a command**;
 do not work around it with a side-channel log.
 
-- Implementation: `runner/cyc/cyc_tcp.c` (transport, `help`), public API
-  `runner/cyc/cyc_tcp.h` (`cyc_tcp_register`).
+- Implementation: `runner/cyc/cyc_tcp.c` (binds the two shared pieces of
+  recomp-diagnostics-core: `diagnostics_server.h`, the transport, and
+  `recomp_diagnostics/json_command.h`, requests, replies, the command table and
+  `help`), public API `runner/cyc/cyc_tcp.h` (`cyc_tcp_register`).
 - Engine commands: registered by the window in `runner/cyc/cyc_sdl.c`.
 - Game commands: a title registers its own from its host extras
   (`cyc_host_extras.h`, `tcp_setup`).
