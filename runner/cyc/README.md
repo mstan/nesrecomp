@@ -461,8 +461,10 @@ before frame F runs, where nesref applies its script's disk commands. The
 player turns the disk with the bindable Disk action ([The window](#the-window));
 see also [Disk saves and sides](#disk-saves-and-sides).
 
-The drive and the board record every event from power-on into an always-on
-ring (`cyc_ring.h`): register accesses (a polling loop folds into one event
+In development builds (headless, developer surface, LLE reference, Debug;
+`NESRECOMP_DEBUG_RINGS`, `cyc.cmake`) the drive and the board record every
+event from power-on into the event ring (`cyc_ring.h`); the player program
+has no ring. It holds register accesses (a polling loop folds into one event
 with a repeat count), IRQ edges and acknowledges, each clocked byte with its
 position, motor, rewind, ready and end-of-side transitions, CRC checks and side
 changes. `--ring-out FILE [--ring-frames A:B]` writes it at exit, and
@@ -801,9 +803,18 @@ they read, the controller shift registers — follows the measured behavior and
 is checked against the oracle. The tone generators (pulse duty and sweep,
 envelopes, triangle linear counter, noise LFSR, DMC output unit) and the mixer
 follow the nesdev descriptions, run only when audio is enabled, and are
-checked against NES_MiSTer's APU. Audio is 16-bit mono at the host's rate
-(`cyc_audio_enable`/`cyc_audio_read`) through a console output stage; the SDL
-host plays it and `--wav-out FILE` records it.
+checked against NES_MiSTer's APU. Audio is 16-bit mono at a fixed machine
+rate (48 kHz, or the title's `audio_rate`; `cyc_audio_enable`/`cyc_audio_read`)
+through a console output stage; `--wav-out FILE` records it. The SDL host plays
+it through recomp-audio-core's clock-domain bridge
+(`external/shared-cores/recomp-audio-core`): the device runs at its own rate,
+and the bridge resamples and nudges the ratio to hold about 50 ms queued, so
+the device and frame clocks never drift apart and no audio is skipped. The
+title's and HD pack's mixers run before it. Fast forward, the menu, pause, an
+unfocused window, sound off and a loaded state empty the bridge at once, so
+they are silent and nothing older is heard afterwards; a stall longer than
+100 ms fades out. The TCP command `audio` reports the fill and the bridge's
+counters.
 
 A sprite DMA runs as one operation once it is in its steady get/put
 alternation (`native_oam_transfer`, `hw_machine.c`): the bytes go straight
@@ -1369,7 +1380,7 @@ the executable for port 4370): JSON over newline as in [debug protocol](../../do
 `key` and `pad` (an SDL virtual controller) hold input through the bindings,
 `action` holds an action, `disk`, `menu`, `hle`, `screenshot` (layer
 `picture`: the game alone; `ui`: everything the window drew), `state`,
-`read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump`, `save_state` / `load_state` (path), `video` (the
+`read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump` (development builds: the player program has no event ring), `save_state` / `load_state` (path), `video` (the
 presented width and mode, optionally setting the mode), `window_size` (w, h:
 Fit follows the new drawable), `mod_stats` (hook sites, isolated calls,
 compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
@@ -1590,13 +1601,14 @@ describes trace equality, while the printed test scores describe accuracy.
 
 ## Startup and crash diagnostics
 
-Games can default `NESRECOMP_STARTUP_DIAGNOSTICS` to `ON` before including
-`project.cmake`. This starts diagnostics at the first statement of `main`,
+`NESRECOMP_STARTUP_DIAGNOSTICS` is `ON` for every game (an engine default; no
+title sets it). This starts diagnostics at the first statement of `main`,
 before settings, the mod catalog or the launcher is initialized. Mod selections
 cannot turn this startup capture off. Set `NESRECOMP_GAME_VERSION` and
 `NESRECOMP_BUILD_REVISION` for identifiable reports. MSVC keeps optimized release
 code and generates a matching PDB; retain that file with the exact executable.
-The shared option defaults off for other games.
+The Windows release package carries `DIAGNOSTICS.md` and
+`Collect-Diagnostics.cmd` for the program (`tools/release-diagnostics/`).
 
 `tools/Collect-Diagnostics.ps1 -Target Game.exe`, staged beside that executable,
 also captures the process exit code, stdout/stderr, Windows and GPU driver

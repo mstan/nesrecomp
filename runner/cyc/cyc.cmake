@@ -155,6 +155,19 @@ option(NESRECOMP_DEV_UI "Window developer surface: FDS drive bar, dev keys (F1-F
 set(NESRECOMP_BUILD_INPUT_PATHS "AUTO" CACHE STRING
     "Compile the build machine's input paths in as defaults (AUTO: headless targets only)")
 set_property(CACHE NESRECOMP_BUILD_INPUT_PATHS PROPERTY STRINGS AUTO ON OFF)
+# The debug rings (the machine's event ring, cyc_ring.h, and the foreign
+# movement controllers' trace ring, foreign_controller.h) are a debug tool:
+# development builds record them, the player program does not. AUTO (default) decides per target in
+# nesrecomp_add_cycle_game: on for a headless target, a target with the
+# developer surface (NESRECOMP_DEV_UI or DEV_UI), the LLE reference build and
+# the Debug configuration; off for the windowed player program. ON or OFF
+# forces it for every target (the packager refuses a windowed ON build).
+set(NESRECOMP_DEBUG_RINGS "AUTO" CACHE STRING
+    "Debug rings (cyc_ring.h, foreign_controller.h): AUTO (development builds only), ON or OFF")
+set_property(CACHE NESRECOMP_DEBUG_RINGS PROPERTY STRINGS AUTO ON OFF)
+if(NOT NESRECOMP_DEBUG_RINGS MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "NESRECOMP_DEBUG_RINGS must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_RINGS}')")
+endif()
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")
 if(UNIX)
@@ -188,7 +201,8 @@ set(NESRECOMP_CYC_HELPER_TEST_SOURCES ${NESRECOMP_CYC_DIR}/cyc_helper_test.c)
 
 # Adds the SDL2 window and audio (cyc_sdl.c), its input actions and bindings
 # (cyc_input.c), settings (cyc_settings.c, config.ini) and TCP debug server
-# (cyc_tcp.c) to a host executable if SDL2 is found. Without it the executable
+# (cyc_tcp.c; its ring_dump command only where the event ring is built in) to
+# a host executable if SDL2 is found. Without it the executable
 # is headless only. DEV_UI / NO_DEV_UI override NESRECOMP_DEV_UI for this target. A game's own
 # host extras (cyc_host_extras.h) replace the default cyc_host_extras_none.c
 # provides (it is in NESRECOMP_CYC_SOURCES and gives way to a definition).
@@ -223,6 +237,7 @@ function(nesrecomp_cyc_enable_sdl target)
     target_compile_definitions(${target} PRIVATE CYC_WITH_SDL)
     if((NESRECOMP_DEV_UI OR SDLOPT_DEV_UI) AND NOT SDLOPT_NO_DEV_UI)
         target_compile_definitions(${target} PRIVATE CYC_DEV_UI)
+        set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_DEV_UI TRUE)
     endif()
     set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_SDL TRUE)
     target_link_libraries(${target} PRIVATE SDL2::SDL2)
@@ -318,7 +333,12 @@ endfunction()
 # 32:9; off is 4:3. A title's own extra choices come from options_file
 # ([[option]] blocks for feature "widescreen"), appended as they are.
 function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     set(extra "")
     if(options_file)
         file(READ "${options_file}" extra)
@@ -336,11 +356,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"widescreen\"
 name = \"Widescreen\"
 description = \"Shows more of the game to the sides. Off is the original 4:3 picture.\"

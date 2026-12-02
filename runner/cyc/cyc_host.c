@@ -64,7 +64,8 @@
  *     --frame-log-frames A:B  only frames A..B
  *     --frame-log-at WHEN  vblank (default: at the frame's end) or mesen (at
  *                          scanline 240 dot 0, where Mesen/nesref end a frame)
- *     --ring-out FILE      the always-on event ring (cyc_ring.h) at exit
+ *     --ring-out FILE      the event ring (cyc_ring.h) at exit; development
+ *                          builds only (a player build has no ring)
  *     --ring-frames A:B    only events of frames A..B
  *
  *   Famicom Disk System (<exe> <image.fds|.qd>, or no image for a program
@@ -154,6 +155,7 @@
  *                          or debug.ini beside the executable: port 4370): input,
  *                          the Disk action, the menu, screenshots of the picture
  *                          and of the window, state, the event ring
+ *                          (development builds)
  *     --hidden             never show the window (with SDL_VIDEODRIVER=dummy,
  *                          nothing reaches a desktop); drive it over --tcp
  *
@@ -1131,7 +1133,9 @@ static int host_main(int argc, char **argv) {
     long ring_first = 0, ring_last = -1, log_first = 0, log_last = -1;
     CycFdsOptions fds_opt;
     cyc_fds_default_options(&fds_opt);
+#if NESRECOMP_DEBUG_RINGS
     cyc_ring_dump_at_exit_from_env();
+#endif
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--spam") && i + 2 < argc) {
@@ -1204,7 +1208,14 @@ static int host_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mem-out") && i + 1 < argc) mem_out = argv[++i], headless = true;
 #ifndef CYC_ORACLE
         else if (!strcmp(argv[i], "--interp-only")) cyc_run_native = false;
-        else if (!strcmp(argv[i], "--ring-out") && i + 1 < argc) ring_out = argv[++i], headless = true;
+        else if (!strcmp(argv[i], "--ring-out") && i + 1 < argc) {
+#if NESRECOMP_DEBUG_RINGS
+            ring_out = argv[++i], headless = true;
+#else
+            fprintf(stderr, "--ring-out: this is a player build without the event ring; use a development build\n");
+            return 2;
+#endif
+        }
         else if (!strcmp(argv[i], "--frame-log") && i + 1 < argc) frame_log = argv[++i], headless = true;
         else if (!strcmp(argv[i], "--frame-log-at") && i + 1 < argc) {
             const char *v = argv[++i];
@@ -2062,11 +2073,16 @@ session_restart:
                (unsigned long long)rs.pillarboxed, (unsigned long long)rs.native);
     }
     bool disk_ok = fds_save_flush(CYC_FDS_SAVE_EXIT);
-    if (cyc_is_fds())
-        printf("fds: side %d in the drive at exit, %u disk bytes written, %u disk save%s written%s%s, "
-               "%llu FDS events recorded\n", cyc_fds_side(), cyc_fds_disk_writes(), fds_save.saves,
+    if (cyc_is_fds()) {
+        char ring_note[64] = "";
+#if NESRECOMP_DEBUG_RINGS
+        snprintf(ring_note, sizeof(ring_note), ", %llu FDS events recorded", (unsigned long long)cyc_ring_total());
+#endif
+        printf("fds: side %d in the drive at exit, %u disk bytes written, %u disk save%s written%s%s%s\n",
+               cyc_fds_side(), cyc_fds_disk_writes(), fds_save.saves,
                fds_save.saves == 1 ? "" : "s", fds_save.path ? " to " : " (no --save-file: in memory only)",
-               fds_save.path ? fds_save.path : "", (unsigned long long)cyc_ring_total());
+               fds_save.path ? fds_save.path : "", ring_note);
+    }
     if (cyc_is_fds()) {
         CycFdsHleStatus st;
         cyc_fds_hle_status(&st);
@@ -2077,12 +2093,16 @@ session_restart:
                (double)load_frames * cyc_host_frame_seconds(), load_wall, realtime ? " (paced)" : " (unpaced)",
                wall_seconds() - run_start);
     }
+#if NESRECOMP_DEBUG_RINGS
     if (ring_out) {
         FILE *rf = fopen(ring_out, "w");
         if (!rf) { fprintf(stderr, "cannot write %s\n", ring_out); return 2; }
         cyc_ring_dump(rf, (uint32_t)ring_first, ring_last < 0 ? UINT32_MAX : (uint32_t)ring_last);
         fclose(rf);
     }
+#else
+    (void)ring_out; (void)ring_first; (void)ring_last;
+#endif
     if (frame_log_f) fclose(frame_log_f);
     if (cyc_run_miss) write_miss_log(miss_log);
     if (capture_log) {

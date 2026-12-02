@@ -35,6 +35,8 @@ $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
 # surface: the LLE reference build and NESRECOMP_DEV_UI builds are not released.
 if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
 if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
+# The debug rings are a debug tool; a player package never has them (cyc.cmake).
+if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
     if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
@@ -70,8 +72,11 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $bin 'assets') -Destination (Join-Path $stage 'assets') -Recurse
     if ($startupDiagnostics) {
-        Copy-Item -LiteralPath (Join-Path $ProjectRoot 'DIAGNOSTICS.md') -Destination $stage
-        Copy-Item -LiteralPath (Join-Path $ProjectRoot 'tools/Collect-Diagnostics.cmd') -Destination $stage
+        # The player's guide and the loader-failure helper, for this program.
+        $guide = (Get-Content -LiteralPath (Join-Path $EngineRoot 'tools/release-diagnostics/DIAGNOSTICS.md') -Raw).Replace('@TARGET@', $Target)
+        [IO.File]::WriteAllText((Join-Path $stage 'DIAGNOSTICS.md'), $guide, (New-Object Text.UTF8Encoding $false))
+        $helper = "@echo off`r`ncd /d `"%~dp0`"`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0Collect-Diagnostics.ps1`" -Target `"$Target.exe`"`r`npause`r`n"
+        [IO.File]::WriteAllText((Join-Path $stage 'Collect-Diagnostics.cmd'), $helper, [Text.Encoding]::ASCII)
         Copy-Item -LiteralPath (Join-Path $EngineRoot 'tools/Collect-Diagnostics.ps1') -Destination $stage
     }
     $preloaded = if ($PackageRoot) { (Resolve-Path -LiteralPath $PackageRoot).Path } else { Join-Path $ProjectRoot 'mods/preloaded/packages' }

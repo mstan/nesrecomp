@@ -3,7 +3,10 @@ include_guard(GLOBAL)
 # Generated code is never committed; refuse a source tree that tracks it.
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesGeneratedCodePolicy.cmake")
 nesrecomp_reject_tracked_generated_code("${CMAKE_CURRENT_SOURCE_DIR}")
-option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dumps before opening the launcher" OFF)
+# Startup logs and Windows crash dumps from the first statement of main: an
+# engine default for every title (the release package then carries
+# DIAGNOSTICS.md and Collect-Diagnostics.cmd, tools/package_cycle_windows.ps1).
+option(NESRECOMP_STARTUP_DIAGNOSTICS "Record startup logs and Windows crash dumps before opening the launcher" ON)
 set(NESRECOMP_GAME_VERSION "development" CACHE STRING "Game release version in diagnostic logs")
 set(NESRECOMP_BUILD_REVISION "unknown" CACHE STRING "Source revision in diagnostic logs")
 include("${CMAKE_CURRENT_LIST_DIR}/../recomp_net.cmake")
@@ -196,6 +199,27 @@ function(nesrecomp_add_cycle_game target)
                     "${runtime}" "$<TARGET_FILE_DIR:${target}>"
                 VERBATIM)
         endforeach()
+    elseif(WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        # A MinGW build links the GCC/libc++ runtime, the unwinder and the
+        # threads shim dynamically: stage them from the compiler's own bin
+        # directory beside the executable, or a machine without the toolchain
+        # stops in the loader with 0xC0000135 (STATUS_DLL_NOT_FOUND).
+        get_filename_component(_nes_cc_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+        set(_nes_mingw_dlls "")
+        foreach(pattern "libgcc_s_*.dll" "libstdc++-*.dll" "libwinpthread-*.dll" "libc++.dll" "libunwind.dll")
+            file(GLOB _nes_found "${_nes_cc_bin}/${pattern}")
+            list(APPEND _nes_mingw_dlls ${_nes_found})
+        endforeach()
+        foreach(runtime IN LISTS _nes_mingw_dlls)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${runtime}" "$<TARGET_FILE_DIR:${target}>"
+                VERBATIM)
+        endforeach()
+        if(NOT _nes_mingw_dlls)
+            message(WARNING "${target}: no MinGW runtime DLLs beside ${CMAKE_C_COMPILER}; "
+                            "the program will need the toolchain on PATH to start")
+        endif()
     endif()
     set_property(TARGET ${target} PROPERTY NESRECOMP_CYCLE_BACKEND TRUE)
     if(NESRECOMP_CYC_EXTRA_ROM_SHA256)
@@ -350,7 +374,7 @@ function(nesrecomp_add_cycle_game target)
             get_filename_component(_nes_ws_options "${CYC_WIDESCREEN_OPTIONS}" ABSOLUTE)
         endif()
         target_compile_definitions(${target} PRIVATE CYC_ENGINE_WIDESCREEN=1)
-        nesrecomp_cyc_stage_widescreen_package(${target} "${CYC_GAME_ID}" "${CYC_PROJECT_MOD_CRC32}" "${_nes_ws_options}")
+        nesrecomp_cyc_stage_widescreen_package(${target} "${CYC_GAME_ID}" "${_nes_mod_crcs}" "${_nes_ws_options}")
     elseif(CYC_WIDESCREEN_OPTIONS)
         message(FATAL_ERROR "WIDESCREEN_OPTIONS needs WIDESCREEN")
     endif()
@@ -406,6 +430,20 @@ function(nesrecomp_add_cycle_game target)
         set(_nes_input_paths 0)
     endif()
     target_compile_definitions(${target} PRIVATE NESRECOMP_BUILD_INPUT_PATHS=${_nes_input_paths})
+    # The debug rings (cyc.cmake NESRECOMP_DEBUG_RINGS): development builds only.
+    get_target_property(_nes_dev_ui ${target} NESRECOMP_CYC_DEV_UI)
+    if(NESRECOMP_DEBUG_RINGS STREQUAL "ON")
+        set(_nes_ring 1)
+    elseif(NESRECOMP_DEBUG_RINGS STREQUAL "OFF")
+        set(_nes_ring 0)
+    elseif(NOT _nes_windowed OR _nes_dev_ui OR NESRECOMP_ENGINE_PATH STREQUAL "lle")
+        set(_nes_ring 1)
+    else()
+        # The player program; a Debug configuration of it is a development build.
+        set(_nes_ring "$<IF:$<CONFIG:Debug>,1,0>")
+    endif()
+    target_compile_definitions(${target} PRIVATE "NESRECOMP_DEBUG_RINGS=${_nes_ring}")
+    set_property(TARGET ${target} PROPERTY NESRECOMP_DEBUG_RINGS "${_nes_ring}")
     set_property(TARGET ${target} PROPERTY NESRECOMP_ROM "${CYC_PROJECT_ROM}")
     message(STATUS "${target}: cycle backend, ROM SHA256 ${CYC_PROJECT_ROM_SHA256}")
     if(_nes_mods)

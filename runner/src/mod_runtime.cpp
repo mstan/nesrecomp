@@ -1605,26 +1605,31 @@ bool hd_path_is_link(const fs::path& path, std::error_code& ec) {
     return false;
 }
 
-bool hd_asset_path(const Package& package, const std::string& relative,
-                   fs::path& out, std::string* error) {
+bool package_file_path(const Package& package, const std::string& relative,
+                       fs::path& out, std::string* error, const std::string& what) {
     if (!package_relative_path(relative)) {
-        set_error(error, "HD pack asset path must be relative to its package");
+        set_error(error, what + " path must be relative to its package");
         return false;
     }
     std::error_code ec;
     out = package.root;
     if (hd_path_is_link(out, ec)) {
-        set_error(error, "HD pack root is missing or is a link"); return false;
+        set_error(error, what + " root is missing or is a link"); return false;
     }
     for (const auto& component : fs::path(relative)) {
         out /= component;
         const auto status = fs::symlink_status(out, ec);
         if (ec || !fs::exists(status) || hd_path_is_link(out, ec)) {
-            set_error(error, "HD pack asset is missing or is a link: " + relative);
+            set_error(error, what + " is missing or is a link: " + relative);
             return false;
         }
     }
     return true;
+}
+
+bool hd_asset_path(const Package& package, const std::string& relative,
+                   fs::path& out, std::string* error) {
+    return package_file_path(package, relative, out, error, "HD pack asset");
 }
 
 bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
@@ -3604,6 +3609,43 @@ extern "C" const char* nes_mod_external_rom_path(
         NESRecomp::external_rom_key(package_id, feature_id, resource_id));
     return path == runtime.committed_external_rom_paths.end()
         ? nullptr : path->second.c_str();
+}
+
+extern "C" int nes_mod_read_package_file(const char* package_id, const char* relative,
+                                         uint8_t** out, uint32_t* out_len) {
+    using namespace NESRecomp;
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    if (!package_id || !relative || !out || !out_len) return 0;
+    Runtime& runtime = state();
+    if (!runtime.initialized || !runtime.commit_succeeded) return 0;
+    const bool active = std::any_of(runtime.committed.plugins.begin(), runtime.committed.plugins.end(),
+        [&](const ResolvedPlugin& plugin) { return plugin.package_id == package_id; });
+    const Package* package = active ? selected_package(runtime, package_id) : nullptr;
+    if (!package || !target_matches(*package, runtime)) return 0;
+    fs::path path;
+    std::string error;
+    if (!package_file_path(*package, relative, path, &error, "Package file")) {
+        runtime.error = std::string(package_id) + ": " + error;
+        return 0;
+    }
+    std::error_code ec;
+    const bool regular = fs::is_regular_file(path, ec);
+    const uintmax_t size = regular && !ec ? fs::file_size(path, ec) : 0;
+    if (!regular || ec || size > (64u << 20)) {
+        runtime.error = std::string(package_id) + ": cannot read " + relative;
+        return 0;
+    }
+    uint8_t* data = static_cast<uint8_t*>(std::malloc(size ? (size_t)size : 1));
+    std::ifstream file(path, std::ios::binary);
+    if (!data || !file.read(reinterpret_cast<char*>(data), (std::streamsize)size)) {
+        std::free(data);
+        runtime.error = std::string(package_id) + ": cannot read " + relative;
+        return 0;
+    }
+    *out = data;
+    *out_len = (uint32_t)size;
+    return 1;
 }
 
 extern "C" int nes_mod_runtime_initialize_c(

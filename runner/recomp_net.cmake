@@ -6,6 +6,8 @@
 # (lib/retcomm-rbengine) owns the snapshot ring. What is compiled here is the
 # NES binding over them (docs/NETPLAY.md):
 #
+#   runner/cyc/cyc_net.c                       the cycle machine's netplay host
+#   runner/cyc/cyc_rb_state.c                  snapshot and digest for rollback
 #   runner/src/netplay/nes_netplay.c           session facade, config seal, SRAM
 #   runner/src/netplay/nes_netplay_rb.c        RNetRbHost binding (INCREMENTAL)
 #   runner/src/netplay/nes_netplay_identity.c  game_version / ROM SHA-256
@@ -13,15 +15,12 @@
 #   runner/src/netplay/nes_host_lobby.c        adapter over recomp-ui's shared
 #                                              netplay backend (launcher only)
 #
-# The snapshot + digest (src/rollback/nes_rb_state.c) and the determinism
-# probe are part of every runner (runner.cmake) and inert without netplay.
-#
-# Usage from a game project's CMakeLists.txt, after add_executable() and after
-# include(recomp-ui/recomp_ui.cmake) when the launcher is linked:
+# A title opts in from its CMakeLists.txt, after nesrecomp_add_cycle_game()
+# (runner/cyc/project.cmake, which includes recomp-ui when the launcher is
+# linked):
 #
 #   nesrecomp_enable_recomp_net(MyGame)
 #
-# or configure with -DNESRECOMP_ENABLE_NET=ON and call it the same way.
 # NESRECOMP_GAME_VERSION: the release pin compared by the lobby and the
 # driver's IDENT handshake; defaults to `git describe` of the game repository.
 include_guard(GLOBAL)
@@ -36,7 +35,6 @@ if(NOT NESRECOMP_RBENGINE_ROOT)
         "${CMAKE_CURRENT_LIST_DIR}/../lib/retcomm-rbengine" ABSOLUTE)
 endif()
 
-option(NESRECOMP_ENABLE_NET "Build recomp-net rollback netplay for game targets" OFF)
 option(NESRECOMP_NET_ICE "Enable recomp-net ICE/libjuice lobby transport" OFF)
 
 # The NES shared runtime is linked into every target of the engine's directory
@@ -107,21 +105,21 @@ function(nesrecomp_enable_recomp_net target)
     if(_done)
         return()
     endif()
+    get_target_property(_cycle ${target} NESRECOMP_CYCLE_BACKEND)
+    if(NOT _cycle)
+        message(FATAL_ERROR "nesrecomp_enable_recomp_net: '${target}' is not a nesrecomp_add_cycle_game target")
+    endif()
     set_target_properties(${target} PROPERTIES NESRECOMP_NET_ENABLED TRUE)
     _nesrecomp_add_recomp_net()
     _nesrecomp_add_rbengine()
-    get_target_property(_cycle ${target} NESRECOMP_CYCLE_BACKEND)
-    if(_cycle)
-        target_sources(${target} PRIVATE
-            "${NESRECOMP_RUNNER_ROOT}/cyc/cyc_net.c"
-            "${NESRECOMP_RUNNER_ROOT}/cyc/cyc_rb_state.c")
-        target_compile_definitions(${target} PRIVATE NESRECOMP_CYCLE_NET=1)
-        target_include_directories(${target} PRIVATE "${NESRECOMP_RUNNER_ROOT}/include")
-        # The facade uses SDL timers/events even in a headless game target.
-        list(APPEND CMAKE_PREFIX_PATH "${NESRECOMP_RUNNER_ROOT}/external/SDL2/cmake")
-        find_package(SDL2 CONFIG REQUIRED)
-        target_link_libraries(${target} PRIVATE SDL2::SDL2)
-    endif()
+    target_sources(${target} PRIVATE
+        "${NESRECOMP_RUNNER_ROOT}/cyc/cyc_net.c"
+        "${NESRECOMP_RUNNER_ROOT}/cyc/cyc_rb_state.c")
+    target_include_directories(${target} PRIVATE "${NESRECOMP_RUNNER_ROOT}/include")
+    # The facade uses SDL timers/events even in a headless game target.
+    list(APPEND CMAKE_PREFIX_PATH "${NESRECOMP_RUNNER_ROOT}/external/SDL2/cmake")
+    find_package(SDL2 CONFIG REQUIRED)
+    target_link_libraries(${target} PRIVATE SDL2::SDL2)
     target_sources(${target} PRIVATE
         "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay.c"
         "${NESRECOMP_RUNNER_ROOT}/src/netplay/nes_netplay_rb.c"

@@ -13,13 +13,11 @@ CMake target enables it.
 
 ## Title integration
 
-After `include(runner/runner.cmake)`, `add_executable()`, and -- when the game
-links the launcher -- `include(recomp-ui/recomp_ui.cmake)`:
+After `nesrecomp_add_cycle_game()` (`runner/cyc/project.cmake`; its `PLAYERS`
+sets the lobby seat ceiling and the seats the host routes, 2 to 4):
 
 ```cmake
-target_compile_definitions(MyGame PRIVATE
-    NESRECOMP_GAME_PLAYERS=4          # lobby seat ceiling (2..4)
-    NESRECOMP_INPUT_SEATS=4)          # seats the runner routes (2..4)
+nesrecomp_add_cycle_game(MyGame ROM "${NESRECOMP_ROM}" PLAYERS 4 ...)
 nesrecomp_enable_recomp_net(MyGame)   # recomp-net + retcomm-rbengine
 ```
 
