@@ -14,7 +14,7 @@ DO_PACKAGE=1
 NOPIN=0
 JOBS="${NESRECOMP_JOBS:-4}"
 PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
-BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-quick}"   # quick (default) or release (cmake/NesBuildProfile.cmake)
+BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-}"   # empty: release when packaging, else quick (cmake/NesBuildProfile.cmake)
 VERSION=""
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-linux"
@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
     --ppu-impl) PPU_IMPL="$2"; shift 2;;
     --build-profile) BUILD_PROFILE="$2"; shift 2;;
-    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE --build-profile quick|release'; exit 0;;
+    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE --build-profile quick|release (packaging always builds release; quick needs --no-package)'; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -59,7 +59,8 @@ if [ -n "${PYTHON3_EXECUTABLE:-}" ]; then
   FLAGS+=( -DPython3_EXECUTABLE="$PYTHON3_EXECUTABLE" )
 fi
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
-case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
+# A package is always the optimized release profile; quick is for --no-package builds.
+BUILD_PROFILE="$(nes_resolve_build_profile "$DO_PACKAGE" "$BUILD_PROFILE")"
 FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
@@ -117,6 +118,7 @@ done < <(find "$BUILD" -maxdepth 3 -type f)
 echo "      ELF: $BIN ($(du -h "$BIN" | cut -f1))"
 
 if [ "$DO_PACKAGE" = "0" ]; then echo "      (--no-package) done."; exit 0; fi
+nes_require_release_profile "$BUILD"
 
 echo "[3/4] package AppImage"
 TOOLS_DIR="$BUILD/appimage-tools"

@@ -2,10 +2,10 @@
 # Shared NES macOS build/bundle implementation; source from a title wrapper.
 set -euo pipefail
 source "$NES_ENGINE/tools/platform_common.sh"
-CONFIG="prod"; DO_REGEN=0; DO_DMG=1
+CONFIG="prod"; DO_REGEN=0; DO_DMG=1; DO_PACKAGE=1
 ARCH="$(uname -m)"   # arm64 on Apple Silicon, x86_64 on Intel
 PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
-BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-quick}"   # quick (default) or release (cmake/NesBuildProfile.cmake)
+BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-}"   # empty: release when packaging, else quick (cmake/NesBuildProfile.cmake)
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-macos"
 
@@ -16,6 +16,7 @@ while [ $# -gt 0 ]; do
     --debug) CONFIG="debug"; shift;;
     --regen) DO_REGEN=1; shift;;
     --no-dmg) DO_DMG=0; shift;;
+    --no-package) DO_PACKAGE=0; shift;;
     --arch) ARCH="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
     --rom) NESRECOMP_ROM="$2"; shift 2;;
@@ -32,7 +33,9 @@ case "$CONFIG" in prod) FLAGS=( "${PROD_CMAKE_FLAGS[@]}" );; debug) FLAGS=( "${D
   *) echo "--config must be prod or debug" >&2; exit 2;; esac
 [ "$(uname -s)" = "Darwin" ] || { echo "ERROR: run this on macOS." >&2; exit 1; }
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
-case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
+# The .app bundle is the package and is always the optimized release profile;
+# quick is for --no-package builds.
+BUILD_PROFILE="$(nes_resolve_build_profile "$DO_PACKAGE" "$BUILD_PROFILE")"
 FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
@@ -65,6 +68,8 @@ nes_configure_build "$REPO" "$BUILD" "$CMAKE_TARGET" "${NESRECOMP_JOBS:-4}" -DCM
 BIN="$(find "$BUILD" -maxdepth 3 -type f -name "$CMAKE_TARGET" -perm -111 | head -1)"
 [ -n "$BIN" ] || { echo "ERROR: no binary named '$CMAKE_TARGET' under $BUILD" >&2; exit 1; }
 echo "      bin: $BIN"
+if [ "$DO_PACKAGE" = "0" ]; then echo "      (--no-package) done."; exit 0; fi
+nes_require_release_profile "$BUILD"
 
 echo "[3/4] bundle $APP_NAME.app"
 mkdir -p "$OUT"
