@@ -51,16 +51,46 @@ its headless fallback.
 
 Windows game repositories can call `tools/build_cycle_windows.ps1` with
 `-ProjectRoot`, `-Rom` and optional `-BuildDir`, `-EngineRoot`, `-RecompUi` and
-`-CMakeArgs`. It uses the installed CMake executable and hidden native
-processes, generates cycle code during configure and builds Release. It does
+`-CMakeArgs`. It uses hidden native processes, generates cycle code during
+configure and builds Release. `-Toolchain MinGW|MSVC` picks the compiler: an
+existing tree keeps the one it was configured with; a fresh tree uses MinGW
+(GCC and Ninja from `NESRECOMP_MINGW_BIN`, else `C:\msys64\mingw64\bin`, else
+`gcc.exe` on PATH) when installed, else Visual Studio. It does
 not choose a PPU implementation: the title's CMakeLists selection, else the
 engine default (NATIVE), applies unless the caller passes `-PpuImplementation
 LLE|HLE|FRAME|NATIVE` (`--ppu-impl` for `build_cycle.py` and the Linux/macOS scripts).
 `tools/package_cycle_windows.ps1` adds `-Target` and `-Title` and creates a
 ROM-free ZIP with SDL2, launcher assets, pristine preloaded packages and
-licenses. `-SkipBuild` requires an existing cycle production cache. Games
-with specialized assets or variant packaging should keep their own staging
-recipe; this helper is for the ordinary cartridge titles.
+licenses. It always builds the `release` build profile and refuses to package
+a tree whose CMake cache records any other `NESRECOMP_BUILD_PROFILE` (quick
+builds are never published); `-SkipBuild` packages an existing tree under the
+same check. Titles with specialized assets or variant packaging keep their
+checks in `StageHook` / `ValidateStage` and still build through this packager.
+
+### Release commands
+
+One command per platform builds a title's release with the optimized profile
+and packages it (no ROM in the package; nothing is published). From the title
+repository's root:
+
+```powershell
+# Windows (MinGW when installed; add -Toolchain MSVC for Visual Studio)
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\make_release.ps1 -Rom <ROM>
+```
+
+```sh
+# Linux (AppImage in release-linux/)
+bash tools/build-linux.sh --rom <ROM> --version <X.Y.Z>
+# macOS (.app and .dmg in release-macos/)
+bash tools/build-macos.sh --rom <ROM>
+```
+
+`tools/make_release.ps1` calls `tools/package_cycle_windows.ps1`; a title
+without a wrapper uses it directly:
+`powershell -NoProfile -ExecutionPolicy Bypass -File nesrecomp\tools\package_cycle_windows.ps1 -ProjectRoot . -Target <Target> -Title "<Title>" -Rom <ROM>`.
+The Linux and macOS scripts build `release` whenever they package and refuse
+`--build-profile quick` there; `--no-package` gives a quick local build. The
+release profile compiles the generated code at -O3 and takes 10 to 35 minutes.
 
 ## Build alongside the existing project
 
@@ -156,7 +186,8 @@ binding live in config.ini beside the executable
 `quick` (the default; -O1, MSVC /O1) for day-to-day builds, `release` (CMake's
 Release flags, -O3) for published builds. It is an engine setting
 (`cmake/NesBuildProfile.cmake`); the build scripts take `-BuildProfile` /
-`--build-profile`. A title's CMakeLists does not set it.
+`--build-profile`. A title's CMakeLists does not set it. Every packaging path
+builds `release` and refuses a quick tree ([Release commands](#release-commands)).
 
 `-DNESRECOMP_DEV_UI=ON` builds the developer surface (the FDS drive bar, the
 F1-F4 and F6+ keys, coverage in the title bar); release builds leave it off.

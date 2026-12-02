@@ -63,7 +63,8 @@ add_executable(cyc_hdpack_state_test tests/hdpack_state_selftest.c)
 add_test(NAME cyc_hdpack_state_test COMMAND cyc_hdpack_state_test)
 
 foreach(kind candidate reference)
-    add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c)
+    # hdpack_plan_probe.c includes runner/src/hdpack.c, which calls hdpack_audio_*.
+    add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c ../src/hdpack_audio.c)
     target_include_directories(cyc_hdpack_plan_${kind} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)
 endforeach()
@@ -743,7 +744,8 @@ add_test(NAME cyc_prg_guards_test
 if(TARGET SDL2::SDL2)
     # Existing HD corpus, also consumed by the real resident renderer. Hosts
     # without a usable GL context skip this optional check; CPU tests still run.
-    add_executable(cyc_hdpack_gpu_test tests/hdpack_plan_probe.c tests/hdpack_gpu_probe.c cyc_hd_gpu.c cyc_hd_gpu_cache.c)
+    add_executable(cyc_hdpack_gpu_test tests/hdpack_plan_probe.c tests/hdpack_gpu_probe.c cyc_hd_gpu.c cyc_hd_gpu_cache.c
+        ../src/hdpack_audio.c)
     target_compile_definitions(cyc_hdpack_gpu_test PRIVATE CYC_WITH_SDL=1 NESRECOMP_HDPACK_GPU_PROBE=1 NESRECOMP_HDPACK_CACHE_PROBE=1)
     target_include_directories(cyc_hdpack_gpu_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)

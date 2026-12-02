@@ -20,17 +20,48 @@ param(
     [string]$AuthoredModState,
     [switch]$SkipBuild,
     [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = '',
-    [ValidateSet('quick', 'release')][string]$BuildProfile = 'quick'
+    # Packages are always the optimized release profile (cmake/NesBuildProfile.cmake).
+    # Kept so existing `-BuildProfile release` commands still work; quick is refused.
+    [string]$BuildProfile = 'release',
+    # Passed to build_cycle_windows.ps1: empty keeps an existing tree's toolchain and
+    # gives a fresh tree MinGW when installed (else MSVC).
+    [ValidateSet('', 'MinGW', 'MSVC')][string]$Toolchain = '',
+    [string]$Generator,
+    [int]$Jobs = 4
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release_windows_common.ps1')
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $ProjectRoot $BuildDir }
+$releaseHowTo = "Build the release profile with this packager (omit -SkipBuild; it configures -DNESRECOMP_BUILD_PROFILE=release), " +
+    "or run tools/build_cycle_windows.ps1 -BuildProfile release on the tree first."
+if ($BuildProfile -ne 'release') {
+    throw "Refusing to package a '$BuildProfile' build: published builds use the optimized release profile. $releaseHowTo"
+}
 if (-not $SkipBuild) {
     if (-not $Rom) { throw 'Supply -Rom with the original ROM path.' }
-    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation -BuildProfile $BuildProfile
+    $buildArgs = @{ ProjectRoot = $ProjectRoot; Rom = $Rom; BuildDir = $build; EngineRoot = $EngineRoot; RecompUi = $RecompUi
+                    CMakeArgs = (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF'); PpuImplementation = $PpuImplementation
+                    BuildProfile = 'release'; Jobs = $Jobs; Toolchain = $Toolchain }
+    if ($Generator) { $buildArgs.Generator = $Generator }
+    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') @buildArgs
 }
-$cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
+$cacheFile = Join-Path $build 'CMakeCache.txt'
+if (-not (Test-Path -LiteralPath $cacheFile)) { throw "No configured build tree at $build. $releaseHowTo" }
+$cache = Get-Content -LiteralPath $cacheFile -Raw
+# Quick (-O1) builds are for local iteration only and are never packaged, with
+# or without -SkipBuild: the tree's own cache decides.
+$profileSetting = [regex]::Match($cache, '(?m)^NESRECOMP_BUILD_PROFILE:[^=]*=(.*?)\r?$')
+$treeProfile = if ($profileSetting.Success) { $profileSetting.Groups[1].Value } else { '' }
+if ($treeProfile -ne 'release') {
+    $shown = if ($treeProfile) { $treeProfile } else { 'none recorded' }
+    throw "Refusing to package $build`: it was configured with the '$shown' build profile (NESRECOMP_BUILD_PROFILE), not 'release'. Quick builds are for local iteration and are never published. $releaseHowTo"
+}
+$buildType = [regex]::Match($cache, '(?m)^CMAKE_BUILD_TYPE:[^=]*=(.*?)\r?$')
+$multiConfig = $cache -match '(?m)^CMAKE_CONFIGURATION_TYPES:[^=]*=.+$'
+if (-not $multiConfig -and (-not $buildType.Success -or $buildType.Groups[1].Value -ne 'Release')) {
+    throw "Refusing to package $build`: CMAKE_BUILD_TYPE is '$($buildType.Groups[1].Value)', not Release. $releaseHowTo"
+}
 # Player packages are built on the default engine path without the developer
 # surface: the LLE reference build and NESRECOMP_DEV_UI builds are not released.
 if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
@@ -39,7 +70,8 @@ if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to pack
 if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
-    if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
+    # An empty cache entry (e.g. NESRECOMP_RECOMP_UI:STRING=) means "not set".
+    if ($match.Success -and $match.Groups[1].Value.TrimEnd("`r")) { return $match.Groups[1].Value.TrimEnd("`r") }
     return $Fallback
 }
 $EngineRoot = Cache-Path 'NESRECOMP_ROOT' (Join-Path $ProjectRoot 'nesrecomp')
@@ -111,10 +143,11 @@ try {
         $sourceRoot = Cache-Path $dependency.Cache ''
         if ($sourceRoot) { $licenses[$dependency.Notice] = Join-Path $sourceRoot 'LICENSE' }
     }
-    foreach ($provider in 'mod','persistence','input','diagnostics') {
+    # Every shared core is compiled into every program (cmake/NesSharedRuntime.cmake),
+    # so each notice is required; a missing one fails below.
+    foreach ($provider in 'mod','persistence','input','diagnostics','audio','presentation') {
         $providerRoot = Cache-Path 'NESRECOMP_SHARED_CORE_ROOT' (Join-Path $EngineRoot 'external/shared-cores')
-        $notice = Join-Path $providerRoot "recomp-$provider-core/LICENSE"
-        if (Test-Path -LiteralPath $notice) { $licenses["recomp-$provider-core-LICENSE.txt"] = $notice }
+        $licenses["recomp-$provider-core-LICENSE.txt"] = Join-Path $providerRoot "recomp-$provider-core/LICENSE"
     }
     # These are the fonts in recomp-ui's runtime manifest. The notices include
     # their upstream copyright statements and full redistribution licenses.

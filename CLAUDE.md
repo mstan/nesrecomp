@@ -57,7 +57,8 @@ source tree tracks it (`cmake/NesGeneratedCodePolicy.cmake`).
 ```
 
 Build settings are engine properties (a title never sets them):
-`NESRECOMP_BUILD_PROFILE` quick (default) or release; `NESRECOMP_ENGINE_PATH`
+`NESRECOMP_BUILD_PROFILE` quick (default) or release (every packaging path builds
+release and refuses a quick tree; `runner/cyc/PROJECTS.md#release-commands`); `NESRECOMP_ENGINE_PATH`
 hle (default, the native path) or lle (the one named reference build).
 
 ---
