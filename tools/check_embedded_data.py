@@ -36,8 +36,11 @@ when any data byte or input path is found, 0 otherwise.
   check_embedded_data.py --exe Game.exe --build-dir build
   check_embedded_data.py --exe Game.exe --image game.nes --code-map game_cyc_code.txt [--bios disksys.rom]
 
---build-dir reads the image, BIOS and code map from the cycle project's
-sources.cmake (runner/cyc/project.cmake, tools/cyc/prepare_project.py).
+--build-dir reads the image, BIOS and code map of every image the build
+compiled from the cycle projects' sources.cmake files (runner/cyc/project.cmake,
+tools/cyc/prepare_project.py): the primary image and each one added with
+nesrecomp_add_cycle_image. The program holds every image's compiled code, so
+code is the union of their code maps.
 """
 from __future__ import annotations
 
@@ -104,15 +107,20 @@ def mark_format(part: dict) -> None:
         at = data.find(FDS_SIGNATURE, at + 1)
 
 
-def read_sources_cmake(build: Path) -> dict[str, list[str]]:
+def read_sources_cmake(build: Path) -> list[dict[str, list[str]]]:
+    """One entry per image the build compiled: cycle-<target>/ for the primary
+    image and cycle-<target>-<name>/ for each nesrecomp_add_cycle_image."""
     found = sorted(build.glob('cycle-*/sources.cmake'))
-    if len(found) != 1:
-        raise SystemExit(f'expected one cycle-*/sources.cmake under {build}, found {len(found)}')
-    text = found[0].read_text(encoding='utf-8')
-    values: dict[str, list[str]] = {}
-    for name, body in re.findall(r'set\((\w+)\n(.*?)\)\n', text, re.S):
-        values[name] = [v for _, v in re.findall(r'\[(=*)\[(.*?)\]\1\]', body, re.S)]
-    return values
+    if not found:
+        raise SystemExit(f'no cycle-*/sources.cmake under {build}')
+    images = []
+    for path in found:
+        text = path.read_text(encoding='utf-8')
+        values: dict[str, list[str]] = {}
+        for name, body in re.findall(r'set\((\w+)\n(.*?)\)\n', text, re.S):
+            values[name] = [v for _, v in re.findall(r'\[(=*)\[(.*?)\]\1\]', body, re.S)]
+        images.append(values)
+    return images
 
 
 def fds_prg_files(disk: bytes) -> list[tuple[int, int, int]]:
@@ -266,36 +274,49 @@ def path_hits(blob: bytes, paths: list[Path]) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--exe', required=True, type=Path, action='append', help='binary to scan (repeatable)')
-    ap.add_argument('--build-dir', type=Path)
-    ap.add_argument('--image', type=Path)
+    ap.add_argument('--build-dir', type=Path, help='every image the build compiled (multi-image builds too)')
+    ap.add_argument('--image', type=Path, action='append', help='an image (repeatable, each with its --code-map)')
     ap.add_argument('--bios', type=Path)
-    ap.add_argument('--code-map', type=Path)
+    ap.add_argument('--code-map', type=Path, action='append')
     ap.add_argument('--window', type=int, default=WINDOW)
     ap.add_argument('--json', type=Path, help='write the report here')
     args = ap.parse_args()
-    image, bios, code_map = args.image, args.bios, args.code_map
-    if args.build_dir:
-        values = read_sources_cmake(args.build_dir)
-        image = image or Path(values['CYC_PROJECT_ROM'][0])
-        if not bios and values.get('CYC_PROJECT_FDS_BIOS'):
-            bios = Path(values['CYC_PROJECT_FDS_BIOS'][0])
-        if not code_map:
+    bios = args.bios
+    if len(args.image or []) != len(args.code_map or []):
+        raise SystemExit('give one --code-map for each --image')
+    inputs: list[tuple[Path, Path]] = list(zip(args.image or [], args.code_map or []))
+    if args.build_dir and not inputs:
+        for values in read_sources_cmake(args.build_dir):
+            if not bios and values.get('CYC_PROJECT_FDS_BIOS'):
+                bios = Path(values['CYC_PROJECT_FDS_BIOS'][0])
             if not values.get('CYC_PROJECT_CODE_MAP'):
                 raise SystemExit('the build has no code map; regenerate it with this recompiler')
-            code_map = Path(values['CYC_PROJECT_CODE_MAP'][0])
-    if not image or not code_map:
+            inputs.append((Path(values['CYC_PROJECT_ROM'][0]), Path(values['CYC_PROJECT_CODE_MAP'][0])))
+    if not inputs:
         raise SystemExit('give --build-dir, or --image and --code-map')
-    parts = inputs_for(image, bios)
-    prg_runs, ram_runs = read_code_map(code_map)
-    mark_code(parts, prg_runs, ram_runs)
-    # A RAM view keeps its runs back to back (the bytes it checks RAM against,
-    # in code map order), so a window across two consecutive runs is code too,
-    # and so is one across a view's end and the zero padding the compiler
-    # places after its array.
+    # Every image's compiled code is in the program, so code is the union of
+    # every image's code map; each image's other bytes must be absent.
     pad = bytes(args.window - 1)
-    code_content = ([run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)] +
-                    [pad + run + pad for _, run in ram_runs])
-    machine_paths = [p.resolve() for p in (image, bios) if p]
+    code_content: list[bytes] = []
+    parts: list[dict] = []
+    for index, (image, code_map) in enumerate(inputs):
+        image_parts = inputs_for(image, bios if index == 0 else None)
+        prg_runs, ram_runs = read_code_map(code_map)
+        if index and bios:
+            # The FDS BIOS's code positions are in the first image's code map.
+            image_parts = [part for part in image_parts if part['name'] != 'FDS BIOS']
+        mark_code(image_parts, prg_runs, ram_runs)
+        if len(inputs) > 1:
+            for part in image_parts:
+                part['name'] = f"{image.name} {part['name']}"
+        parts += image_parts
+        # A RAM view keeps its runs back to back (the bytes it checks RAM
+        # against, in code map order), so a window across two consecutive runs
+        # is code too, and so is one across a view's end and the zero padding
+        # the compiler places after its array.
+        code_content += ([run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)] +
+                         [pad + run + pad for _, run in ram_runs])
+    machine_paths = [p.resolve() for p in [image for image, _ in inputs] + ([bios] if bios else [])]
     machine_paths += [p.parent for p in machine_paths]
     failed = False
     full = []
