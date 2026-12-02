@@ -125,8 +125,10 @@ static long        s_present_every;
 static long        s_exit_after = -1;
 static const char *s_vpad_path;
 static const char *s_mods_root;
+#if NESRECOMP_DEBUG_TCP
 static int         s_tcp_port;
 static int         s_key_hold[SDL_NUM_SCANCODES];   /* host loops a TCP-held key stays down */
+#endif
 static bool        s_hidden;
 static bool        s_uncapped; /* measurement pacing only; render and audio still run */
 static bool        s_pause_unfocused;
@@ -134,7 +136,9 @@ static bool        s_pause_unfocused;
  * delivery and pending step replies are not part of a guest snapshot. */
 static bool        s_review_paused;
 static long        s_review_steps;
+#if NESRECOMP_DEBUG_TCP
 static int         s_review_step_id = -1;
+#endif
 static bool        s_fullscreen_chord; /* consume Enter until released, even if Alt comes up first */
 static char        s_image[1024];                   /* the image running (the save state slot's name) */
 bool cyc_sdl_force_launcher;
@@ -155,7 +159,9 @@ void cyc_sdl_option(const char *name, const char *value)
     else if (!strcmp(name, "--mods-root")) s_mods_root = value;
     else if (!strcmp(name, "--exit-after")) s_exit_after = atol(value);
     else if (!strcmp(name, "--config")) snprintf(s_set_path, sizeof(s_set_path), "%s", value);
+#if NESRECOMP_DEBUG_TCP
     else if (!strcmp(name, "--tcp")) s_tcp_port = atoi(value);
+#endif
     else if (!strcmp(name, "--hidden")) s_hidden = true;
     else if (!strcmp(name, "--uncapped")) s_uncapped = true;
     else if (!strcmp(name, "--pause-unfocused")) s_pause_unfocused = true;
@@ -736,7 +742,12 @@ static void read_frame(CycInputFrame *f)
     const Uint8 *real = SDL_GetKeyboardState(&n);
     /* the TCP server's held keys are down too (cyc_tcp.h `key`) */
     static uint8_t keys[SDL_NUM_SCANCODES];
-    for (int i = 0; i < SDL_NUM_SCANCODES; ++i) keys[i] = (uint8_t)((i < n && real[i]) || s_key_hold[i] > 0);
+    for (int i = 0; i < SDL_NUM_SCANCODES; ++i) {
+        keys[i] = (uint8_t)(i < n && real[i]);
+#if NESRECOMP_DEBUG_TCP
+        keys[i] |= s_key_hold[i] > 0;
+#endif
+    }
     bool alt=keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
     bool enter=keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
     if(!enter)s_fullscreen_chord=false;
@@ -839,16 +850,19 @@ static void vpad_tick(long frame)
  * action itself. Screenshots come from the picture or from the renderer after
  * everything the window draws (the toast, the menu, the dev bar). */
 
+#if NESRECOMP_DEBUG_TCP
 static int      s_pad_hold[SDL_CONTROLLER_BUTTON_MAX];
 static int      s_act_hold[CYC_INPUT_PLAYERS][CYC_INPUT_BUTTONS];
 static int      s_game_hold[CYC_INPUT_PLAYERS][CYC_GAME_BUTTONS];
 static int      s_sc_hold[CYC_SC_COUNT];
 static char     s_ui_shot[1024];
 static int      s_ui_shot_id = -1;
+#endif
 static char     s_toast_title[64], s_toast_body[256];
 static bool     s_toast_up;
 static bool menu_open(void);
 
+#if NESRECOMP_DEBUG_TCP
 static void push_key(SDL_Scancode sc, bool down)
 {
     SDL_Event e;
@@ -1369,6 +1383,8 @@ static void tcp_step(int id,const char *line) {
      * deadline changes or terminates this finite requested workload. */
 }
 
+#endif /* NESRECOMP_DEBUG_TCP */
+
 /* Where native column 0 sits in the last picture() of width w: the game
  * compositor's declared origin (cyc_render.h), centered otherwise. */
 static int picture_native_origin(int w)
@@ -1423,6 +1439,7 @@ static void zapper_mouse_frame(void)
     cyc_set_zapper(x, y, aiming && trigger);
 }
 
+#if NESRECOMP_DEBUG_TCP
 static void tcp_zapper(int id, const char *line)
 {
     CycZapperState gun;
@@ -1522,6 +1539,8 @@ static void tcp_tick(void)
     for (int s = 0; s < CYC_SC_COUNT; ++s)
         if (s_sc_hold[s]) --s_sc_hold[s];
 }
+
+#endif /* NESRECOMP_DEBUG_TCP */
 
 /* ---- the dev build's drive bar (under the picture, never in it) ---- */
 
@@ -1746,6 +1765,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #ifdef CYC_WITH_RECOMP_UI
     cyc_ui_render();
 #endif
+#if NESRECOMP_DEBUG_TCP
     if (s_ui_shot_id >= 0) {
         /* the TCP server's `screenshot layer ui`: everything drawn this frame */
         int ow = 0, oh = 0;
@@ -1767,6 +1787,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         else cyc_tcp_err(s_ui_shot_id, SDL_GetError());
         s_ui_shot_id = -1;
     }
+#endif
 }
 
 /* ---- in-between pictures (cyc_host_extras.h present_rate) ----
@@ -1948,11 +1969,13 @@ int cyc_sdl_main(const char *title_in, int scale)
             cyc_settings_profile(&s_set, s_extras->input_profile);
         }
     }
+#if NESRECOMP_DEBUG_TCP
     memset(s_key_hold, 0, sizeof s_key_hold);
     memset(s_pad_hold, 0, sizeof s_pad_hold);
     memset(s_act_hold, 0, sizeof s_act_hold);
     memset(s_game_hold, 0, sizeof s_game_hold);
     memset(s_sc_hold, 0, sizeof s_sc_hold);
+#endif
     if (scale > 0) s_set.window_scale = scale;
     s_fds = cyc_is_fds();
     s_set.bind.shortcut_off = s_fds ? 0u : (1u << CYC_SC_DISK);
@@ -2061,7 +2084,9 @@ int cyc_sdl_main(const char *title_in, int scale)
 #endif
 
     if (s_vpad_path && vpad_load(s_vpad_path)) vpad_attach();
+#if NESRECOMP_DEBUG_TCP
     tcp_setup();
+#endif
     open_pads();
     cyc_replay_set_config_path(s_set_path);
     cyc_replay_init(title);
@@ -2095,16 +2120,21 @@ int cyc_sdl_main(const char *title_in, int scale)
         cyc_state_ui_configure(s_set.rewind_enabled, s_set.rewind_depth, s_set.rewind_interval);
 #endif
         vpad_tick(s_frames_done);
+#if NESRECOMP_DEBUG_TCP
         cyc_tcp_poll();
         tcp_tick();
+#endif
         SDL_Event ev;
         bool open = menu_open();
         while (SDL_PollEvent(&ev)) {
             /* The fullscreen chord belongs to the window, including while
              * the runtime menu is open; it must not also accept a menu row. */
             if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) &&
-                ((ev.key.keysym.mod & KMOD_ALT) || s_key_hold[SDL_SCANCODE_LALT] ||
-                 s_key_hold[SDL_SCANCODE_RALT] || s_fullscreen_chord) &&
+                ((ev.key.keysym.mod & KMOD_ALT) || s_fullscreen_chord
+#if NESRECOMP_DEBUG_TCP
+                 || s_key_hold[SDL_SCANCODE_LALT] || s_key_hold[SDL_SCANCODE_RALT]
+#endif
+                ) &&
                 (ev.key.keysym.scancode == SDL_SCANCODE_RETURN || ev.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
                 continue;
 #ifdef CYC_WITH_RECOMP_UI
@@ -2164,6 +2194,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         CycInputState st;
         read_frame(&in);
         cyc_input_eval(&s_set.bind, &in, &st);
+#if NESRECOMP_DEBUG_TCP
         for (int p = 0; p < CYC_INPUT_PLAYERS; ++p)            /* TCP-held actions */
             for (int b = 0; b < CYC_INPUT_BUTTONS; ++b)
                 if (s_act_hold[p][b]) st.buttons[p] |= (uint8_t)(0x80 >> b);
@@ -2172,6 +2203,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                 if (s_game_hold[p][b]) st.game_buttons[p] |= 1u << b;
         for (int i = 0; i < CYC_SC_COUNT; ++i)
             if (s_sc_hold[i]) st.shortcut[i] = true;
+#endif
         bool edge[CYC_SC_COUNT];
         for (int i = 0; i < CYC_SC_COUNT; ++i) {
             edge[i] = st.shortcut[i] && !prev[i];
@@ -2350,9 +2382,11 @@ int cyc_sdl_main(const char *title_in, int scale)
             audio_push(pcm, n);
             audio_samples_queued += n;
         }
+#if NESRECOMP_DEBUG_TCP
         if(s_review_step_id>=0 && !s_review_steps) {
             review_status(s_review_step_id);s_review_step_id=-1;
         }
+#endif
 #ifdef NESRECOMP_NET
         /* Keep audio extras inside the completed simulation tick, matching
          * the headless host and any freshly captured live-tip baseline. */
@@ -2512,7 +2546,9 @@ int cyc_sdl_main(const char *title_in, int scale)
     emu_stop();
     cyc_diagnostics_note("game loop ended; releasing SDL resources");
     save_settings();
+#if NESRECOMP_DEBUG_TCP
     cyc_tcp_stop();
+#endif
     cyc_replay_shutdown();
 #ifdef CYC_WITH_RECOMP_UI
     if (s_have_menu) cyc_ui_shutdown();

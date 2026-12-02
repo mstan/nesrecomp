@@ -1377,6 +1377,11 @@ whose ROM is not supplied is left out of that build.
 
 **TCP** (`cyc_tcp.h`; `--tcp PORT`, `NESRECOMP_CYC_TCP`, or `debug.ini` beside
 the executable for port 4370): JSON over newline as in [debug protocol](../../docs/TCP.md).
+The server is compiled out of player builds. `NESRECOMP_DEBUG_TCP=AUTO`
+uses the same development-target policy as the debug rings; use `ON` for a
+deliberate TCP-enabled development build, or `OFF` to omit it. A quick-profile
+Release window is a player build unless developer UI or an explicit override
+is selected. Player packaging refuses `ON`.
 `key` and `pad` (an SDL virtual controller) hold input through the bindings,
 `action` holds an action, `disk`, `menu`, `hle`, `screenshot` (layer
 `picture`: the game alone; `ui`: everything the window drew), `state`,

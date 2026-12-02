@@ -99,6 +99,10 @@ function Invoke-CycleBuild([string[]]$ToolArgs) {
 if (-not $Generator) { $Generator=$cachedGenerator }
 if (-not $Generator) { $Generator='Visual Studio 17 2022' }
 if ($Jobs -lt 1) { throw 'Jobs must be positive.' }
+# Request actual generated compiler flags before configure (also multi-config).
+$query = Join-Path $build '.cmake/api/v1/query/client-nesrecomp-build-record'
+New-Item -ItemType Directory -Path $query -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $query 'codemodel-v2'), '')
 $configure = @('-S',$ProjectRoot,'-B',$build,'-G',$Generator,
     "-DNESRECOMP_ROOT=$EngineRoot","-DNESRECOMP_ROM=$Rom",
     "-DNESRECOMP_BUILD_PROFILE=$BuildProfile") + $compilerArgs

@@ -2,6 +2,7 @@
 # Shared command execution; caller supplies title/profile/package policy.
 nes_configure_build() {
     local project="$1" build="$2" target="$3" jobs="$4"; shift 4
+    "${PYTHON3_EXECUTABLE:-python3}" "$NES_ENGINE/tools/build_record.py" prepare --build "$build"
     cmake -S "$project" -B "$build" "$@"
     if [ -n "$target" ]; then
         cmake --build "$build" --target "$target" --parallel "$jobs"

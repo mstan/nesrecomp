@@ -168,6 +168,32 @@ set_property(CACHE NESRECOMP_DEBUG_RINGS PROPERTY STRINGS AUTO ON OFF)
 if(NOT NESRECOMP_DEBUG_RINGS MATCHES "^(AUTO|ON|OFF)$")
     message(FATAL_ERROR "NESRECOMP_DEBUG_RINGS must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_RINGS}')")
 endif()
+# The loopback debug server follows the same development-only policy. In a
+# player build it has no transport, commands or activation path.
+set(NESRECOMP_DEBUG_TCP "AUTO" CACHE STRING
+    "TCP debug server: AUTO (development builds only), ON or OFF")
+set_property(CACHE NESRECOMP_DEBUG_TCP PROPERTY STRINGS AUTO ON OFF)
+if(NOT NESRECOMP_DEBUG_TCP MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "NESRECOMP_DEBUG_TCP must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_TCP}')")
+endif()
+
+# Keep the debug facilities' AUTO policy identical, including multi-config
+# builds. The resolved target property is also available to packaging tools.
+function(_nesrecomp_cyc_debug_setting target setting)
+    get_target_property(_windowed ${target} NESRECOMP_CYC_SDL)
+    get_target_property(_dev_ui ${target} NESRECOMP_CYC_DEV_UI)
+    if("${${setting}}" STREQUAL "ON")
+        set(_enabled 1)
+    elseif("${${setting}}" STREQUAL "OFF")
+        set(_enabled 0)
+    elseif(NOT _windowed OR _dev_ui OR NESRECOMP_ENGINE_PATH STREQUAL "lle")
+        set(_enabled 1)
+    else()
+        set(_enabled "$<IF:$<CONFIG:Debug>,1,0>")
+    endif()
+    target_compile_definitions(${target} PRIVATE "${setting}=${_enabled}")
+    set_property(TARGET ${target} PROPERTY ${setting} "${_enabled}")
+endfunction()
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")
 if(UNIX)
@@ -200,8 +226,8 @@ endfunction()
 set(NESRECOMP_CYC_HELPER_TEST_SOURCES ${NESRECOMP_CYC_DIR}/cyc_helper_test.c)
 
 # Adds the SDL2 window and audio (cyc_sdl.c), its input actions and bindings
-# (cyc_input.c), settings (cyc_settings.c, config.ini) and TCP debug server
-# (cyc_tcp.c; its ring_dump command only where the event ring is built in) to
+# (cyc_input.c), settings (cyc_settings.c, config.ini) and development-only
+# TCP debug server (cyc_tcp.c, NESRECOMP_DEBUG_TCP) to
 # a host executable if SDL2 is found. Without it the executable
 # is headless only. DEV_UI / NO_DEV_UI override NESRECOMP_DEV_UI for this target. A game's own
 # host extras (cyc_host_extras.h) replace the default cyc_host_extras_none.c
@@ -226,20 +252,23 @@ function(nesrecomp_cyc_enable_sdl target)
         return()
     endif()
     target_sources(${target} PRIVATE ${NESRECOMP_CYC_DIR}/cyc_sdl.c ${NESRECOMP_CYC_DIR}/cyc_input.c
-        ${NESRECOMP_CYC_DIR}/cyc_settings.c ${NESRECOMP_CYC_DIR}/cyc_tcp.c
+        ${NESRECOMP_CYC_DIR}/cyc_settings.c
         ${NESRECOMP_CYC_DIR}/cyc_chat.c ${NESRECOMP_CYC_DIR}/cyc_affinity.c
         ${NESRECOMP_CYC_DIR}/cyc_shader.c
         "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/src/sdl2.c")
     target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
-    if(WIN32)
-        target_link_libraries(${target} PRIVATE ws2_32)
-    endif()
     target_compile_definitions(${target} PRIVATE CYC_WITH_SDL)
     if((NESRECOMP_DEV_UI OR SDLOPT_DEV_UI) AND NOT SDLOPT_NO_DEV_UI)
         target_compile_definitions(${target} PRIVATE CYC_DEV_UI)
         set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_DEV_UI TRUE)
     endif()
     set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_SDL TRUE)
+    _nesrecomp_cyc_debug_setting(${target} NESRECOMP_DEBUG_TCP)
+    get_target_property(_nes_tcp ${target} NESRECOMP_DEBUG_TCP)
+    target_sources(${target} PRIVATE "$<$<BOOL:${_nes_tcp}>:${NESRECOMP_CYC_DIR}/cyc_tcp.c>")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE "$<$<BOOL:${_nes_tcp}>:ws2_32>")
+    endif()
     target_link_libraries(${target} PRIVATE SDL2::SDL2)
     if(NESRECOMP_SHADER_PRESET_DIR AND NOT (ANDROID OR EMSCRIPTEN))
         if(NOT IS_DIRECTORY "${NESRECOMP_SHADER_PRESET_DIR}")

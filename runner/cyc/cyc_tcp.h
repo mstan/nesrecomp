@@ -8,20 +8,26 @@
  * The window (cyc_sdl.c) registers its commands: input actions and device
  * input through the bindings, the Disk action, the runtime menu, the HLE
  * axes, screenshots of the picture and of everything the window presents
- * (picture, toast, menu, dev bar), the state, the event ring (development
- * builds only: a player build has none, cyc_ring.h), quit.
+ * (picture, toast, menu, dev bar), the state, the event ring, quit.
+ * NESRECOMP_DEBUG_TCP follows NESRECOMP_DEBUG_RINGS: development builds
+ * have the interface; a player build has no server. The no-op API keeps a
+ * title's optional command registration source-compatible in player builds.
  * With it every window check runs on a hidden or offscreen window.
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include "recomp_diagnostics/json_command.h"   /* recomp-diagnostics-core: the JSON line layer */
+#ifndef NESRECOMP_DEBUG_TCP
+#define NESRECOMP_DEBUG_TCP 1   /* standalone development hosts, like cyc_ring.h */
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef void (*CycTcpHandler)(int id, const char *line);
 
+#if NESRECOMP_DEBUG_TCP
 bool cyc_tcp_start(int port);          /* listen; false if the port cannot be bound */
 void cyc_tcp_poll(void);               /* accept, read, dispatch complete lines */
 void cyc_tcp_stop(void);
@@ -37,6 +43,17 @@ void cyc_tcp_err(int id, const char *message);
  * its closing brace is ignored), sent as cyc_tcp_ok(N, its other members):
  * a title's diagnostic commands answer this way. */
 void cyc_tcp_reply_fmt(const char *format, ...);
+#else
+static inline bool cyc_tcp_start(int port) { (void)port; return false; }
+static inline void cyc_tcp_poll(void) {}
+static inline void cyc_tcp_stop(void) {}
+static inline int cyc_tcp_port(void) { return 0; }
+static inline void cyc_tcp_register(const char *name, const char *summary, CycTcpHandler handler)
+{ (void)name; (void)summary; (void)handler; }
+static inline void cyc_tcp_ok(int id, const char *fields) { (void)id; (void)fields; }
+static inline void cyc_tcp_err(int id, const char *message) { (void)id; (void)message; }
+static inline void cyc_tcp_reply_fmt(const char *format, ...) { (void)format; }
+#endif
 
 /* Request fields: a string or number member of the request line, and a JSON
  * string literal of `s` (quotes, escapes) into out. These are the shared

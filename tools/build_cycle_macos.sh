@@ -138,6 +138,7 @@ else
   echo "      WARNING: dylibbundler not found â€” .app will need a system SDL2."
 fi
 # Ad-hoc codesign so Gatekeeper lets it run locally (no Developer ID required).
+python3 "$NES_ENGINE/tools/release_support.py" --stage "$APPDIR/Contents/MacOS" --build "$BUILD" --project "$REPO" --build-record "$CMAKE_TARGET"
 codesign --force --deep --sign - "$APPDIR" 2>/dev/null || \
   echo "      (codesign skipped â€” run 'xattr -dr com.apple.quarantine' if Gatekeeper blocks it)"
 echo "      BUILT: $APPDIR"

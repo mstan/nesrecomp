@@ -226,13 +226,14 @@ EOF
 chmod +x "$APPDIR/AppRun"
 
 APP="$OUT/${RELEASE_SLUG:-$CMAKE_TARGET}-linux-$VERSION-x86_64.AppImage"
+echo "[4/4] layout and payload test"
+if declare -F nes_platform_verify >/dev/null; then nes_platform_verify "$APPDIR"; fi
+# Title validators inspect their own payload before the engine-owned record.
+python3 "$NES_ENGINE/tools/release_support.py" --stage "$APPDIR/usr/bin" --build "$BUILD" --project "$REPO" --build-record "$CMAKE_TARGET"
 rm -f "$APP"
 # Keep compression under the same parallelism limit as the build, including WSL.
 ARCH=x86_64 $APPIMAGETOOL --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$APP"
 chmod +x "$APP"
 echo "      BUILT: $APP ($(du -h "$APP" | cut -f1))"
-
-echo "[4/4] layout and payload test"
-if declare -F nes_platform_verify >/dev/null; then nes_platform_verify "$APPDIR"; fi
 
 if [ "$DO_RUN" = "1" ]; then echo "[run] $APP"; "$APP" || true; fi
