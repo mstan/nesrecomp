@@ -235,9 +235,10 @@ static void mmc1_apply(void)
         map_chr4(0,hw_cart.m.chr0); map_chr4(1,hw_cart.m.chr1);
     } else map_chr8(hw_cart.m.chr0>>1);
     /* SXROM uses C as RAM A13 and D as A14; SOROM uses D as A13.
-     * SZROM instead uses E and has 16-64 KiB CHR. Save layout is physical
+     * SZROM instead uses E and has 16-64 KiB CHR; with more CHR ROM than that, E is
+     * a CHR address line and the RAM stays one window. Save layout is physical
      * chip order: volatile chip 0, battery-backed chip 1 on SOROM/SZROM. */
-    unsigned bank=hw_cart.chr_pages>8 && hw_cart.wram_len>=16384 ? (chr>>4)&1 :
+    unsigned bank=hw_cart.chr_pages>8 ? (hw_cart.chr_pages<=64 && hw_cart.wram_len>=16384 ? (chr>>4)&1 : 0) :
         hw_cart.wram_len==32768 ? (chr>>2)&3 : hw_cart.wram_len==16384 ? (chr>>3)&1 : 0;
     hw_cart.wram_bank=bank*8192;
     bool disabled=!early && (hw_cart.m.prg&16)!=0;
