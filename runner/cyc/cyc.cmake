@@ -92,6 +92,18 @@ _nesrecomp_path_source(APU "${CMAKE_CURRENT_LIST_FILE}"
 _nesrecomp_path_source(WAIT "${CMAKE_CURRENT_LIST_FILE}"
     "^option[(]NESRECOMP_NATIVE_WAIT_LOOPS \"[^\"]*\" (ON|OFF)[)]" "${NESRECOMP_NATIVE_WAIT_LOOPS}")
 
+# Link-time optimization across the runtime sources and the game's generated
+# code: the cycle machine's per-CPU-cycle interface (hw_cycle_start,
+# hw_cycle_finish, hw_read, ppu_dot, ...) is cross-TU calls from generated
+# blocks and from cpu6502.h's inline helpers, and LTO lets the linker inline
+# them. Opt a target in with nesrecomp_cyc_enable_lto(); MSVC is left alone,
+# and NESRECOMP_CYC_NO_LTO opts out entirely.
+function(nesrecomp_cyc_enable_lto target)
+    if(NOT MSVC AND NOT NESRECOMP_CYC_NO_LTO)
+        set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+    endif()
+endfunction()
+
 set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_DISK_SOURCES}
     ${NESRECOMP_CYC_DIR}/cpu6502.c
