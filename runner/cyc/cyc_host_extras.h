@@ -145,6 +145,12 @@ typedef struct CycHostExtras {
      * a second thread while it presents those pictures, so they stay evenly
      * spaced even when a frame takes most of its time to emulate. */
     bool present_from_snapshot;
+    /* Optional image qualification for trusted, title-owned function hooks.
+     * Called only when binding a selected program, before its first frame.
+     * NULL keeps strict binding of every registration. An unavailable disabled
+     * hook is omitted; an enabled unavailable hook is a startup error. This
+     * does not restrict ordinary guarded image/RAM mods. */
+    bool (*function_hook_supported)(void *ctx, const char *id);
 } CycHostExtras;
 
 const CycHostExtras *cyc_host_extras(void);

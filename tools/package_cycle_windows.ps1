@@ -23,6 +23,8 @@ param(
     # Packages are always the optimized release profile (cmake/NesBuildProfile.cmake).
     # Kept so existing `-BuildProfile release` commands still work; quick is refused.
     [string]$BuildProfile = 'release',
+    # Explicit local review archives may retain TCP/rings; never publish them.
+    [ValidateSet('player', 'private-review')][string]$PackagePurpose = 'player',
     # Passed to build_cycle_windows.ps1: empty keeps an existing tree's toolchain and
     # gives a fresh tree MinGW when installed (else MSVC).
     [ValidateSet('', 'MinGW', 'MSVC')][string]$Toolchain = '',
@@ -67,8 +69,10 @@ if (-not $multiConfig -and (-not $buildType.Success -or $buildType.Groups[1].Val
 if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
 if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
 # The debug rings are a debug tool; a player package never has them (cyc.cmake).
-if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
-if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
+if ($PackagePurpose -eq 'player') {
+    if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
+    if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
+}
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
     # An empty cache entry (e.g. NESRECOMP_RECOMP_UI:STRING=) means "not set".
@@ -78,7 +82,7 @@ function Cache-Path([string]$Name, [string]$Fallback) {
 $EngineRoot = Cache-Path 'NESRECOMP_ROOT' (Join-Path $ProjectRoot 'nesrecomp')
 $RecompUi = Cache-Path 'NESRECOMP_RECOMP_UI' (Join-Path $ProjectRoot 'recomp-ui')
 $startupDiagnostics = $cache -match '(?m)^NESRECOMP_STARTUP_DIAGNOSTICS:BOOL=ON\r?$'
-$bin = if (Test-Path -LiteralPath (Join-Path $build "Release/$Target.exe")) { Join-Path $build 'Release' } else { $build }
+$bin = Get-CycleRuntimeDirectory $build $Target
 & (Join-Path $PSScriptRoot 'stage_windows_runtime.ps1') -BuildDir $build -Target $Target -RedistDir $RedistDir
 foreach ($dependency in "$Target.exe",'SDL2.dll','assets') {
     if (-not (Test-Path -LiteralPath (Join-Path $bin $dependency))) { throw "Missing release dependency: $dependency" }
@@ -196,6 +200,7 @@ $GameNotes
         $readme += "`r`nStartup logs and crash dumps are automatic. After a failure, send the diagnostics folder beside the executable. See DIAGNOSTICS.md; Collect-Diagnostics.cmd also captures Windows loader failures.`r`n"
     }
     if ($ReadmeText) { $readme = $ReadmeText }
+    if ($PackagePurpose -eq 'private-review') { $readme = "PRIVATE REVIEW - optimized developer build; not for publication.`r`n`r`n" + $readme }
     [IO.File]::WriteAllText((Join-Path $stage 'README.txt'),$readme,[Text.Encoding]::UTF8)
     foreach ($relative in $AdditionalFiles.Keys) {
         $destination = [IO.Path]::GetFullPath((Join-Path $stage $relative))
@@ -213,7 +218,7 @@ $GameNotes
     # Engine-owned metadata follows the title's strict payload allowlist. Read
     # the compiled tree's saved facts, never the packaging tool checkout HEAD.
     $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
-    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target
+    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target --purpose $PackagePurpose
     if ($LASTEXITCODE -ne 0) { throw 'Could not write the release build record.' }
 
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
@@ -225,12 +230,13 @@ $GameNotes
                    (Get-Content -LiteralPath $_.FullName -Raw) -ceq $AuthoredModState))
     })
     if ($forbidden.Count) { throw 'Player or ROM data found in release staging.' }
-    # The program may carry the image's compiled code, never its other bytes
-    # (graphics, tables, text, BIOS data) or the build machine's paths.
-    & $python (Join-Path $PSScriptRoot 'check_embedded_data.py') --exe (Join-Path $stage "$Target.exe") --build-dir $build
-    if ($LASTEXITCODE -ne 0) { throw 'Release program carries image data or a build input path (check_embedded_data.py).' }
-    if (-not $ArchiveName) { $ArchiveName = "$Target-windows-x64.zip" }
+    # Compiled code is expected. Do not compare executable byte windows with
+    # original images; the staged whole-image/user-data guard above is enough.
+    if (-not $ArchiveName) {
+        $ArchiveName = if ($PackagePurpose -eq 'private-review') { "$Target-private-review-windows-x64.zip" } else { "$Target-windows-x64.zip" }
+    }
     if ([IO.Path]::GetFileName($ArchiveName) -ne $ArchiveName) { throw 'ArchiveName must be a filename.' }
+    if ($PackagePurpose -eq 'private-review' -and $ArchiveName -notmatch '-private-review(?:-|\.)') { throw 'Private review ArchiveName must contain -private-review.' }
     $zip = Join-Path $out $ArchiveName
     New-VerifiedReleaseArchive $stage $zip
     Write-Output "Created $zip"

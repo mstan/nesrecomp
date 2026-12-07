@@ -4,6 +4,7 @@
 #include "cyc_core.h"
 #include "cyc_recomp.h"
 #include "cyc_ring.h"
+#include "cyc_session.h"
 #include "hw_internal.h"
 #include "../include/mod_function_hooks.h"
 #include "../../common/nes_cart.h"
@@ -46,10 +47,20 @@ bool cyc_hooks_validate(void)
     memset(&s_total, 0, sizeof(s_total));
     for (uint32_t i = 0; i < n; ++i) s_bits[cyc_native_hook_sites[i].addr >> 3] |= (uint8_t)(1u << (cyc_native_hook_sites[i].addr & 7));
     bool ok = true;
+    const CycHostExtras *extras = cyc_session_extras();
     for (int r = 0; r < nes_mod_function_hook_count(); ++r) {
         const char *id = NULL;
         uint16_t addr = 0;
-        nes_mod_function_hook_at(r, &id, &addr, NULL, NULL);
+        int enabled = 0;
+        nes_mod_function_hook_at(r, &id, &addr, &enabled, NULL);
+        if (extras && extras->function_hook_supported &&
+            !extras->function_hook_supported(extras->ctx, id)) {
+            if (enabled) {
+                fprintf(stderr, "[cyc hooks] enabled plugin %s is not qualified for this image\n", id ? id : "?");
+                ok = false;
+            }
+            continue;
+        }
         int bound = 0;
         /* A site that names the plugin's id takes it; a site without an id
          * takes any plugin registered at its address. */

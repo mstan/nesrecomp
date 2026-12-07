@@ -116,21 +116,32 @@ def require_player_build(cache):
             raise RuntimeError(f'Refusing to package a developer build ({key}=ON).')
 
 
-def stage(build, directory, target, configuration='Release'):
+def stage(build, directory, target, configuration='Release', purpose='player'):
     cache = cache_values(build)
-    require_player_build(cache)
+    if purpose == 'player':
+        require_player_build(cache)
     path = record_path(build, target, configuration)
     if path.is_file():
         record = json.loads(path.read_text(encoding='utf-8'))
         if record['profile'] != 'release' or record['configuration'] != 'Release':
             raise RuntimeError('Refusing to package a saved non-release build record.')
         for key, value in record['compiler_flags']['debug_definitions'].items():
-            if value == '1':
+            if purpose == 'player' and value == '1':
                 raise RuntimeError(f'Refusing to package a saved developer build ({key}=1).')
     else:
         record = build_facts(build, target, configuration, cache)
         record['identity'] = 'unavailable: legacy build has no link-time snapshot; profile/flags describe configuration only'
         record['sources'] = {name: {'commit': None, 'dirty': None} for name in ('title', 'engine', 'launcher')}
+    if purpose == 'private-review':
+        groups = record['compiler_flags']['groups']
+        if not path.is_file() or not groups:
+            raise RuntimeError('Private review requires captured link-time optimized build facts.')
+        for group in groups:
+            flags = group['flags']
+            options = re.findall(r'(?:^|\s)(-O(?:[0-3sg]|fast)|/O[12dx])(?=\s|$)', flags)
+            if not options or options[-1] not in ('-O2', '-O3', '-Ofast', '/O1', '/O2', '/Ox') or not re.search(r'(?:^|\s)[-/]DNDEBUG(?:\s|$)', flags):
+                raise RuntimeError('Private review requires optimized Release target flags and NDEBUG.')
+    record['package_purpose'] = purpose
     # Only controlled metadata and sanitized compiler flags are serialized;
     # source/build directories and original input paths never enter BUILD.json.
     (Path(directory) / 'BUILD.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
@@ -148,13 +159,14 @@ def main():
     for name in ('build', 'stage', 'target'):
         write.add_argument('--' + name, required=True)
     write.add_argument('--configuration', default='Release')
+    write.add_argument('--purpose', choices=('player', 'private-review'), default='player')
     args = parser.parse_args()
     if args.command == 'prepare':
         prepare(args.build)
     elif args.command == 'capture':
         capture(args)
     else:
-        stage(args.build, args.stage, args.target, args.configuration)
+        stage(args.build, args.stage, args.target, args.configuration, args.purpose)
 
 
 if __name__ == '__main__':
