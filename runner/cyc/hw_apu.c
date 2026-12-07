@@ -22,6 +22,7 @@
 #include "cyc_apu_voice.h"
 #include "cyc_trace.h"
 #include "cyc_ring.h"
+#include "cyc_path_report.h"
 #include "hw.h"
 
 #include <float.h>
@@ -106,6 +107,10 @@ typedef struct {
 
 static HwApu apu;
 uint64_t apu_native_event_spans, apu_native_event_cycles;
+/* The timestamped operation schedules the emulated waveform model; it does
+ * not replace synthesis. This host-work counter is never serialized. */
+static uint64_t synthesis_samples;
+uint64_t cyc_audio_synthesis_samples(void) { return synthesis_samples; }
 
 #if NESRECOMP_APU_OPERATION
 unsigned apu_operation_pending, apu_operation_deadline = 1;
@@ -413,6 +418,7 @@ size_t apu_audio_read(int16_t *out, size_t max)
 
 static void audio_emit(double level)
 {
+    ++synthesis_samples;
     /* Both models run on every sample, so switching between them (at once,
      * cyc_set_console) continues from the signal's history, not a stale one. */
     double hp = audio.hp90_a * (audio.hp90_prev_out + level - audio.hp90_prev_in);

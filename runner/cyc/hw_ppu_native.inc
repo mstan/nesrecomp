@@ -600,6 +600,7 @@ static void pn_span(unsigned r, unsigned d0, unsigned d1, uint64_t ls)
         if (phys == 241 && !extra_line) {
             if (!ppu.nat.vblank_suppress) ppu.vblank = 1;
             ppu.nat.vblank_done = 1;
+            ++picture_native_frames;
             hw_frame_done = hw_frame_end_hit = true;
         } else if (phys == pre) {
             ppu.vblank = ppu.s0hit = ppu.s0hit_late = ppu.overflow = ppu.overflow_late = 0;

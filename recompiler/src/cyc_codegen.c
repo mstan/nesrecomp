@@ -1889,13 +1889,14 @@ static void emit_umbrella(const Program *p, const char *path, const char *prefix
                "           hw_prg_guard_reference(&reference) && reference == PRG_GUARD_LEN;\n"
                "}\n"
                "static bool guarded_chunk_matches(unsigned bank, unsigned k) {\n"
+               "    uint64_t measured = hr_prg_guard_begin();\n"
                "    size_t size, reference_size; const uint8_t *image = hw_prg_guard_image(&size);\n"
                "    const uint8_t *reference = hw_prg_guard_reference(&reference_size);\n"
-               "    if (!image || !reference || size != PRG_GUARD_LEN || reference_size != PRG_GUARD_LEN) return false;\n"
+               "    if (!image || !reference || size != PRG_GUARD_LEN || reference_size != PRG_GUARD_LEN) return hr_prg_guard_end(measured, false, false);\n"
                "    unsigned begin = bank * %uu + (k & ~%uu);\n"
-               "    if (begin >= PRG_GUARD_LEN) return false;\n"
+               "    if (begin >= PRG_GUARD_LEN) return hr_prg_guard_end(measured, false, false);\n"
                "    unsigned index = begin >> %u;\n"
-               "    if (prg_guard_epoch[index] == hw_prg_guard_epoch) return prg_guard_valid[index] != 0;\n"
+               "    if (prg_guard_epoch[index] == hw_prg_guard_epoch) return hr_prg_guard_end(measured, prg_guard_valid[index] != 0, false);\n"
                "    unsigned end = begin + %uu;\n"
                "    unsigned bank_end = (bank + 1) * %uu;\n"
                "    if (end > bank_end) end = bank_end;\n"
@@ -1909,7 +1910,7 @@ static void emit_umbrella(const Program *p, const char *path, const char *prefix
                "    }\n"
                "    valid = valid && h == PRG_GUARD_HASH[index];\n"
                "    prg_guard_valid[index] = valid; prg_guard_epoch[index] = hw_prg_guard_epoch;\n"
-               "    return valid;\n"
+               "    return hr_prg_guard_end(measured, valid, true);\n"
                "}\n#endif\n\n",
                windows ? windows : 1u, windows ? windows : 1u,
                SLOT_SIZE, (1u << CHUNK_SHIFT) - 1, CHUNK_SHIFT,

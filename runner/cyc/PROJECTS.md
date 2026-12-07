@@ -1,5 +1,26 @@
 # Using the cycle backend in an existing game project
 
+## Execution-path work reports
+
+Every build writes `[path]` provider information at startup and work shares at
+exit. CPU shares use guest cycles, including device waits, rather than host
+time or an invented instruction count. Picture shares count completed frames
+from the native picture service and the dot executor. Sound shares count
+emitted mono samples from the emulated waveform model; the timestamped APU
+operation schedules that model and is not native synthesis. Empty totals have
+zero shares. These counters describe executed work, not a host-frame cost split,
+and remain outside save states and rollback state.
+
+PRG code guards are already enabled by the engine default in `hw.h`. Unchanged
+images retain the ordinary compiled path; modified images validate cached 1 KiB
+code windows and interpret windows whose instruction bytes changed. The
+headroom report counts actual guard calls/rechecks/rejections and samples 1/256
+validation durations with a monotonic host clock on Windows/POSIX. Other C11
+hosts retain a named UTC-clock fallback. Failed/backwards readings are discarded
+and counted. An empty sample set is unmeasured; this timing excludes
+the ordinary pristine-image selection branches and is not an end-to-end
+performance claim.
+
 The cycle backend is the engine's only backend: a game is one
 `nesrecomp_add_cycle_game` call (disk titles: fdsrecomp's `fdsrecomp_add_game`).
 The function/frame backend (`runner/runner.cmake`, its `runner/src` runtime and
