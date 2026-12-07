@@ -2,6 +2,7 @@
 /* Instructions are real fetch attempts; native service work is reported
  * separately and never invents instruction or PC observations. */
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -32,6 +33,16 @@ size_t hr_report(char *out, size_t size);
 /* Full-clock attribution for the path report (cyc_path_report.c). */
 typedef struct { const char *name; uint64_t cycles; } HrClockReason;
 unsigned hr_clock_reasons(HrClockReason *out, unsigned max, uint64_t *full_cycles, uint64_t *dma_cycles);
+/* Existing PRG guards are default-on in hw.h. Sample only real modified-image
+ * validations (1/256 calls), never the pristine route. Host elapsed time is
+ * advisory and excludes the ordinary pristine-path selection branches. */
+typedef struct {
+    uint64_t calls, rechecks, rejected, samples, sample_ns, clock_errors;
+} HrPrgGuardStats;
+uint64_t hr_prg_guard_begin(void);
+bool hr_prg_guard_end(uint64_t started, bool matched, bool rechecked);
+void hr_prg_guard_stats(HrPrgGuardStats *out);
+const char *hr_prg_guard_clock(void);
 static inline void hr_fetch(uint16_t pc) {
     if (hr_pc_active) hr_fetch_pc(pc);
 }
@@ -47,4 +58,6 @@ static inline void hr_fetch(uint16_t pc) {
 #define hr_clock_cut() ((void)0)
 #define hr_clock_resume() ((void)0)
 #define hr_dump() ((void)0)
+#define hr_prg_guard_begin() UINT64_C(0)
+#define hr_prg_guard_end(started, matched, rechecked) ((void)(started), (void)(rechecked), (matched))
 #endif

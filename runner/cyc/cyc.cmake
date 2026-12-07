@@ -137,11 +137,13 @@ endif()
 set(NESRECOMP_CYC_INCLUDE_DIRS ${NESRECOMP_CYC_DIR} ${NESRECOMP_CYC_DIR}/../include ${NESRECOMP_DISK_INCLUDE_DIRS})
 # The scheduler and what it runs besides the machine (hook sites, isolated
 # mod calls and the snapshot they are undone with), for tests that link the
-# machine without a host.
+# machine without a host. cyc_host_extras_host_free.c answers the hook sites'
+# host-extras query there (never listed with NESRECOMP_CYC_SOURCES).
 set(NESRECOMP_CYC_SCHEDULER_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_run.c
     ${NESRECOMP_CYC_DIR}/cyc_ramview.c
     ${NESRECOMP_CYC_DIR}/cyc_hooks.c
+    ${NESRECOMP_CYC_DIR}/cyc_host_extras_host_free.c
     ${NESRECOMP_CYC_DIR}/cyc_mod.c
     ${NESRECOMP_CYC_DIR}/cyc_state.c
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c

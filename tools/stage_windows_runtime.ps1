@@ -1,7 +1,8 @@
 param([Parameter(Mandatory)][string]$BuildDir, [Parameter(Mandatory)][string]$Target, [string]$RedistDir)
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path -LiteralPath $BuildDir).Path
-$bin = if (Test-Path -LiteralPath (Join-Path $build "Release/$Target.exe")) { Join-Path $build 'Release' } else { $build }
+. (Join-Path $PSScriptRoot 'release_windows_common.ps1')
+$bin = Get-CycleRuntimeDirectory $build $Target
 $cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
 # Other toolchains carry their own runtimes. An explicit redist path opts in.
 $msvc = $cache -match '(?im)^CMAKE_(?:C|CXX)_COMPILER:[^=]+=.*[/\\]cl\.exe\r?$' -or

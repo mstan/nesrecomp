@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 
@@ -81,7 +82,40 @@ def compile_facts(build, target, configuration, roots):
                     'debug_definitions': debug}
     except (OSError, ValueError, KeyError, StopIteration):
         pass
-    return {'origin': 'unavailable (no matching CMake file API reply)', 'groups': [],
+    # Some normal Ninja builds export compile commands without a File API
+    # query. These are the generated target commands, not nominal defaults.
+    commands = Path(build) / 'compile_commands.json'
+    try:
+        groups, debug = [], {}
+        target_object = re.compile(r'CMakeFiles[/\\]' + re.escape(target) + r'\.dir[/\\]')
+        for row in json.loads(commands.read_text(encoding='utf-8')):
+            raw = row.get('command', ' '.join(row.get('arguments', [])))
+            if not target_object.search(raw):
+                continue
+            tokens = row.get('arguments') or shlex.split(raw, posix=os.name != 'nt')
+            flags, skip = [], False
+            for token in tokens[1:]:
+                if skip:
+                    skip = False
+                    continue
+                if token in ('-o', '-c'):
+                    skip = True
+                    continue
+                flags.append(token)
+                match = re.fullmatch(r'-D(NESRECOMP_DEBUG_(?:TCP|RINGS))=(\w+)', token)
+                if match:
+                    debug[match[1]] = match[2]
+            suffix = Path(row['file']).suffix.lower()
+            language = 'C' if suffix == '.c' else 'CXX' if suffix in ('.cc', '.cpp', '.cxx') else 'RC' if suffix == '.rc' else 'ASM' if suffix in ('.s', '.asm') else 'other'
+            item = {'language': language, 'flags': sanitize_flags(' '.join(flags), roots)}
+            if item not in groups:
+                groups.append(item)
+        if groups:
+            return {'origin': 'CMake exported target compile commands', 'groups': groups,
+                    'debug_definitions': debug}
+    except (OSError, ValueError, KeyError):
+        pass
+    return {'origin': 'unavailable (no matching generated target flags)', 'groups': [],
             'debug_definitions': {}}
 
 
@@ -116,21 +150,42 @@ def require_player_build(cache):
             raise RuntimeError(f'Refusing to package a developer build ({key}=ON).')
 
 
-def stage(build, directory, target, configuration='Release'):
+def stage(build, directory, target, configuration='Release', purpose='player', binary=None):
     cache = cache_values(build)
-    require_player_build(cache)
+    if purpose == 'player':
+        require_player_build(cache)
     path = record_path(build, target, configuration)
     if path.is_file():
         record = json.loads(path.read_text(encoding='utf-8'))
         if record['profile'] != 'release' or record['configuration'] != 'Release':
             raise RuntimeError('Refusing to package a saved non-release build record.')
         for key, value in record['compiler_flags']['debug_definitions'].items():
-            if value == '1':
+            if purpose == 'player' and value == '1':
                 raise RuntimeError(f'Refusing to package a saved developer build ({key}=1).')
     else:
         record = build_facts(build, target, configuration, cache)
         record['identity'] = 'unavailable: legacy build has no link-time snapshot; profile/flags describe configuration only'
         record['sources'] = {name: {'commit': None, 'dirty': None} for name in ('title', 'engine', 'launcher')}
+    if purpose == 'private-review':
+        groups = record['compiler_flags']['groups']
+        if path.is_file() and not groups:
+            commands = Path(build) / 'compile_commands.json'
+            if not binary or not commands.is_file() or commands.stat().st_mtime_ns > Path(binary).stat().st_mtime_ns:
+                raise RuntimeError('Cannot recover review flags from commands newer than the linked program.')
+            record['compiler_flags'] = build_facts(build, target, configuration, cache)['compiler_flags']
+            record['compiler_flags']['recovery'] = 'Generated commands predate linked program; saved link-time source identity retained.'
+            groups = record['compiler_flags']['groups']
+        if not path.is_file() or not groups:
+            raise RuntimeError('Private review requires captured link-time optimized build facts.')
+        code_groups = [group for group in groups if group['language'] in ('C', 'CXX')]
+        if not code_groups:
+            raise RuntimeError('Private review has no captured C/C++ target compile flags.')
+        for group in code_groups:
+            flags = group['flags']
+            options = re.findall(r'(?:^|\s)(-O(?:[0-3sg]|fast)|/O[12dx])(?=\s|$)', flags)
+            if not options or options[-1] not in ('-O2', '-O3', '-Ofast', '/O1', '/O2', '/Ox') or not re.search(r'(?:^|\s)[-/]DNDEBUG(?:\s|$)', flags):
+                raise RuntimeError('Private review requires optimized Release target flags and NDEBUG.')
+    record['package_purpose'] = purpose
     # Only controlled metadata and sanitized compiler flags are serialized;
     # source/build directories and original input paths never enter BUILD.json.
     (Path(directory) / 'BUILD.json').write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
@@ -148,13 +203,15 @@ def main():
     for name in ('build', 'stage', 'target'):
         write.add_argument('--' + name, required=True)
     write.add_argument('--configuration', default='Release')
+    write.add_argument('--purpose', choices=('player', 'private-review'), default='player')
+    write.add_argument('--binary', type=Path)
     args = parser.parse_args()
     if args.command == 'prepare':
         prepare(args.build)
     elif args.command == 'capture':
         capture(args)
     else:
-        stage(args.build, args.stage, args.target, args.configuration)
+        stage(args.build, args.stage, args.target, args.configuration, args.purpose, args.binary)
 
 
 if __name__ == '__main__':

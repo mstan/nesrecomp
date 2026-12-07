@@ -35,6 +35,7 @@
 
 #include "hw.h"
 #include "cyc_mod.h"
+#include "cyc_path_report.h"
 
 /* Build-time LLE comparison path. Both paths execute observable PPU clocks,
  * fetches, mapper notifications and side effects; the default removes only
@@ -56,6 +57,13 @@
 #include <string.h>
 
 HwPpu    ppu;
+/* Host work only: deliberately outside HwPpu and its serializer. */
+static uint64_t picture_native_frames, picture_emulated_frames;
+void cyc_picture_execution_counts(uint64_t *native_frames, uint64_t *emulated_frames)
+{
+    if (native_frames) *native_frames = picture_native_frames;
+    if (emulated_frames) *emulated_frames = picture_emulated_frames;
+}
 uint64_t ppu_native_sprite_spans, ppu_native_sprite_dots;
 uint64_t ppu_native_raster_tiles;
 #ifndef NESRECOMP_PPU_RASTER_REFERENCE
@@ -1003,7 +1011,10 @@ HW_ALWAYS_INLINE void advance_dot(void)
     if (ppu.scanline >= 241) {
         if (ppu.scanline == 241) {
             if (ppu.dot == 0) ppu.vblank_pending = 1;
-            else if (ppu.dot == 1) hw_frame_done = hw_frame_end_hit = true;
+            else if (ppu.dot == 1) {
+                ++picture_emulated_frames;
+                hw_frame_done = hw_frame_end_hit = true;
+            }
         } else if (ppu.scanline == hw_prerender_line() - 1 && ppu.dot == 340) {
             ppu.odd_frame = !ppu.odd_frame;
         } else if (ppu.scanline == hw_prerender_line() && ppu.dot == 1) {
