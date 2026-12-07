@@ -13,6 +13,11 @@ through CMake's target artifact or runtime output directory, including output
 stored separately from compiler objects. Packaging never rebuilds with
 `-SkipBuild`.
 
+Ninja trees without a CMake File API reply use their exported target compile
+commands. An older saved source snapshot with unavailable flags can recover
+these flags only when the command manifest predates the linked executable;
+the original source identity remains in the package record.
+
 Whole ROM, disk, BIOS and player-data files remain forbidden in either package.
 Compiled game code is expected; packaging does not compare executable byte
 windows with original images.

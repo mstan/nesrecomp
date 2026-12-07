@@ -218,7 +218,7 @@ $GameNotes
     # Engine-owned metadata follows the title's strict payload allowlist. Read
     # the compiled tree's saved facts, never the packaging tool checkout HEAD.
     $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
-    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target --purpose $PackagePurpose
+    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target --purpose $PackagePurpose --binary (Join-Path $bin "$Target.exe")
     if ($LASTEXITCODE -ne 0) { throw 'Could not write the release build record.' }
 
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
