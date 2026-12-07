@@ -105,7 +105,8 @@ def compile_facts(build, target, configuration, roots):
                 match = re.fullmatch(r'-D(NESRECOMP_DEBUG_(?:TCP|RINGS))=(\w+)', token)
                 if match:
                     debug[match[1]] = match[2]
-            language = 'C' if Path(row['file']).suffix.lower() == '.c' else 'CXX'
+            suffix = Path(row['file']).suffix.lower()
+            language = 'C' if suffix == '.c' else 'CXX' if suffix in ('.cc', '.cpp', '.cxx') else 'RC' if suffix == '.rc' else 'ASM' if suffix in ('.s', '.asm') else 'other'
             item = {'language': language, 'flags': sanitize_flags(' '.join(flags), roots)}
             if item not in groups:
                 groups.append(item)
@@ -176,7 +177,10 @@ def stage(build, directory, target, configuration='Release', purpose='player', b
             groups = record['compiler_flags']['groups']
         if not path.is_file() or not groups:
             raise RuntimeError('Private review requires captured link-time optimized build facts.')
-        for group in groups:
+        code_groups = [group for group in groups if group['language'] in ('C', 'CXX')]
+        if not code_groups:
+            raise RuntimeError('Private review has no captured C/C++ target compile flags.')
+        for group in code_groups:
             flags = group['flags']
             options = re.findall(r'(?:^|\s)(-O(?:[0-3sg]|fast)|/O[12dx])(?=\s|$)', flags)
             if not options or options[-1] not in ('-O2', '-O3', '-Ofast', '/O1', '/O2', '/Ox') or not re.search(r'(?:^|\s)[-/]DNDEBUG(?:\s|$)', flags):
