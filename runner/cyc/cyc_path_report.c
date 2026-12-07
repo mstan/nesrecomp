@@ -114,17 +114,22 @@ static void image(Sink *s)
 
 static void cpu_split(Sink *s)
 {
-    uint64_t total = cyc_cycle_count();
+    uint64_t position = cyc_cycle_count();
     uint64_t interp = cyc_run_interp_rom_cycles + cyc_run_interp_ram_cycles +
                       cyc_run_interp_prg_ram_cycles + cyc_run_interp_other_cycles;
+    /* Execution counters accumulate across restored snapshots; the machine's
+     * guest clock is a position and may rewind. Shares use comparable work. */
+    uint64_t total = cyc_run_native_cycles + interp;
     put(s, "[path] cpu cycles=%llu recompiled=%.1f%% interpreted=%.1f%% (rom %.2f%% in %llu dispatch misses, "
            "ram %.2f%% in %llu instructions, $6000+ %.2f%%, $2000-$5FFF %.2f%%) "
-           "native_cycles=%llu interpreted_cycles=%llu unit=guest-cycles\n",
-        (unsigned long long)total, pct(cyc_run_native_cycles, total), pct(interp, total),
+           "native_cycles=%llu interpreted_cycles=%llu unit=guest-cycles "
+           "counted_cycles=%llu native_percent=%.6f interpreted_percent=%.6f\n",
+        (unsigned long long)position, pct(cyc_run_native_cycles, total), pct(interp, total),
         pct(cyc_run_interp_rom_cycles, total), (unsigned long long)cyc_run_interp_rom_instructions,
         pct(cyc_run_interp_ram_cycles, total), (unsigned long long)cyc_run_interp_ram_instructions,
         pct(cyc_run_interp_prg_ram_cycles, total), pct(cyc_run_interp_other_cycles, total),
-        (unsigned long long)cyc_run_native_cycles, (unsigned long long)interp);
+        (unsigned long long)cyc_run_native_cycles, (unsigned long long)interp,
+        (unsigned long long)total, pct(cyc_run_native_cycles, total), pct(interp, total));
 }
 
 static void media_split(Sink *s)
