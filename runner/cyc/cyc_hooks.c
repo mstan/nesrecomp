@@ -4,7 +4,7 @@
 #include "cyc_core.h"
 #include "cyc_recomp.h"
 #include "cyc_ring.h"
-#include "cyc_session.h"
+#include "cyc_host_extras.h"
 #include "hw_internal.h"
 #include "../include/mod_function_hooks.h"
 #include "../../common/nes_cart.h"
@@ -47,7 +47,9 @@ bool cyc_hooks_validate(void)
     memset(&s_total, 0, sizeof(s_total));
     for (uint32_t i = 0; i < n; ++i) s_bits[cyc_native_hook_sites[i].addr >> 3] |= (uint8_t)(1u << (cyc_native_hook_sites[i].addr & 7));
     bool ok = true;
-    const CycHostExtras *extras = cyc_session_extras();
+    /* Machine-level binding reads the title's extras directly; host-free
+     * programs link cyc_host_extras_host_free.c (no host session). */
+    const CycHostExtras *extras = cyc_host_extras();
     for (int r = 0; r < nes_mod_function_hook_count(); ++r) {
         const char *id = NULL;
         uint16_t addr = 0;
