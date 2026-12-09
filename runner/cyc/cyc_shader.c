@@ -38,10 +38,23 @@
     X(void, SamplerParameteri, (GLuint, GLenum, GLint)) \
     X(void, DeleteSamplers, (GLsizei, const GLuint *)) X(void, DrawArrays, (GLenum, GLint, GLsizei))
 
+/* Entry points only the GL 2.1 path needs (macOS gives SDL's OpenGL renderer a
+ * 2.1 legacy context: no vertex array or sampler objects), plus MVPMatrix. A
+ * missing one disables only what needs it. */
+#define GLSL_OPTIONAL(X) \
+    X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat *)) \
+    X(void, TexParameteri, (GLenum, GLenum, GLint)) \
+    X(void, GetTexParameteriv, (GLenum, GLenum, GLint *)) \
+    X(void, GetVertexAttribiv, (GLuint, GLenum, GLint *)) \
+    X(void, DisableVertexAttribArray, (GLuint))
+
 struct CycShader {
 #define DECLARE(ret, name, args) ret (APIENTRY *name) args;
     GLSL_FUNCTIONS(DECLARE)
+    GLSL_OPTIONAL(DECLARE)
 #undef DECLARE
+    bool legacy;     /* GL 2.1: GLSL 1.20, no VAO / sampler objects */
+    GLint mvp;
     SDL_GLContext context;
     GLuint program, vao, buffer, sampler;
     GLint texture, input_size, texture_size, output_size, frame_count, frame_direction;
@@ -127,7 +140,7 @@ static GLuint compile(CycShader *s, GLenum kind, const char *text, const char *d
 {
     GLuint shader = s->CreateShader(kind);
     if (!shader) return 0;
-    const char *version = "#version 130\n";
+    const char *version = s->legacy ? "#version 120\n" : "#version 130\n";
     GLint version_length = -1;
     if (!strncmp(text, "#version ", 9)) {
         const char *newline = strchr(text, '\n');
@@ -167,10 +180,20 @@ CycShader *cyc_shader_create(SDL_Renderer *renderer, const char *path)
     if (!s->name) { free(s); return NULL; }
     GLSL_FUNCTIONS(LOAD)
 #undef LOAD
+#define LOAD_OPTIONAL(ret, name, args) \
+    s->name = (ret (APIENTRY *) args)SDL_GL_GetProcAddress("gl" #name);
+    GLSL_OPTIONAL(LOAD_OPTIONAL)
+#undef LOAD_OPTIONAL
     int major = 0, minor = 0;
     const char *version = (const char *)s->GetString(GL_VERSION);
-    if (!version || sscanf(version, "%d.%d", &major, &minor) != 2 ||
-        major < 3 || (major == 3 && minor < 3)) { free(s); return NULL; }
+    if (!version || sscanf(version, "%d.%d", &major, &minor) != 2) { free(s); return NULL; }
+    /* 3.3+ uses vertex array and sampler objects; 2.1 (macOS's legacy
+     * context) binds the attributes and texture parameters around each draw. */
+    s->legacy = major < 3 || (major == 3 && minor < 3);
+    if (s->legacy && (major < 2 || (major == 2 && minor < 1) || !s->TexParameteri ||
+                      !s->GetTexParameteriv || !s->GetVertexAttribiv || !s->DisableVertexAttribArray)) {
+        free(s); return NULL;
+    }
     s->context = SDL_GL_GetCurrentContext();
     s->filter = 0;
     s->wrap = GL_CLAMP_TO_EDGE;
@@ -212,6 +235,15 @@ CycShader *cyc_shader_create(SDL_Renderer *renderer, const char *path)
     /* SDL samples top-down textures. Vertices are in bottom-up GL order. */
     static const GLfloat vertices[] = {0,0,0,1, 1,0,1,1, 0,1,0,0, 1,1,1,0};
     GLint saved_vao = 0, saved_buffer = 0;
+    if (s->legacy) {
+        s->GetIntegerv(GL_ARRAY_BUFFER_BINDING, &saved_buffer);
+        s->GenBuffers(1, &s->buffer);
+        if (!s->buffer) { cyc_shader_destroy(s, false); return NULL; }
+        s->BindBuffer(GL_ARRAY_BUFFER, s->buffer);
+        s->BufferData(GL_ARRAY_BUFFER, sizeof vertices, vertices, GL_STATIC_DRAW);
+        s->BindBuffer(GL_ARRAY_BUFFER, (GLuint)saved_buffer);
+        goto uniforms;
+    }
     s->GetIntegerv(GL_VERTEX_ARRAY_BINDING, &saved_vao);
     s->GetIntegerv(GL_ARRAY_BUFFER_BINDING, &saved_buffer);
     s->GenVertexArrays(1, &s->vao);
@@ -229,7 +261,11 @@ CycShader *cyc_shader_create(SDL_Renderer *renderer, const char *path)
     s->BindVertexArray((GLuint)saved_vao);
     s->SamplerParameteri(s->sampler, GL_TEXTURE_WRAP_S, s->wrap);
     s->SamplerParameteri(s->sampler, GL_TEXTURE_WRAP_T, s->wrap);
+uniforms:
     s->texture = s->GetUniformLocation(s->program, "Texture");
+    /* libretro-style shaders place VertexCoord with MVPMatrix: map the 0..1
+     * quad onto the viewport (a shader that ignores it is unaffected). */
+    s->mvp = s->UniformMatrix4fv ? s->GetUniformLocation(s->program, "MVPMatrix") : -1;
     s->input_size = s->GetUniformLocation(s->program, "InputSize");
     s->texture_size = s->GetUniformLocation(s->program, "TextureSize");
     s->output_size = s->GetUniformLocation(s->program, "OutputSize");
@@ -255,29 +291,57 @@ bool cyc_shader_draw(CycShader *s, SDL_Window *window, SDL_Renderer *renderer,
     bottom = (int)((Sint64)bottom * height / window_h);
     if (right <= left || bottom <= top) return false;
 
-    GLint viewport[4], program, vao, active, texture, sampler;
+    GLint viewport[4], program, vao = 0, active, texture, sampler = 0;
     GLboolean blending = s->IsEnabled(GL_BLEND), scissor = s->IsEnabled(GL_SCISSOR_TEST);
     s->GetIntegerv(GL_VIEWPORT, viewport);
     s->GetIntegerv(GL_CURRENT_PROGRAM, &program);
-    s->GetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+    if (!s->legacy) s->GetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
     s->GetIntegerv(GL_ACTIVE_TEXTURE, &active);
     s->ActiveTexture(GL_TEXTURE0);
     s->GetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
-    s->GetIntegerv(GL_SAMPLER_BINDING, &sampler);
+    if (!s->legacy) s->GetIntegerv(GL_SAMPLER_BINDING, &sampler);
     const GLboolean texture_enabled = s->IsEnabled(GL_TEXTURE_2D);
     float u = 0, v = 0;
     bool bound = SDL_GL_BindTexture(source, &u, &v) == 0;
     bool drawn = bound && u == 1.0f && v == 1.0f;
+    /* legacy: the texture's own parameters and the generic attribute arrays,
+     * put back after the draw (SDL's renderer owns them) */
+    GLint tex_params[4] = {0}, attrib_on[2] = {0}, array_buffer = 0;
+    static const GLenum tex_names[4] = {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER,
+                                        GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T};
     if (drawn) {
         GLint sampling = s->filter ? s->filter : linear ? GL_LINEAR : GL_NEAREST;
-        s->SamplerParameteri(s->sampler, GL_TEXTURE_MIN_FILTER, sampling);
-        s->SamplerParameteri(s->sampler, GL_TEXTURE_MAG_FILTER, sampling);
-        s->BindSampler(0, s->sampler);
+        if (s->legacy) {
+            for (int i = 0; i < 4; ++i) s->GetTexParameteriv(GL_TEXTURE_2D, tex_names[i], &tex_params[i]);
+            s->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampling);
+            s->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampling);
+            s->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, s->wrap);
+            s->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, s->wrap);
+        } else {
+            s->SamplerParameteri(s->sampler, GL_TEXTURE_MIN_FILTER, sampling);
+            s->SamplerParameteri(s->sampler, GL_TEXTURE_MAG_FILTER, sampling);
+            s->BindSampler(0, s->sampler);
+        }
         s->Disable(GL_BLEND);
         s->Disable(GL_SCISSOR_TEST);
         s->Viewport(left, height - bottom, right - left, bottom - top);
         s->UseProgram(s->program);
-        s->BindVertexArray(s->vao);
+        if (s->legacy) {
+            s->GetIntegerv(GL_ARRAY_BUFFER_BINDING, &array_buffer);
+            s->GetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrib_on[0]);
+            s->GetVertexAttribiv(1, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrib_on[1]);
+            s->BindBuffer(GL_ARRAY_BUFFER, s->buffer);
+            s->VertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), 0);
+            s->VertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (void *)(2 * sizeof(GLfloat)));
+            s->EnableVertexAttribArray(0);
+            s->EnableVertexAttribArray(1);
+        } else {
+            s->BindVertexArray(s->vao);
+        }
+        if (s->mvp >= 0) {
+            static const GLfloat mvp[16] = {2,0,0,0, 0,2,0,0, 0,0,1,0, -1,-1,0,1};
+            s->UniformMatrix4fv(s->mvp, 1, GL_FALSE, mvp);
+        }
         s->Uniform1i(s->texture, 0);
         s->Uniform2f(s->input_size, (float)source_w, (float)source_h);
         s->Uniform2f(s->texture_size, (float)source_w, (float)source_h);
@@ -286,17 +350,22 @@ bool cyc_shader_draw(CycShader *s, SDL_Window *window, SDL_Renderer *renderer,
         s->next_frame = s->next_frame == INT_MAX ? 0 : s->next_frame + 1;
         s->Uniform1i(s->frame_direction, 1);
         s->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (s->legacy) {
+            for (int i = 0; i < 2; ++i) if (!attrib_on[i]) s->DisableVertexAttribArray((GLuint)i);
+            s->BindBuffer(GL_ARRAY_BUFFER, (GLuint)array_buffer);
+            for (int i = 0; i < 4; ++i) s->TexParameteri(GL_TEXTURE_2D, tex_names[i], tex_params[i]);
+        }
     }
     if (bound) SDL_GL_UnbindTexture(source);
     s->ActiveTexture(GL_TEXTURE0);
-    s->BindSampler(0, (GLuint)sampler);
+    if (!s->legacy) s->BindSampler(0, (GLuint)sampler);
     s->BindTexture(GL_TEXTURE_2D, (GLuint)texture);
     if (texture_enabled) s->Enable(GL_TEXTURE_2D);
     else s->Disable(GL_TEXTURE_2D);
     s->ActiveTexture((GLenum)active);
     if (blending) s->Enable(GL_BLEND);
     if (scissor) s->Enable(GL_SCISSOR_TEST);
-    s->BindVertexArray((GLuint)vao);
+    if (!s->legacy) s->BindVertexArray((GLuint)vao);
     s->UseProgram((GLuint)program);
     s->Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
     return drawn;
