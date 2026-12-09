@@ -241,6 +241,17 @@ extern uint32_t cyc_ring_frame;
 
 #if NESRECOMP_DEBUG_RINGS
 void cyc_ring_reset(void);
+/* Review-only host cost history, recorded without arming, using the same
+ * frame keys as device events. Simulation is the host interval around the
+ * session begin + machine frame; work also includes host audio/presentation
+ * and recording, excluding the explicitly measured pacing/present waits.
+ * Disk-active means motor on at frame begin, motor-on event, or byte event;
+ * inclusive active-frame work is an upper bound, never pure disk cost.
+ * The independent 16384-frame history survives a busy device event ring. */
+uint64_t cyc_ring_host_clock_ns(void);
+void cyc_ring_host_frame_begin(uint64_t period_ns);
+void cyc_ring_host_machine_done(void);
+void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay);
 /* Record an event at the current cycle. Reads fold into an identical
  * previous read, RAM_INTERP events into the previous one of the same chunk
  * and frame. */
@@ -265,6 +276,11 @@ void cyc_ring_dump_at_exit_from_env(void);
 #else
 /* A player build: nothing is recorded. */
 static inline void cyc_ring_reset(void) { cyc_ring_frame = 0; }
+static inline uint64_t cyc_ring_host_clock_ns(void) { return 0; }
+static inline void cyc_ring_host_frame_begin(uint64_t period_ns) { (void)period_ns; }
+static inline void cyc_ring_host_machine_done(void) {}
+static inline void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
+{ (void)wait_ns; (void)replay; }
 static inline void cyc_ring_push(CycRingKind kind, uint16_t addr, uint32_t value)
 {
     (void)kind; (void)addr; (void)value;
