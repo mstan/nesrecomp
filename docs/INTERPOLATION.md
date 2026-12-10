@@ -5,6 +5,8 @@ Titles with a qualified snapshot adapter pass `INTERPOLATION` to
 Mods entry, display matching and an integer target of 60–360 FPS. The existing
 `CycHostExtras.present_rate/present_phase/present_from_snapshot` scheduler owns
 the display clock; simulation, input and audio keep the original cadence.
+High Refresh Rate is enabled by default and matches the display up to 360 FPS;
+an existing saved on/off choice is preserved.
 High-refresh output releases VSync without changing the saved VSync choice.
 Display matching follows the game window's monitor.
 

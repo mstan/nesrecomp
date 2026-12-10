@@ -13,7 +13,7 @@ id = "interpolation"
 name = "High Refresh Rate"
 description = "Draw intermediate camera and object positions at your display rate or a custom target. Original animation drawings and gameplay timing are preserved. Adds about 16.6 ms of visual delay."
 group = "Display"
-default_enabled = false
+default_enabled = true
 
 [[plugin]]
 feature = "interpolation"
