@@ -69,6 +69,7 @@
 #include "cyc_run.h"
 #include "cyc_session.h"
 #include "cyc_settings.h"
+#include "cyc_interpolation.h"
 #include "cyc_shader.h"
 #ifdef NESRECOMP_CYCLE_HDPACK
 #include "cyc_hdpack.h"
@@ -228,6 +229,13 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk 
         if (!(s_set.zapper_keys & 2) && (legacy.zapper_keys & 2)) s_set.zapper_crosshair = legacy.zapper_crosshair;
     }
     if (!had_config) save_settings();
+#ifdef CYC_WITH_RECOMP_UI
+    /* Restore before deciding whether to show the launcher. An explicit
+     * command-line image always wins over the remembered player selection. */
+    static char remembered_rom[1100];
+    if((!*rom_path || !**rom_path) && cyc_ui_cached_rom(s_set_path,remembered_rom,sizeof remembered_rom))
+        *rom_path=remembered_rom;
+#endif
     s_fds = looks_fds(*rom_path);
     /* Explicit catalogs use the same path in the launcher and direct SDL QA.
      * Otherwise retain the catalog beside the executable. */
@@ -1469,6 +1477,11 @@ static void tcp_zapper(int id, const char *line)
     cyc_tcp_ok(id, fields);
 }
 
+#if NESRECOMP_DEBUG_TCP
+static void tcp_interpolation(int id,const char *line) {
+    (void)line;char fields[512];cyc_interpolation_json(fields,sizeof fields);cyc_tcp_ok(id,fields);
+}
+#endif
 static void tcp_setup(void)
 {
     int port = s_tcp_port;
@@ -1490,6 +1503,7 @@ static void tcp_setup(void)
     cyc_tcp_register("step", "advance a paused runtime by frames (offline)", tcp_step);
     cyc_tcp_register("zapper", "aim x/y, trigger, mouse true; optional window_x/window_y", tcp_zapper);
     cyc_tcp_register("state", "frame, menu, drive, toast, HLE, disk save, bindings, build", tcp_state);
+    cyc_tcp_register("interpolation", "presentation-only interpolation status", tcp_interpolation);
     cyc_tcp_register("headroom", "cumulative device and guest cost counters", tcp_headroom);
     cyc_tcp_register("replay_report", "one bug-report ZIP: the newest replay segments, the machine now, the picture; text (optional)", tcp_replay_report);
     cyc_tcp_register("audio", "the audio bridge: queued_ms, rates, pushed/pulled frames, underruns, overflow drops, concealed stalls", tcp_audio);
@@ -2401,7 +2415,9 @@ int cyc_sdl_main(const char *title_in, int scale)
          * presents rather than slowing guest execution. */
         Uint64 tnow = SDL_GetPerformanceCounter();
         bool unpaced = fast || s_uncapped;
-        renderer_vsync(s_set.vsync && !unpaced);
+        cyc_interpolation_window(s_win);
+        const bool high_refresh=s_extras && s_extras->present_phase && s_extras->present_rate;
+        renderer_vsync(s_set.vsync && !unpaced && !high_refresh);
         bool present = cyc_frame_present_due(tnow, next, frame_ticks, shown,
                                              s_vsync_active, unpaced || open || inactive);
         if (present && !(unpaced && s_vsync_active) &&

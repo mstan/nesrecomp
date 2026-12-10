@@ -124,6 +124,7 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_video.c
     ${NESRECOMP_CYC_DIR}/cyc_render.c
     ${NESRECOMP_CYC_DIR}/cyc_widescreen.c
+    ${NESRECOMP_CYC_DIR}/cyc_interpolation.c
     # The trusted-plugin registries (runner/include/mod_function_hooks.h,
     # mod_savestate.h): dependency-free C, linked whether or not a game has mods.
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c
@@ -363,6 +364,18 @@ endfunction()
 # WIDESCREEN: on by default, Aspect = Fit to screen (default), 16:9, 21:9,
 # 32:9; off is 4:3. A title's own extra choices come from options_file
 # ([[option]] blocks for feature "widescreen"), appended as they are.
+function(nesrecomp_cyc_stage_interpolation_package target game_id rom_crc32)
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
+    file(READ "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in" manifest)
+    string(REPLACE "@TARGETS@" "${targets}" manifest "${manifest}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in")
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.interpolation/1.0.0/manifest.toml" CONTENT "${manifest}")
+endfunction()
+
 function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
     # One [[target]] per image the build carries (multi-image builds list several).
     set(targets "")
