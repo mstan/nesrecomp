@@ -1,0 +1,43 @@
+format_version = 1
+id = "nesrecomp.interpolation"
+version = "1.0.0"
+name = "High Refresh Rate"
+author = "NESRecomp"
+description = "Smooth camera and object motion between original game updates, up to 360 FPS. Adds one frame of visual delay; game and audio speed stay unchanged."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "stock"
+
+@TARGETS@[[feature]]
+id = "interpolation"
+name = "High Refresh Rate"
+description = "Draw intermediate camera and object positions at your display rate or a custom target. Original animation drawings and gameplay timing are preserved. Adds about 16.6 ms of visual delay."
+group = "Display"
+default_enabled = true
+
+[[plugin]]
+feature = "interpolation"
+id = "nesrecomp.interpolation"
+
+[[option]]
+feature = "interpolation"
+id = "mode"
+label = "Frame rate"
+type = "choice"
+default = "display"
+[[option.choice]]
+value = "display"
+label = "Match display (up to 360 FPS)"
+[[option.choice]]
+value = "custom"
+label = "Custom"
+
+[[option]]
+feature = "interpolation"
+id = "rate"
+label = "Custom FPS target"
+type = "integer"
+default = 120
+min = 60
+max = 360
+step = 1
