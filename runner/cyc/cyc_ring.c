@@ -12,6 +12,39 @@ uint8_t  cyc_ring_muted;
 
 #if NESRECOMP_DEBUG_RINGS
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
+#define CYC_HOST_FRAME_CAPACITY 16384u
+typedef struct {
+    uint64_t work_ns, simulation_ns, wait_ns, period_ns, disk_bytes;
+    uint32_t frame;
+    uint8_t disk_active, picture_changed, replay;
+} CycHostFrameCost;
+static CycHostFrameCost host_frames[CYC_HOST_FRAME_CAPACITY], host_frame;
+static uint64_t host_frame_total, host_start_ns, host_machine_ns, host_byte_start;
+static uint16_t host_previous_picture[256 * 240];
+static bool host_picture_valid, host_frame_open;
+
+uint64_t cyc_ring_host_clock_ns(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER now;
+    if (!frequency.QuadPart) QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    const uint64_t n = (uint64_t)now.QuadPart, f = (uint64_t)frequency.QuadPart;
+    return n / f * UINT64_C(1000000000) + n % f * UINT64_C(1000000000) / f;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+#endif
+}
+
 static CycRingEvent *ring;          /* allocated on first use, never freed */
 static uint64_t ring_total;
 static uint64_t kind_totals[CYC_EV_KINDS];
@@ -21,11 +54,54 @@ void cyc_ring_reset(void)
     ring_total = 0;
     memset(kind_totals, 0, sizeof(kind_totals));
     cyc_ring_frame = 0;
+    host_frame_total = 0;
+    host_picture_valid = host_frame_open = false;
+}
+
+void cyc_ring_host_frame_begin(uint64_t period_ns)
+{
+    memset(&host_frame, 0, sizeof(host_frame));
+    host_frame.frame = cyc_ring_frame;
+    host_frame.period_ns = period_ns;
+    host_frame.disk_active = cyc_fds_motor_on();
+    host_byte_start = kind_totals[CYC_EV_FDS_BYTE];
+    host_machine_ns = 0;
+    host_frame_open = true;
+    host_start_ns = cyc_ring_host_clock_ns();
+}
+
+void cyc_ring_host_machine_done(void)
+{
+    if (host_frame_open) host_machine_ns = cyc_ring_host_clock_ns() - host_start_ns;
+}
+
+void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
+{
+    if (!host_frame_open) return;
+    const uint64_t elapsed = cyc_ring_host_clock_ns() - host_start_ns;
+    host_frame.work_ns = elapsed > wait_ns ? elapsed - wait_ns : 0;
+    host_frame.simulation_ns = host_machine_ns;
+    host_frame.wait_ns = wait_ns;
+    host_frame.disk_bytes = kind_totals[CYC_EV_FDS_BYTE] - host_byte_start;
+    host_frame.disk_active |= host_frame.disk_bytes != 0;
+    host_frame.replay = replay;
+    /* Outside the timed interval: exact picture-change classification without
+     * adding an instruction trace or hashing the whole machine. */
+    const uint16_t *picture = cyc_frame_index();
+    host_frame.picture_changed = !host_picture_valid ||
+        memcmp(host_previous_picture, picture, sizeof(host_previous_picture)) != 0;
+    if (host_frame.picture_changed)
+        memcpy(host_previous_picture, picture, sizeof(host_previous_picture));
+    host_picture_valid = true;
+    host_frames[host_frame_total++ % CYC_HOST_FRAME_CAPACITY] = host_frame;
+    host_frame_open = false;
 }
 
 void cyc_ring_push(CycRingKind kind, uint16_t addr, uint32_t value)
 {
     if ((unsigned)kind >= CYC_EV_KINDS || cyc_ring_muted) return;
+    if (host_frame_open && (kind == CYC_EV_FDS_BYTE ||
+        (kind == CYC_EV_FDS_MOTOR && value))) host_frame.disk_active = 1;
     kind_totals[kind]++;
     if (!ring) {
         ring = (CycRingEvent *)calloc(CYC_RING_CAPACITY, sizeof(CycRingEvent));
@@ -223,6 +299,19 @@ static void describe(FILE *f, const CycRingEvent *e)
 void cyc_ring_dump(void *file, uint32_t first_frame, uint32_t last_frame)
 {
     FILE *f = (FILE *)file;
+    const uint64_t oldest_frame = host_frame_total > CYC_HOST_FRAME_CAPACITY ?
+        host_frame_total - CYC_HOST_FRAME_CAPACITY : 0;
+    fprintf(f, "# host frame costs v1: %llu recorded, oldest ordinal %llu, capacity %u; nanoseconds\n",
+            (unsigned long long)host_frame_total, (unsigned long long)oldest_frame, CYC_HOST_FRAME_CAPACITY);
+    fprintf(f, "# frame.cost frame work_ns simulation_ns wait_ns period_ns disk_active disk_bytes picture_changed replay\n");
+    for (uint64_t i = oldest_frame; i < host_frame_total; ++i) {
+        const CycHostFrameCost *c = &host_frames[i % CYC_HOST_FRAME_CAPACITY];
+        if (c->frame < first_frame || c->frame > last_frame) continue;
+        fprintf(f, "frame.cost %u %llu %llu %llu %llu %u %llu %u %u\n", c->frame,
+                (unsigned long long)c->work_ns, (unsigned long long)c->simulation_ns,
+                (unsigned long long)c->wait_ns, (unsigned long long)c->period_ns,
+                c->disk_active, (unsigned long long)c->disk_bytes, c->picture_changed, c->replay);
+    }
     fprintf(f, "# cyc event ring: %llu events recorded, %llu held (oldest index %llu), capacity %u\n",
             (unsigned long long)ring_total, (unsigned long long)(ring_total - cyc_ring_oldest()),
             (unsigned long long)cyc_ring_oldest(), CYC_RING_CAPACITY);

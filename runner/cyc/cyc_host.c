@@ -1926,9 +1926,12 @@ session_restart:
         if (!replay_exact) cyc_host_disk_frame(emulated_ms(frame), frame);
         observe_frame = frame;
         double frame_start = wall_seconds();
+        uint64_t host_wait_ns = 0;
+        cyc_ring_host_frame_begin((uint64_t)(cyc_host_frame_seconds() * 1e9));
         if (!online && cheat_count) cyc_cheat_frame(frame);
         cyc_session_frame_begin();
         cyc_run_frame();
+        cyc_ring_host_machine_done();
         cyc_session_frame_end();
         fds_save_frame(frame + 1);
         if (cyc_is_fds() && cyc_fds_hle_loading()) {
@@ -1941,7 +1944,9 @@ session_restart:
             if (cyc_host_frame_unpaced()) next_frame = wall_seconds();
             else {
                 next_frame += cyc_host_frame_seconds();
+                uint64_t wait_start_ns = cyc_ring_host_clock_ns();
                 wait_until(next_frame);
+                host_wait_ns += cyc_ring_host_clock_ns() - wait_start_ns;
                 if (cyc_is_fds() && cyc_fds_hle_loading()) load_wall += wall_seconds() - frame_start;
             }
         }
@@ -1966,7 +1971,7 @@ session_restart:
         if(online)cyc_net_finish();
 #endif
 #ifndef CYC_ORACLE
-        if(replay){frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
+        if(replay){cyc_ring_host_frame_end(host_wait_ns,true);frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
 #endif
         if (state_out && frame == state_frame) {
             FILE *sf = fopen(state_out, "w");
@@ -2001,6 +2006,9 @@ session_restart:
             }
             printf("state: saved %s after frame %ld\n", s_state_saves[k].path, frame);
         }
+#endif
+#ifndef CYC_ORACLE
+        cyc_ring_host_frame_end(host_wait_ns,false);
 #endif
         frame++;
     }

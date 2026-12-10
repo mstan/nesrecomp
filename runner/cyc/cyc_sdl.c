@@ -2271,6 +2271,8 @@ int cyc_sdl_main(const char *title_in, int scale)
         bool inactive = s_pause_unfocused && !s_hidden && !(SDL_GetWindowFlags(s_win) & SDL_WINDOW_INPUT_FOCUS);
         bool loading = false, fast = false;
         bool online=false,replay=false;
+        bool host_cost_frame = false;
+        uint64_t host_wait_ns = 0;
 #ifdef NESRECOMP_NET
         online=nes_netplay_active();
         if(online&&cyc_net_leaving()){s_running=false;break;}
@@ -2326,6 +2328,8 @@ int cyc_sdl_main(const char *title_in, int scale)
             s_pace_frame_start = SDL_GetPerformanceCounter();
             cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_HOST, fast && !s_uncapped &&
                 s_pace_frame_start - shown < frame_ticks / 2);
+            cyc_ring_host_frame_begin((uint64_t)(cyc_host_frame_seconds() * 1e9));
+            host_cost_frame = true;
             cyc_session_frame_begin();
             /* The last picture's remaining in-between pictures while this
              * frame runs on the emulation thread (see ib_present). */
@@ -2343,6 +2347,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                 cyc_run_frame();
             }
             s_ib.on = false;
+            cyc_ring_host_machine_done();
             s_pace_emu_done = SDL_GetPerformanceCounter();
             cyc_session_frame_end();
             s_pace_extras_done = SDL_GetPerformanceCounter();
@@ -2392,7 +2397,7 @@ int cyc_sdl_main(const char *title_in, int scale)
          * the headless host and any freshly captured live-tip baseline. */
         if(online)cyc_net_finish();
 #endif
-        if(replay){next=SDL_GetPerformanceCounter();continue;}
+        if(replay){if(host_cost_frame)cyc_ring_host_frame_end(0,true);next=SDL_GetPerformanceCounter();continue;}
 
         /* Keep guest deadlines independent of the display. A late picture is
          * dropped while the next guest frame catches up; every guest frame's
@@ -2418,6 +2423,7 @@ int cyc_sdl_main(const char *title_in, int scale)
              * hold creeps 0.2 ms a frame earlier, so a slow frame's delay
              * does not stay; it never waits more than half a frame. */
             static Uint64 s_pic_due;
+            const uint64_t host_present_wait_start = cyc_ring_host_clock_ns();
             const bool steady = s_extras && s_extras->present_from_snapshot && s_extras->present_rate &&
                                 !s_vsync_active && !unpaced && !loading && !open && !inactive;
             /* Never hold a picture past 80% of its frame: one slow frame (a
@@ -2436,6 +2442,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             shown = SDL_GetPerformanceCounter();
             /* from when this picture was handed over, so the hold itself adds nothing */
             s_pic_due = steady ? pace_before + frame_ticks - freq / 5000 : 0;   /* creeps 0.2 ms a frame earlier */
+            host_wait_ns += cyc_ring_host_clock_ns() - host_present_wait_start;
             {
                 /* CYC_PACING_LOG=FILE: when each picture is drawn and shown
                  * (ms from the frame's scheduled start), for pacing checks. */
@@ -2476,6 +2483,7 @@ int cyc_sdl_main(const char *title_in, int scale)
 #else
         (void)fps_mark; (void)native_mark; (void)cycles_mark; (void)frames;
 #endif
+        if (host_cost_frame) cyc_ring_host_frame_end(host_wait_ns,false);
         if (s_exit_after >= 0 && s_frames_done >= s_exit_after) s_running = false;
         if(pacing_log)fprintf(pacing_log,"%ld,%llu,%llu\n",s_frames_done,(unsigned long long)SDL_GetPerformanceCounter(),(unsigned long long)shown);
 
