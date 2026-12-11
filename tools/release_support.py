@@ -49,6 +49,8 @@ def collect_licenses(stage, cache, project):
     for key, fallback, name in [('recomp_net_SOURCE_DIR', engine / 'lib/recomp-net', 'recomp-net'),
                                 ('retcomm_rbengine_SOURCE_DIR', engine / 'lib/retcomm-rbengine', 'retcomm-rbengine')]:
         notices[name + '-LICENSE.txt'] = Path(cache.get(key, str(fallback))) / 'LICENSE'
+    if cache.get('libjuice_SOURCE_DIR'):
+        notices['libjuice-LICENSE.txt'] = Path(cache['libjuice_SOURCE_DIR']) / 'LICENSE'
     # Every shared core is compiled into every program (cmake/NesSharedRuntime.cmake),
     # so each notice is required; a missing one fails the copy below.
     for provider in ('mod', 'persistence', 'input', 'diagnostics', 'audio', 'presentation'):

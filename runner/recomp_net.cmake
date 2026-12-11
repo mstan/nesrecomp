@@ -35,7 +35,7 @@ if(NOT NESRECOMP_RBENGINE_ROOT)
         "${CMAKE_CURRENT_LIST_DIR}/../lib/retcomm-rbengine" ABSOLUTE)
 endif()
 
-option(NESRECOMP_NET_ICE "Enable recomp-net ICE/libjuice lobby transport" OFF)
+option(NESRECOMP_NET_ICE "Enable recomp-net ICE/libjuice lobby transport" ON)
 
 # The NES shared runtime is linked into every target of the engine's directory
 # (cmake/NesSharedRuntime.cmake link_libraries). The netplay libraries and their
