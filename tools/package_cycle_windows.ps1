@@ -43,7 +43,7 @@ if ($BuildProfile -ne 'release') {
 if (-not $SkipBuild) {
     if (-not $Rom) { throw 'Supply -Rom with the original ROM path.' }
     $buildArgs = @{ ProjectRoot = $ProjectRoot; Rom = $Rom; BuildDir = $build; EngineRoot = $EngineRoot; RecompUi = $RecompUi
-                    CMakeArgs = (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF'); PpuImplementation = $PpuImplementation
+                    CMakeArgs = (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF' + '-DNESRECOMP_NET_ICE=ON'); PpuImplementation = $PpuImplementation
                     BuildProfile = 'release'; Jobs = $Jobs; Toolchain = $Toolchain }
     if ($Generator) { $buildArgs.Generator = $Generator }
     & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') @buildArgs
@@ -72,6 +72,10 @@ if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to pack
 if ($PackagePurpose -eq 'player') {
     if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
     if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
+    if ($cache -match '(?m)^recomp_net_SOURCE_DIR:' -and
+        $cache -notmatch '(?m)^NESRECOMP_NET_ICE:BOOL=ON\r?$') {
+        throw 'This netplay build lacks online connection support. Re-run the packager without -SkipBuild to enable it.'
+    }
 }
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
@@ -143,7 +147,8 @@ try {
     # Use the sources that configured this binary, including non-default RB roots.
     foreach ($dependency in @(
         @{ Cache = 'recomp_net_SOURCE_DIR'; Notice = 'recomp-net-LICENSE.txt' },
-        @{ Cache = 'retcomm_rbengine_SOURCE_DIR'; Notice = 'retcomm-rbengine-LICENSE.txt' }
+        @{ Cache = 'retcomm_rbengine_SOURCE_DIR'; Notice = 'retcomm-rbengine-LICENSE.txt' },
+        @{ Cache = 'libjuice_SOURCE_DIR'; Notice = 'libjuice-LICENSE.txt' }
     )) {
         $sourceRoot = Cache-Path $dependency.Cache ''
         if ($sourceRoot) { $licenses[$dependency.Notice] = Join-Path $sourceRoot 'LICENSE' }
