@@ -11,15 +11,25 @@ Code positions: PRG runs sit at their recorded offset (in the cartridge PRG,
 or in the FDS BIOS for a disk title); RAM-view runs (code a disk loads into
 RAM) sit at their CPU address inside every disk file loaded there that holds
 the same bytes (fwNES or raw .fds sides); a cartridge's RAM-view runs are
-located by their bytes (runs of MIN_RUN bytes or more).
+located by their bytes (runs of MIN_RUN bytes or more). The program keeps each
+RAM view's runs back to back (the bytes it checks RAM against), so a window
+across two consecutive code map runs counts as code, as does one across a
+run's end and the zero padding after the program's array.
 
 Every WINDOW-byte run of each input that occurs verbatim in the program is
 found. A found run is data when at least half of its bytes are not code
 positions (a code run next to a padding byte stays code); its non-code bytes
 are reported. Low-information runs (at most three distinct values, one value
 in three quarters of the run, at most two arithmetic pieces such as zero fill
-followed by a counting sequence) are ignored: any program contains them,
+followed by a counting sequence, two such sequences interleaved byte by byte
+or four interleaved, or a bit mask with at most four bit edges) are ignored: any program contains
+them (code-position bitsets, integer constants, compression and font tables),
 while a real copy of graphics, tables or text shows in its many other windows.
+PE windows overlapping validated base-relocation pointers are ignored: their
+linker-assigned address bytes are not image content. Only fully file-backed
+PE32 HIGHLOW or PE32+ DIR64 slots pointing into mapped image headers or sections qualify.
+Unknown or malformed PE metadata grants no exclusions. Another occurrence of
+the same window outside those slots still counts normally.
 The FDS disk-format structure every disk reader carries (the fwNES header and
 the block-1 signature "*NINTENDO-HVC*") counts as code, not data.
 
@@ -31,8 +41,11 @@ when any data byte or input path is found, 0 otherwise.
   check_embedded_data.py --exe Game.exe --build-dir build
   check_embedded_data.py --exe Game.exe --image game.nes --code-map game_cyc_code.txt [--bios disksys.rom]
 
---build-dir reads the image, BIOS and code map from the cycle project's
-sources.cmake (runner/cyc/project.cmake, tools/cyc/prepare_project.py).
+--build-dir reads the image, BIOS and code map of every image the build
+compiled from the cycle projects' sources.cmake files (runner/cyc/project.cmake,
+tools/cyc/prepare_project.py): the primary image and each one added with
+nesrecomp_add_cycle_image. The program holds every image's compiled code, so
+code is the union of their code maps.
 """
 from __future__ import annotations
 
@@ -53,11 +66,35 @@ def linear(run: bytes) -> bool:
     return all(((run[i + 1] - run[i]) & 0xFF) == step for i in range(len(run) - 1))
 
 
+def two_pieces(run: bytes) -> bool:
+    """At most two arithmetic pieces: zero fill then a counting sequence, etc."""
+    return linear(run) or any(linear(run[:s]) and linear(run[s:]) for s in range(1, len(run)))
+
+
+def bit_transitions(window: bytes) -> int:
+    """Changes between neighbouring bits, read least significant bit first
+    (the order of a per-byte bitset such as the generated PRG_CODE_BYTES)."""
+    bits = int.from_bytes(window, 'little')
+    return bin((bits ^ (bits >> 1)) & ((1 << (len(window) * 8 - 1)) - 1)).count('1')
+
+
 def trivial(window: bytes) -> bool:
     if len(set(window)) <= 3 or max(window.count(b) for b in set(window)) * 4 >= len(window) * 3:
         return True
-    # At most two arithmetic pieces: zero fill then a counting sequence, etc.
-    return any(linear(window[:s]) and linear(window[s:]) for s in range(1, len(window)))
+    if two_pieces(window):
+        return True
+    # Two interleaved counting sequences (16-bit counters, pairs of a counter
+    # and a constant): compression tables and font data hold these.
+    if two_pieces(window[0::2]) and two_pieces(window[1::2]):
+        return True
+    # Four interleaved counting sequences (32-bit counters, each value repeated
+    # four times as in zlib's length and distance tables).
+    if all(linear(window[k::4]) for k in range(4)):
+        return True
+    # A bit mask with at most four bit edges (a few solid runs of set and
+    # clear bits): bitsets of code positions and integer constants such as
+    # 1, -2 or $3FFFFFFFFF read this way, and so does a solid graphics fill.
+    return bit_transitions(window) <= 4
 
 
 # Disk-format structure every FDS reader carries as constants (the block 1
@@ -75,15 +112,20 @@ def mark_format(part: dict) -> None:
         at = data.find(FDS_SIGNATURE, at + 1)
 
 
-def read_sources_cmake(build: Path) -> dict[str, list[str]]:
+def read_sources_cmake(build: Path) -> list[dict[str, list[str]]]:
+    """One entry per image the build compiled: cycle-<target>/ for the primary
+    image and cycle-<target>-<name>/ for each nesrecomp_add_cycle_image."""
     found = sorted(build.glob('cycle-*/sources.cmake'))
-    if len(found) != 1:
-        raise SystemExit(f'expected one cycle-*/sources.cmake under {build}, found {len(found)}')
-    text = found[0].read_text(encoding='utf-8')
-    values: dict[str, list[str]] = {}
-    for name, body in re.findall(r'set\((\w+)\n(.*?)\)\n', text, re.S):
-        values[name] = [v for _, v in re.findall(r'\[(=*)\[(.*?)\]\1\]', body, re.S)]
-    return values
+    if not found:
+        raise SystemExit(f'no cycle-*/sources.cmake under {build}')
+    images = []
+    for path in found:
+        text = path.read_text(encoding='utf-8')
+        values: dict[str, list[str]] = {}
+        for name, body in re.findall(r'set\((\w+)\n(.*?)\)\n', text, re.S):
+            values[name] = [v for _, v in re.findall(r'\[(=*)\[(.*?)\]\1\]', body, re.S)]
+        images.append(values)
+    return images
 
 
 def fds_prg_files(disk: bytes) -> list[tuple[int, int, int]]:
@@ -177,6 +219,98 @@ def mark_code(parts: list[dict], prg_runs, ram_runs) -> None:
             mark_format(part)
 
 
+def pe_relocation_bytes(blob: bytes) -> set[int]:
+    """File offsets of validated PE base-relocation pointers, else no exclusions.
+
+    Do not infer pointers from their values alone: require the relocation
+    directory, a supported relocation type, and a mapped in-image target.
+    """
+    def uint(at: int, size: int) -> int:
+        if at < 0 or at + size > len(blob):
+            raise ValueError('truncated PE field')
+        return int.from_bytes(blob[at:at + size], 'little')
+
+    try:
+        if blob[:2] != b'MZ':
+            return set()
+        pe = uint(0x3C, 4)
+        if pe < 0x40 or blob[pe:pe + 4] != b'PE\0\0':
+            return set()
+        count, opt_size = uint(pe + 6, 2), uint(pe + 20, 2)
+        opt = pe + 24
+        table = opt + opt_size
+        if not count or table + count * 40 > len(blob):
+            return set()
+        magic = uint(opt, 2)
+        if magic == 0x10B:
+            width, kind, dirs, base_at = 4, 3, 96, 28
+        elif magic == 0x20B:
+            width, kind, dirs, base_at = 8, 10, 112, 24
+        else:
+            return set()
+        if opt_size < dirs:
+            return set()
+        directory_count = uint(opt + dirs - 4, 4)
+        if directory_count <= 5 or dirs + directory_count * 8 > opt_size:
+            return set()
+        image_base, image_size = uint(opt + base_at, width), uint(opt + 56, 4)
+        headers = uint(opt + 60, 4)
+        if (not image_size or image_base + image_size > 1 << (width * 8) or
+                not table + count * 40 <= headers <= len(blob)):
+            return set()
+        # Keep both virtual and raw ranges unambiguous. A zero-filled virtual
+        # tail may be a pointer target, but a relocation slot must be on disk.
+        sections: list[tuple[int, int, int, int]] = []
+        for i in range(count):
+            at = table + i * 40
+            virtual, rva = uint(at + 8, 4), uint(at + 12, 4)
+            size, raw = uint(at + 16, 4), uint(at + 20, 4)
+            span = max(virtual, size)
+            if (not span or rva < headers or rva + span > image_size or
+                    (size and (raw < headers or raw + size > len(blob)))):
+                return set()
+            for old_rva, old_span, old_raw, old_size in sections:
+                if (rva < old_rva + old_span and old_rva < rva + span or
+                        size and old_size and raw < old_raw + old_size and old_raw < raw + size):
+                    return set()
+            sections.append((rva, span, raw, size))
+
+        def file_offset(rva: int, size: int) -> int:
+            for start, _, raw, raw_size in sections:
+                if start <= rva and rva + size <= start + raw_size:
+                    return raw + rva - start
+            raise ValueError('PE RVA is not fully file-backed')
+
+        reloc_rva, reloc_size = uint(opt + dirs + 5 * 8, 4), uint(opt + dirs + 5 * 8 + 4, 4)
+        if not reloc_rva or not reloc_size:
+            return set()
+        cursor = file_offset(reloc_rva, reloc_size)
+        end = cursor + reloc_size
+        relocated: set[int] = set()
+        while cursor < end:
+            if cursor + 8 > end:
+                return set()
+            page, block_size = uint(cursor, 4), uint(cursor + 4, 4)
+            if page & 0xFFF or block_size < 8 or block_size % 4 or cursor + block_size > end:
+                return set()
+            for at in range(cursor + 8, cursor + block_size, 2):
+                entry = uint(at, 2)
+                if entry >> 12 == 0:  # IMAGE_REL_BASED_ABSOLUTE padding
+                    continue
+                if entry >> 12 != kind:
+                    return set()
+                slot = file_offset(page + (entry & 0xFFF), width)
+                target = uint(slot, width) - image_base
+                if not (0 <= target < headers or
+                        any(rva <= target < rva + span for rva, span, _, _ in sections)):
+                    return set()
+                relocated.update(range(slot, slot + width))
+            cursor += block_size
+        return relocated
+    except ValueError:
+        return set()
+
+
 def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int) -> list[dict]:
     # Windows of compiled instruction runs, wherever the image holds them.
     content = {run[i:i + window] for run in runs for i in range(len(run) - window + 1)}
@@ -187,10 +321,11 @@ def classify(blob: bytes, parts: list[dict], runs: list[bytes], window: int) -> 
             w = data[i:i + window]
             if not trivial(w):
                 wanted.setdefault(w, []).append((index, i))
+    relocated = pe_relocation_bytes(blob)
     present = set()
     for j in range(len(blob) - window + 1):
         w = blob[j:j + window]
-        if w in wanted:
+        if w in wanted and w not in present and not any(k in relocated for k in range(j, j + window)):
             present.add(w)
     explained = [bytearray(len(p['data'])) for p in parts]
     data_hit = [bytearray(len(p['data'])) for p in parts]
@@ -237,30 +372,49 @@ def path_hits(blob: bytes, paths: list[Path]) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--exe', required=True, type=Path, action='append', help='binary to scan (repeatable)')
-    ap.add_argument('--build-dir', type=Path)
-    ap.add_argument('--image', type=Path)
+    ap.add_argument('--build-dir', type=Path, help='every image the build compiled (multi-image builds too)')
+    ap.add_argument('--image', type=Path, action='append', help='an image (repeatable, each with its --code-map)')
     ap.add_argument('--bios', type=Path)
-    ap.add_argument('--code-map', type=Path)
+    ap.add_argument('--code-map', type=Path, action='append')
     ap.add_argument('--window', type=int, default=WINDOW)
     ap.add_argument('--json', type=Path, help='write the report here')
     args = ap.parse_args()
-    image, bios, code_map = args.image, args.bios, args.code_map
-    if args.build_dir:
-        values = read_sources_cmake(args.build_dir)
-        image = image or Path(values['CYC_PROJECT_ROM'][0])
-        if not bios and values.get('CYC_PROJECT_FDS_BIOS'):
-            bios = Path(values['CYC_PROJECT_FDS_BIOS'][0])
-        if not code_map:
+    bios = args.bios
+    if len(args.image or []) != len(args.code_map or []):
+        raise SystemExit('give one --code-map for each --image')
+    inputs: list[tuple[Path, Path]] = list(zip(args.image or [], args.code_map or []))
+    if args.build_dir and not inputs:
+        for values in read_sources_cmake(args.build_dir):
+            if not bios and values.get('CYC_PROJECT_FDS_BIOS'):
+                bios = Path(values['CYC_PROJECT_FDS_BIOS'][0])
             if not values.get('CYC_PROJECT_CODE_MAP'):
                 raise SystemExit('the build has no code map; regenerate it with this recompiler')
-            code_map = Path(values['CYC_PROJECT_CODE_MAP'][0])
-    if not image or not code_map:
+            inputs.append((Path(values['CYC_PROJECT_ROM'][0]), Path(values['CYC_PROJECT_CODE_MAP'][0])))
+    if not inputs:
         raise SystemExit('give --build-dir, or --image and --code-map')
-    parts = inputs_for(image, bios)
-    prg_runs, ram_runs = read_code_map(code_map)
-    mark_code(parts, prg_runs, ram_runs)
-    code_content = [run for _, run in prg_runs] + [run for _, run in ram_runs]
-    machine_paths = [p.resolve() for p in (image, bios) if p]
+    # Every image's compiled code is in the program, so code is the union of
+    # every image's code map; each image's other bytes must be absent.
+    pad = bytes(args.window - 1)
+    code_content: list[bytes] = []
+    parts: list[dict] = []
+    for index, (image, code_map) in enumerate(inputs):
+        image_parts = inputs_for(image, bios if index == 0 else None)
+        prg_runs, ram_runs = read_code_map(code_map)
+        if index and bios:
+            # The FDS BIOS's code positions are in the first image's code map.
+            image_parts = [part for part in image_parts if part['name'] != 'FDS BIOS']
+        mark_code(image_parts, prg_runs, ram_runs)
+        if len(inputs) > 1:
+            for part in image_parts:
+                part['name'] = f"{image.name} {part['name']}"
+        parts += image_parts
+        # A RAM view keeps its runs back to back (the bytes it checks RAM
+        # against, in code map order), so a window across two consecutive runs
+        # is code too, and so is one across a view's end and the zero padding
+        # the compiler places after its array.
+        code_content += ([run for _, run in prg_runs] + [b''.join(run for _, run in ram_runs)] +
+                         [pad + run + pad for _, run in ram_runs])
+    machine_paths = [p.resolve() for p in [image for image, _ in inputs] + ([bios] if bios else [])]
     machine_paths += [p.parent for p in machine_paths]
     failed = False
     full = []

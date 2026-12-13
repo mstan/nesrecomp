@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef NESRECOMP_NET_TEST_BOOT
-#include "cyc_png.h"
+#include "retro_presentation/png.h"
 #endif
 
 static NesNetplayInput s_rows[4];
@@ -153,7 +153,7 @@ void cyc_net_finish(void) {
             if(!f||!image||fwrite(image,1,n,f)!=n)fprintf(stderr,"[netplay test] tick capture failed\n");
             if(f)fclose(f);}
         path=getenv("NES_NET_SHOT_PATH");
-        if(path&&*path&&!cyc_write_png(path,cyc_frame_argb(),256,240))fprintf(stderr,"[netplay test] picture capture failed\n");
+        if(path&&*path&&rp_png_write_argb(path,cyc_frame_argb(),256,240,256)!=0)fprintf(stderr,"[netplay test] picture capture failed\n");
     }
 #endif
     nes_netplay_frame_end();

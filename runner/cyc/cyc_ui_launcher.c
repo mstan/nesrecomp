@@ -32,6 +32,26 @@ void cyc_ui_net_returned(const char *why){s_net_returned=1;snprintf(s_net_error,
 #include <stdlib.h>
 #include <string.h>
 
+static void rom_cache_path(const char *settings_path,char *out,size_t capacity) {
+    snprintf(out,capacity,"%s",settings_path?settings_path:"config.ini");
+    char *slash=strrchr(out,'/'),*back=strrchr(out,'\\');
+    if(back && (!slash || back>slash))slash=back;
+    if(slash)snprintf(slash+1,capacity-(size_t)(slash+1-out),"rom.cfg");
+    else snprintf(out,capacity,"rom.cfg");
+}
+bool cyc_ui_cached_rom(const char *settings_path,char *out,size_t capacity) {
+    char path[1100];
+    if(!out || capacity<2)return false;
+    out[0]=0;rom_cache_path(settings_path,path,sizeof path);
+    FILE *f=fopen(path,"r");if(!f)return false;
+    bool ok=fgets(out,(int)capacity,f)!=NULL;
+    if(ok && !strchr(out,'\n') && !feof(f))ok=false;
+    fclose(f);
+    out[strcspn(out,"\r\n")]=0;
+    if(!ok)out[0]=0;
+    return out[0]!=0;
+}
+
 #ifndef CYC_GAME_PLAYERS
 #define CYC_GAME_PLAYERS CYC_INPUT_PLAYERS
 #endif
@@ -63,6 +83,7 @@ static void to_launcher(const CycSettings *s, RecompLauncherCSettings *io, const
     io->fullscreen = s->fullscreen;
     io->integer_scale = s->integer_scale;
     io->linear_filter = s->linear_filter;
+    io->sharp_filter = s->sharp_filter;
 #ifdef CYC_WITH_GLSL
     snprintf(io->shader_path, sizeof io->shader_path, "%s", s->shader_path);
 #endif
@@ -111,7 +132,8 @@ static void from_launcher(const RecompLauncherCSettings *io, CycSettings *s, con
     s->window_scale = io->window_scale < 1 ? 1 : io->window_scale > 8 ? 8 : io->window_scale;
     s->fullscreen = io->fullscreen < 0 ? 0 : io->fullscreen > 2 ? 2 : io->fullscreen;
     s->integer_scale = io->integer_scale != 0;
-    s->linear_filter = io->linear_filter != 0;
+    s->sharp_filter = io->sharp_filter != 0;
+    s->linear_filter = io->linear_filter != 0 && !s->sharp_filter;
 #ifdef CYC_WITH_GLSL
     snprintf(s->shader_path, sizeof s->shader_path, "%s", io->shader_path);
 #endif
@@ -263,6 +285,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     gi.hdpack_supported = 0;
 #endif
     gi.has_integer_scale = 1;
+    gi.has_sharp_filter = 1;          /* Scaling filter: Nearest, Linear or Sharp fractional */
 #ifdef CYC_WITH_GLSL
     gi.has_shader = cyc_shader_available();
 #endif
@@ -295,11 +318,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
 #endif
     /* the launcher's last-image memory beside config.ini, never in the cwd */
     static char rom_cache[1100];
-    snprintf(rom_cache, sizeof(rom_cache), "%s", settings_path ? settings_path : "config.ini");
-    char *cut = strrchr(rom_cache, '/'), *bcut = strrchr(rom_cache, '\\');
-    if (bcut > cut) cut = bcut;
-    if (cut) snprintf(cut + 1, sizeof(rom_cache) - (size_t)(cut + 1 - rom_cache), "rom.cfg");
-    else snprintf(rom_cache, sizeof(rom_cache), "rom.cfg");
+    rom_cache_path(settings_path,rom_cache,sizeof rom_cache);
     gi.rom_cache_path = rom_cache;
     gi.settings_bindings = 1;         /* every binding is the host's (config.ini) */
     /* The Mods screen (a game built with mods; recomp-ui's RECOMP_UI_ENABLE_MODS). */
@@ -327,7 +346,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
      * the lookup finds none for; a cartridge's verdict is "not needed". The
      * pick comes back in io.bios_path and is saved in config.ini by the host,
      * so the launcher writes no bios.cfg / rom.cfg sidecars. */
-    if (bios) {
+    if (fds && bios) {
         bios_lookup = *bios;
         bios_lookup.saved_path = NULL;
         gi.has_bios = 1;
@@ -391,10 +410,15 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
 #ifdef RECOMP_LAUNCHER_HAS_PRESERVE_SDL
     recomp_launcher_set_preserve_sdl(1);
 #endif
+    /* *rom_path is out_rom itself after an earlier launch (a netplay match or
+     * the in-game menu returned here): copy it before out_rom is cleared, or
+     * the launcher reopens with no image and the room asks for the ROM. */
+    static char in_rom[sizeof(out_rom)];
+    snprintf(in_rom, sizeof(in_rom), "%s", *rom_path ? *rom_path : "");
     out_rom[0] = 0;
     cyc_diagnostics_note("entering launcher");
     int act = recomp_launcher_run_window(title, &io, &gi, base ? base : ".",
-                                         *rom_path ? *rom_path : "", out_rom, sizeof(out_rom));
+                                         in_rom, out_rom, sizeof(out_rom));
     SDL_free(base);
     cyc_diagnostics_note("launcher returned action=%d", act);
     /* The edits come back whichever way the launcher closed. */
@@ -406,5 +430,6 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     }
 #endif
     if (act == RECOMP_LAUNCHER_RESULT_LAUNCH && out_rom[0]) *rom_path = out_rom;
+    else if (*rom_path == out_rom) snprintf(out_rom, sizeof(out_rom), "%s", in_rom);
     return act == RECOMP_LAUNCHER_RESULT_LAUNCH ? 0 : act == RECOMP_LAUNCHER_RESULT_QUIT ? 1 : 2;
 }

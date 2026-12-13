@@ -89,7 +89,7 @@ int main(void)
         h[7]=8; h[10]=7;
         CHECK(nes_cart_header(h,16,&c)); nes_cart_known_dump(&c,mm3_crc,4);
         CHECK(c.prg_ram==8192);
-        /* Complete Yoshi USA payload CRC in a synthetic zero-filled image;
+        /* A complete known-dump payload CRC in a synthetic zero-filled image;
          * its old header overstates the CHR chip size. Never accept an
          * actually truncated or modified payload under this recovery rule. */
         size_t size=16+163840;

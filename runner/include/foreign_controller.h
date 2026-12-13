@@ -425,9 +425,10 @@ void nes_foreign_sweep(double x, double y,
 /* ------------------------------------------------------------ trace ring -- */
 
 /*
- * ALWAYS-ON movement history, compiled into Release builds, on the same
- * contract as the frame-event ring in nes_runtime.h: capture begins at
- * power-on and never has to be armed. Probes QUERY a window of this history
+ * Movement history, a debug tool on the same contract as the machine's event
+ * ring (runner/cyc/cyc_ring.h): in development builds capture begins at
+ * power-on and never has to be armed; the player program keeps none
+ * (NESRECOMP_DEBUG_RINGS, runner/cyc/cyc.cmake: count 0, nothing written). Probes QUERY a window of this history
  * (TCP `ftring`, or an exit dump via NESRECOMP_FTRING_DUMP=<path>); they must
  * never arm a recording and then try to reproduce the event.
  *

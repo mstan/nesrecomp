@@ -28,6 +28,8 @@ extern "C" {
 #endif
 
 struct CycSettings;                       /* cyc_settings.h (C only: this header is also C++'s) */
+/* The same last-image sidecar used by the launcher, including direct boot. */
+bool cyc_ui_cached_rom(const char *settings_path,char *out,size_t capacity);
 typedef struct SDL_Window SDL_Window;
 typedef struct SDL_Renderer SDL_Renderer;
 union SDL_Event;

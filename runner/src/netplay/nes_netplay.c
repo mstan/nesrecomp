@@ -17,22 +17,12 @@
 #include "nes_session_config.h"
 #include "nes_netplay_rb.h"
 #include "nes_rb_state.h"
-#ifdef NESRECOMP_CYCLE_NET
 #include "cyc_net.h"
 #include "cyc_core.h"
 #include "cyc_recomp.h"
 static const uint8_t *np_sram(size_t *len) { return cyc_net_sram(len); }
 static int np_sram_load(const void *p,size_t len) { return cyc_net_sram_load(p,len); }
 static int np_sram_active(void) { return cyc_nvram_size(0)||cyc_nvram_size(1); }
-#else
-#include "nes_runtime.h"
-#include "save_ram.h"
-static const uint8_t *np_sram(size_t *len) { *len=sizeof(g_sram);return g_sram; }
-static int np_sram_load(const void *p,size_t len) {
-    if(len!=sizeof(g_sram))return 0;memcpy(g_sram,p,len);save_ram_sync_snapshot();return 1;
-}
-static int np_sram_active(void) { return save_ram_active(); }
-#endif
 #include "logical_input.h"
 #include "recomp_net/recomp_net.h"
 #include "recomp_net/lobby_client.h"
@@ -118,11 +108,7 @@ void nes_netplay_set_input_player(int player){if(player>=0&&g_np.cur_tick)return
 void nes_netplay_require_capabilities(int required){s_require_caps=required!=0;}
 void nes_netplay_require_player_count(int required){s_required_players=required;}
 static const char *core_contract(void) {
-#ifdef NESRECOMP_CYCLE_NET
     return nes_netplay_cycle_contract(cyc_ppu_implementation());
-#else
-    return "legacy-c1";
-#endif
 }
 static unsigned input_version(void){return s_bundled?3:2;}
 static int contract_get(char *out,int cap){return snprintf(out,cap,"%u:03ff:%s",input_version(),core_contract());}
@@ -134,9 +120,41 @@ static int seats_get(char *out,int cap){
     return n;
 }
 static int seats_apply(const char *v){char mine[32];seats_get(mine,sizeof mine);return !strcmp(v,mine);}
+#if NESRECOMP_ENABLE_MODS
+/* The mod set is part of the session's identity. Peers run the same build, so
+ * what can differ is the selection: "mods" is the SHA-256 of the committed
+ * effective set and every package it names (mod_runtime.h). The host offers
+ * its selection; the lobby has the guests adopt it for the session; a peer
+ * whose committed set still differs refuses the match before frame 0. */
+extern int nes_mod_runtime_committed_identity_c(char *out,uint32_t cap);
+extern int nes_mod_runtime_offer_identity_c(char *out,uint32_t cap);
+extern void nes_mod_runtime_end_temporary_c(void);
+static void np_set_error(const char *e);
+static int mods_get(char *out,int cap){
+    char id[80]="";nes_mod_runtime_committed_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_offer(char *out,int cap){
+    char id[80]="";nes_mod_runtime_offer_identity_c(id,sizeof id);
+    return snprintf(out,(size_t)cap,"%s",id[0]?id:"none");
+}
+static int mods_apply(const char *v){
+    char mine[80];mods_get(mine,sizeof mine);
+    if(!strcmp(v,mine))return 1;
+    fprintf(stderr,"nes_netplay: this peer's mods differ from the host's (host %.16s, here %.16s); "
+                   "match the host's mods in the lobby\n",v,mine);
+    np_set_error("mod_set_mismatch");
+    return 0;
+}
+static void mods_restore(void){nes_mod_runtime_end_temporary_c();}
+#endif
 void nes_netplay_register_input_contract(void){
     nes_netplay_session_register("input",contract_get,contract_apply,NULL);
     nes_netplay_session_register("seats",seats_get,seats_apply,NULL);
+#if NESRECOMP_ENABLE_MODS
+    nes_netplay_session_register("mods",mods_get,mods_apply,mods_restore);
+    nes_netplay_session_set_offer("mods",mods_offer);
+#endif
 }
 
 static NesNetplayConfig g_pending;
@@ -462,9 +480,6 @@ int nes_netplay_start(const NesNetplayConfig *cfg)
      * NES_NET_SRAM_SYNC=1 (how the transfer is exercised on SMB). */
     g_np.sram_needed = env_int("NES_NET_SRAM_SYNC", -1);
     if (g_np.local_slot != 0) {
-#ifndef NESRECOMP_CYCLE_NET
-        save_ram_set_sandbox("netplay");
-#endif
         g_np.guest_sandbox = 1;
     }
 
@@ -526,18 +541,12 @@ static void np_pump(void)
 static void put32(uint8_t *p,uint32_t v){for(int i=0;i<4;i++)p[i]=(uint8_t)(v>>(i*8));}
 static uint32_t get32(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static unsigned portable_profile(void) {
-#ifdef NESRECOMP_CYCLE_NET
     return nes_netplay_cycle_profile(cyc_ppu_implementation());
-#else
-    return NES_NET_PROFILE_LEGACY_C;
-#endif
 }
 static unsigned available_profiles(void) {
     unsigned base=portable_profile();
-#ifdef NESRECOMP_CYCLE_NET
     if(cyc_apu_operation_available())base|=nes_netplay_apu_profile(base);
     if(cyc_native_wait_available())base|=NES_NET_CAP_NATIVE_WAIT;
-#endif
     return base;
 }
 static void make_caps(uint8_t out[96]) {
@@ -554,13 +563,9 @@ static void make_caps(uint8_t out[96]) {
 #endif
     features=(SDL_HasSSE2()?1u:0u)|(SDL_HasSSE3()?2u:0u)|(SDL_HasSSE41()?4u:0u)|
         (SDL_HasSSE42()?8u:0u)|(SDL_HasAVX()?16u:0u)|(SDL_HasAVX2()?32u:0u)|(SDL_HasNEON()?64u:0u);
-#ifdef NESRECOMP_CYCLE_NET
     backend=1u|(cyc_native_prg_hash?2u:0u);
     if(nes_netplay_apu_profile(portable_profile())&&cyc_apu_operation_available())backend|=8u;
     if(cyc_native_wait_available())backend|=16u;
-#else
-    backend=4u;
-#endif
     put32(out+8,arch);put32(out+12,features);put32(out+16,backend);put32(out+20,available_profiles());
     put32(out+24,1u|((uint32_t)g_np.local_players<<8));put32(out+28,(uint32_t)SDL_GetCPUCount());
     memcpy(out+32,nes_netplay_identity_build_sha256(),32);
@@ -633,13 +638,16 @@ static int bootstrap_apply(const uint8_t *p,size_t n) {
     if(len<=0||len>=sizeof g_np.session_text||strcmp(g_np.session_text,(const char *)p+448))return 0;
 #if NESRECOMP_ENABLE_MODS
     extern const char *nes_mod_local_only_reason(void);
-    const char *local=nes_mod_local_only_reason();if(local){fprintf(stderr,"nes_netplay: local-only feature: %s\n",local);return 0;}
+    /* Never a refusal: registered local-only plugins were left out at the
+     * netplay commit (nes_mod_register_local_only_plugin); a request made
+     * during activation came after the set was agreed, so it stays on. */
+    const char *local=nes_mod_local_only_reason();
+    if(local)fprintf(stderr,"nes_netplay: '%s' asked for local play while activating; it stays on in this session "
+                            "(its plugin should call nes_mod_register_local_only_plugin to be left out online)\n",local);
 #endif
     if(storage_len&&!np_sram_load(p+448+config_len,storage_len))return 0;
-#ifdef NESRECOMP_CYCLE_NET
     if(!cyc_apu_operation_select((selected&~NES_NET_CAP_NATIVE_WAIT)==nes_netplay_apu_profile(portable_profile()))||
        !cyc_native_wait_select((selected&NES_NET_CAP_NATIVE_WAIT)!=0))return 0;
-#endif
     char identity[65];for(unsigned i=0;i<32;i++)snprintf(identity+2*i,3,"%02x",hash[i]);
     char final_ref[64];nes_netplay_session_reference(g_np.session_text,final_ref);
     fprintf(stderr,"NET_PROFILE_SEALED profile=%s revision=1 input=%u reference=%s exact_build=1 identity=%s\n",nes_netplay_profile_contract(selected),input_version(),final_ref,identity);
@@ -745,9 +753,6 @@ void nes_netplay_shutdown(void)
         g_np.session = NULL;
     }
     if(g_np.lobby_ice)rnet_lobby_set_match_active(0);
-#ifndef NESRECOMP_CYCLE_NET
-    if (g_np.guest_sandbox) save_ram_set_sandbox(NULL);
-#endif
     g_np.active=0;
     nes_netplay_session_restore();
     free(g_np.boot_blob);g_np.boot_blob=NULL;

@@ -64,7 +64,8 @@
  *     --frame-log-frames A:B  only frames A..B
  *     --frame-log-at WHEN  vblank (default: at the frame's end) or mesen (at
  *                          scanline 240 dot 0, where Mesen/nesref end a frame)
- *     --ring-out FILE      the always-on event ring (cyc_ring.h) at exit
+ *     --ring-out FILE      the event ring (cyc_ring.h) at exit; development
+ *                          builds only (a player build has no ring)
  *     --ring-frames A:B    only events of frames A..B
  *
  *   Famicom Disk System (<exe> <image.fds|.qd>, or no image for a program
@@ -150,10 +151,12 @@
  *     --uncapped           omit pacing; requires --exit-after, retains normal
  *                          rendering/audio synthesis and reports measured FPS
  *     --config FILE        the settings file (default <exe dir>/config.ini)
- *     --tcp PORT           the TCP debug server (cyc_tcp.h; also NESRECOMP_CYC_TCP,
+ *     --tcp PORT           development builds only: the TCP debug server
+ *                          (cyc_tcp.h; also NESRECOMP_CYC_TCP,
  *                          or debug.ini beside the executable: port 4370): input,
  *                          the Disk action, the menu, screenshots of the picture
  *                          and of the window, state, the event ring
+ *                          (development builds)
  *     --hidden             never show the window (with SDL_VIDEODRIVER=dummy,
  *                          nothing reaches a desktop); drive it over --tcp
  *
@@ -163,8 +166,9 @@
 #include "cyc_core.h"
 #include "cyc_host.h"
 #include "../../common/nes_cart.h"
-#include "cyc_png.h"
+#include "retro_presentation/png.h"
 #include "cyc_ring.h"
+#include "cyc_tcp.h"
 #include "cyc_trace.h"
 #include "../../common/nes_fds.h"
 #include "../../common/nes_fds_hle.h"
@@ -1058,7 +1062,7 @@ static void write_presentation(const char *base, long frame, uint64_t now_ms, bo
     char path[1024];
     if (numbered) numbered_path(path, sizeof(path), base, frame);
     else snprintf(path, sizeof(path), "%s", base);
-    if (!cyc_write_png(path, buf, w, h)) fprintf(stderr, "cannot write %s\n", path);
+    if (rp_png_write_argb(path, buf, w, h, w) != 0) fprintf(stderr, "cannot write %s\n", path);
 }
 
 /* ---- save states: the headless host's section (cyc_state.h) ----
@@ -1200,7 +1204,9 @@ static int host_main(int argc, char **argv) {
     long ring_first = 0, ring_last = -1, log_first = 0, log_last = -1;
     CycFdsOptions fds_opt;
     cyc_fds_default_options(&fds_opt);
+#if NESRECOMP_DEBUG_RINGS
     cyc_ring_dump_at_exit_from_env();
+#endif
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--spam") && i + 2 < argc) {
@@ -1273,7 +1279,14 @@ static int host_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mem-out") && i + 1 < argc) mem_out = argv[++i], headless = true;
 #ifndef CYC_ORACLE
         else if (!strcmp(argv[i], "--interp-only")) cyc_run_native = false;
-        else if (!strcmp(argv[i], "--ring-out") && i + 1 < argc) ring_out = argv[++i], headless = true;
+        else if (!strcmp(argv[i], "--ring-out") && i + 1 < argc) {
+#if NESRECOMP_DEBUG_RINGS
+            ring_out = argv[++i], headless = true;
+#else
+            fprintf(stderr, "--ring-out: this is a player build without the event ring; use a development build\n");
+            return 2;
+#endif
+        }
         else if (!strcmp(argv[i], "--frame-log") && i + 1 < argc) frame_log = argv[++i], headless = true;
         else if (!strcmp(argv[i], "--frame-log-at") && i + 1 < argc) {
             const char *v = argv[++i];
@@ -1358,8 +1371,17 @@ static int host_main(int argc, char **argv) {
             cyc_sdl_option("--mods-root",mods_root);
 #endif
         }
+        else if (!strcmp(argv[i], "--tcp") && i + 1 < argc) {
+#if NESRECOMP_DEBUG_TCP && defined(CYC_WITH_SDL)
+            cyc_sdl_option(argv[i], argv[i + 1]);
+            ++i;
+#else
+            fprintf(stderr, "--tcp: this build has no TCP debug server; use a development build\n");
+            return 2;
+#endif
+        }
         else if ((!strcmp(argv[i], "--virtual-pad") || !strcmp(argv[i], "--exit-after") ||
-                  !strcmp(argv[i], "--config") || !strcmp(argv[i], "--tcp")) && i + 1 < argc) {
+                  !strcmp(argv[i], "--config")) && i + 1 < argc) {
 #if defined(CYC_WITH_SDL)
             cyc_sdl_option(argv[i], argv[i + 1]);
 #endif
@@ -1462,7 +1484,10 @@ session_restart:
                         "       [--region ntsc|pal] (game default, or NES 2.0 header)\n"
                         "       [--extra-scanlines N] MMC1/UxROM/MMC3 CPU budget enhancement, 0..262 (0: stock)\n"
                         "       [--zapper-port N] [--zapper-input FILE] FRAME X Y TRIGGER schedule\n"
-                        "       window: [--pause-unfocused] [--tcp PORT] [--config FILE]\n"
+                        "       window: [--pause-unfocused] [--config FILE]\n"
+#if NESRECOMP_DEBUG_TCP && defined(CYC_WITH_SDL)
+                        "               [--tcp PORT]\n"
+#endif
                         "       [--present-out FILE [--present-every N] [--present-size WxH]]\n",
                 argv[0]);
 #ifndef CYC_ORACLE
@@ -1608,8 +1633,16 @@ session_restart:
         return 2;
     }
 #ifndef CYC_ORACLE
+#ifdef CYC_MULTI_PROGRAM
+    /* A multi-image build runs the program compiled from the loaded image,
+     * with that image's region (cyc_recomp.h CycNativeProgram). */
+    if (!fds && cyc_native_program_select(cyc_prg_hash()))
+        cyc_diagnostics_note("image %s: running its own compiled program", cyc_native_program->image);
+#endif
     int identity_region = region;
-#ifdef CYC_GAME_REGION
+#if defined(CYC_MULTI_PROGRAM)
+    if (identity_region < 0) identity_region = cyc_native_program->region;
+#elif defined(CYC_GAME_REGION)
     if (identity_region < 0) identity_region = CYC_GAME_REGION;
 #endif
     if (identity_region < 0) identity_region = cyc_cart_region();
@@ -1712,7 +1745,14 @@ session_restart:
      * checks. A headless run only initializes a catalog with --mods-root. */
     {
         char err[512];
-        if (!cyc_session_mods_start(rom_path, err, sizeof(err))) {
+        /* The match's configuration was taken from the lobby (or the
+         * environment) by cyc_net_prepare above; nes_netplay_pending() is
+         * already cleared here, so the prepared config is what says online. */
+        bool net_online = false;
+#ifdef NESRECOMP_NET
+        net_online = netcfg.enabled != 0;
+#endif
+        if (!cyc_session_mods_start(rom_path, net_online, err, sizeof(err))) {
             cyc_diagnostics_error("%s\n", err);
 #if defined(CYC_WITH_SDL)
             if (!headless) cyc_sdl_error_box("Mods", err);
@@ -1726,7 +1766,9 @@ session_restart:
 #endif
     cyc_set_console(console);
 #ifndef CYC_ORACLE
-#ifdef CYC_GAME_REGION
+#if defined(CYC_MULTI_PROGRAM)
+    if (region < 0) region = cyc_native_program->region;
+#elif defined(CYC_GAME_REGION)
     if (region < 0) region = CYC_GAME_REGION;
 #endif
     if (region < 0) region = cyc_cart_region();
@@ -1975,9 +2017,12 @@ session_restart:
         if (!replay_exact) cyc_host_disk_frame(emulated_ms(frame), frame);
         observe_frame = frame;
         double frame_start = wall_seconds();
+        uint64_t host_wait_ns = 0;
+        cyc_ring_host_frame_begin((uint64_t)(cyc_host_frame_seconds() * 1e9));
         if (!online && cheat_count) cyc_cheat_frame(frame);
         cyc_session_frame_begin();
         cyc_run_frame();
+        cyc_ring_host_machine_done();
         cyc_session_frame_end();
         fds_save_frame(frame + 1);
         if (cyc_is_fds() && cyc_fds_hle_loading()) {
@@ -1990,7 +2035,9 @@ session_restart:
             if (cyc_host_frame_unpaced()) next_frame = wall_seconds();
             else {
                 next_frame += cyc_host_frame_seconds();
+                uint64_t wait_start_ns = cyc_ring_host_clock_ns();
                 wait_until(next_frame);
+                host_wait_ns += cyc_ring_host_clock_ns() - wait_start_ns;
                 if (cyc_is_fds() && cyc_fds_hle_loading()) load_wall += wall_seconds() - frame_start;
             }
         }
@@ -2015,7 +2062,7 @@ session_restart:
         if(online)cyc_net_finish();
 #endif
 #ifndef CYC_ORACLE
-        if(replay){frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
+        if(replay){cyc_ring_host_frame_end(host_wait_ns,true);frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
 #endif
         if (state_out && frame == state_frame) {
             FILE *sf = fopen(state_out, "w");
@@ -2031,7 +2078,7 @@ session_restart:
         if (screenshot && shot_every > 0 && frame % shot_every == 0) {
             char path[1024];
             numbered_path(path, sizeof path, screenshot, frame);
-            if (!cyc_write_png(path, cyc_frame_argb(), 256, 240)) fprintf(stderr, "cannot write %s\n", path);
+            if (rp_png_write_argb(path, cyc_frame_argb(), 256, 240, 256) != 0) fprintf(stderr, "cannot write %s\n", path);
         }
         if (mem_out && frame == mem_frame) {
             FILE *mf = fopen(mem_out, "w");
@@ -2050,6 +2097,9 @@ session_restart:
             }
             printf("state: saved %s after frame %ld\n", s_state_saves[k].path, frame);
         }
+#endif
+#ifndef CYC_ORACLE
+        cyc_ring_host_frame_end(host_wait_ns,false);
 #endif
         frame++;
     }
@@ -2136,11 +2186,16 @@ session_restart:
                (unsigned long long)rs.pillarboxed, (unsigned long long)rs.native);
     }
     bool disk_ok = fds_save_flush(CYC_FDS_SAVE_EXIT);
-    if (cyc_is_fds())
-        printf("fds: side %d in the drive at exit, %u disk bytes written, %u disk save%s written%s%s, "
-               "%llu FDS events recorded\n", cyc_fds_side(), cyc_fds_disk_writes(), fds_save.saves,
+    if (cyc_is_fds()) {
+        char ring_note[64] = "";
+#if NESRECOMP_DEBUG_RINGS
+        snprintf(ring_note, sizeof(ring_note), ", %llu FDS events recorded", (unsigned long long)cyc_ring_total());
+#endif
+        printf("fds: side %d in the drive at exit, %u disk bytes written, %u disk save%s written%s%s%s\n",
+               cyc_fds_side(), cyc_fds_disk_writes(), fds_save.saves,
                fds_save.saves == 1 ? "" : "s", fds_save.path ? " to " : " (no --save-file: in memory only)",
-               fds_save.path ? fds_save.path : "", (unsigned long long)cyc_ring_total());
+               fds_save.path ? fds_save.path : "", ring_note);
+    }
     if (cyc_is_fds()) {
         CycFdsHleStatus st;
         cyc_fds_hle_status(&st);
@@ -2151,12 +2206,16 @@ session_restart:
                (double)load_frames * cyc_host_frame_seconds(), load_wall, realtime ? " (paced)" : " (unpaced)",
                wall_seconds() - run_start);
     }
+#if NESRECOMP_DEBUG_RINGS
     if (ring_out) {
         FILE *rf = fopen(ring_out, "w");
         if (!rf) { fprintf(stderr, "cannot write %s\n", ring_out); return 2; }
         cyc_ring_dump(rf, (uint32_t)ring_first, ring_last < 0 ? UINT32_MAX : (uint32_t)ring_last);
         fclose(rf);
     }
+#else
+    (void)ring_out; (void)ring_first; (void)ring_last;
+#endif
     if (frame_log_f) fclose(frame_log_f);
     if (cyc_run_miss) write_miss_log(miss_log);
     if (capture_log) {
@@ -2179,7 +2238,7 @@ session_restart:
     }
     if (hash_f) fclose(hash_f);
     if (trace_f) fclose(trace_f);
-    if (screenshot && !cyc_write_png(screenshot, cyc_frame_argb(), 256, 240))
+    if (screenshot && rp_png_write_argb(screenshot, cyc_frame_argb(), 256, 240, 256) != 0)
         fprintf(stderr, "cannot write %s\n", screenshot);
 #ifndef CYC_ORACLE
     if (present_out) write_presentation(present_out, frame - 1, emulated_ms(frame), false);

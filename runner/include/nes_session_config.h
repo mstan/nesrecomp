@@ -9,7 +9,8 @@
  * the host's text on every peer before boot (never persisting it), the
  * rollback driver's mod-set handshake confirms every peer runs the same text,
  * and the offline values come back when the session ends. Everything not
- * registered here is not allowed to differ: mods are cleared for a match.
+ * registered here is not allowed to differ; the mod set is the key "mods"
+ * (nes_netplay.c), the identity of what each peer committed.
  */
 #pragma once
 #ifdef __cplusplus
@@ -23,8 +24,8 @@ int  nes_netplay_session_has(const char *key);
 int  nes_netplay_session_register(const char *key, NesSessionGetFn get,
                                   NesSessionApplyFn apply,
                                   NesSessionRestoreFn restore);
-/* What the HOST proposes for a key (e.g. read from the offline mod
- * selection, since a match itself commits no mods); default = get. */
+/* What the HOST proposes for a key (e.g. read from the mod selection,
+ * before PLAY commits it); default = get. */
 int  nes_netplay_session_set_offer(const char *key, NesSessionGetFn offer);
 /* Game rule run after a whole text is applied (e.g. co-op excludes
  * widescreen). Deterministic: a function of the applied values only. */

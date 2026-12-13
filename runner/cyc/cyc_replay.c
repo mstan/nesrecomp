@@ -5,8 +5,10 @@
  * single-producer / single-consumer byte queue. One writer thread owns every
  * file. The queue never grows and the producer never waits: a full queue or a
  * failed write sets a sticky error, recording stops with a logged reason, and
- * the game runs on. Files, retention and eviction run in the writer, in the
- * order the producer queued them.
+ * the game runs on. The queue, the writer, segment numbering, retention and
+ * eviction are recomp-diagnostics-core's DiagnosticSession (session_c.h,
+ * streaming Hashed64 profile, stop on overflow); this module decides when a
+ * segment starts and writes its header and rows.
  *
  * Without SDL (headless-only builds) there is no thread to write with, so the
  * module compiles to hooks that do nothing.
@@ -63,6 +65,8 @@ void cyc_replay_suspend(const char *why) { (void)why; }
 void cyc_replay_shutdown(void) {}
 bool cyc_replay_active(void) { return false; }
 const char *cyc_replay_path(void) { return ""; }
+bool cyc_replay_report(const uint32_t *pixels, unsigned width, unsigned height, const char *text, char *out, size_t out_size)
+{ (void)pixels; (void)width; (void)height; (void)text; (void)out; (void)out_size; return false; }
 
 #else
 
@@ -83,62 +87,23 @@ const char *cyc_replay_path(void) { return ""; }
 #include "cyc_video.h"
 
 #ifdef _WIN32
-#include <direct.h>
 #include <process.h>
-#include <windows.h>
 #define replay_pid() ((long)_getpid())
-/* Paths are UTF-8 (SDL's base path, the environment); the C runtime's narrow
- * calls would use the ANSI code page and fail on a user name with other letters. */
-static wchar_t *u8w(const char *s)
-{
-    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-    wchar_t *w = n > 0 ? (wchar_t *)malloc((size_t)n * sizeof(wchar_t)) : NULL;
-    if (w && !MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n)) { free(w); w = NULL; }
-    return w;
-}
-static FILE *u_fopen(const char *path, const char *mode)
-{
-    wchar_t *w = u8w(path), m[8] = { 0 };
-    for (size_t i = 0; mode[i] && i < 7; ++i) m[i] = (wchar_t)mode[i];
-    FILE *f = w ? _wfopen(w, m) : NULL;
-    free(w);
-    return f;
-}
-static int u_remove(const char *path)
-{
-    wchar_t *w = u8w(path);
-    int r = w ? _wremove(w) : -1;
-    free(w);
-    return r;
-}
-static int u_mkdir(const char *path)
-{
-    wchar_t *w = u8w(path);
-    int r = w ? _wmkdir(w) : -1;
-    free(w);
-    return r;
-}
 #else
-#include <sys/stat.h>
 #include <unistd.h>
 #define replay_pid() ((long)getpid())
-#define u_fopen fopen
-#define u_remove remove
-#define u_mkdir(p) mkdir(p, 0755)
 #endif
 
 /* ------------------------------------------------------------------------- */
-/* The bounded writer                                                        */
+/* The session: recomp-diagnostics-core's DiagnosticSession (session_c.h)     */
 /* ------------------------------------------------------------------------- */
 
-#include "recomp_diagnostics/replay_c.h"
-
-typedef struct {
-    char path[1280], config[1280], mods[1280];
-    char header[6144];
-} BeginPayload;
-
-static const char *w_error(RecompReplayWriter *w) { return recomp_replay_error(w); }
+/* Numbered segments <dir>/<stem>-NNNNNN.cycreplay with their .state file and
+ * sidecars, retention by count and checkpoint bytes, eviction of the oldest,
+ * the bounded writer thread and stop-on-overflow all belong to the shared
+ * session (streaming Hashed64 profile). This module decides when a segment
+ * starts and what its header and rows say. */
+#include "recomp_diagnostics/session_c.h"
 
 /* ------------------------------------------------------------------------- */
 /* The recorder                                                              */
@@ -154,25 +119,23 @@ static const char *const WHY_NAME[] = { "", "start", "segment length", "frames s
 
 static struct {
     bool enabled, failed, started, suspended, mod_paused;   /* enabled: armed (not forced off by the environment) */
-    RecompReplayWriter *writer;
-    char stem[1300], dir[1100], title[64], path[1400];
-    unsigned segment, oldest, rows;
+    RecompDiagSession *session;
+    char stem[1300], name[200], dir[1100], title[64], path[1400];
+    unsigned oldest_seen;              /* the oldest segment not yet reported evicted */
     unsigned segment_frames;
     size_t limit;
-    size_t history_bytes, sizes[CYC_REPLAY_SEGMENTS];
     bool recording;
     uint32_t next_frame;
     uint64_t last_cycles;
     uint32_t seen_loads, seen_hle, seen_mods, seen_policy, policy;
     int seen_mode, seen_width, seen_draw_w, seen_draw_h;
-    bool zapper_valid;
+    bool zapper_valid, first_row;   /* first_row: the segment's first input row comes next */
     int zapx, zapy, zaptrig;
     char *ev;
     size_t ev_len;
     bool ev_overflow;
     bool pending_hash;
     uint32_t pending_frame;
-    bool announced;
     /* what recording costs the emulation thread (reported at exit) */
     uint64_t t_begin, t_end, t_open, t_open_worst;
     uint64_t frames, opens;
@@ -181,6 +144,8 @@ static struct {
 bool cyc_replay_active(void) { return S.recording && !S.failed && !S.suspended && !S.mod_paused; }
 const char *cyc_replay_path(void) { return S.recording ? S.path : ""; }
 void cyc_replay_set_policy(uint32_t digest) { S.policy = digest; }
+
+static unsigned segment_number(void) { return S.session ? recomp_diag_session_segment(S.session) : 0; }
 
 static void ring_event(unsigned code, uint32_t value, uint32_t frame)
 {
@@ -195,20 +160,29 @@ static void stop_recording(const char *why)
     fprintf(stderr, "[replay] recording stopped: %s\n", why ? why : "unknown error");
     fflush(stderr);
     cyc_diagnostics_error("[replay] recording stopped: %s\n", why ? why : "unknown error");
-    ring_event(CYC_REPLAY_EV_FAILED, S.segment, cyc_ring_frame);
+    ring_event(CYC_REPLAY_EV_FAILED, segment_number(), cyc_ring_frame);
 }
 
 static bool check_writer(void)
 {
-    const char *e = w_error(S.writer);
-    if (e) stop_recording(e);
+    if (!recomp_diag_session_recording(S.session)) {
+        const char *e = recomp_diag_session_error(S.session);
+        stop_recording(e ? e : "the replay session stopped");
+    }
     return !S.failed;
 }
 
-static bool line(const char *text, size_t n)
+static bool line(const char *text)
 {
-    (void)n; /* Callers terminate each formatted row batch, including S.ev. */
-    return recomp_replay_line(S.writer, text);
+    return recomp_diag_session_line(S.session, text);
+}
+
+/* The session evicts the oldest segments as new ones and their checkpoints
+ * arrive; report each one it removed to the event ring. */
+static void note_evictions(void)
+{
+    unsigned oldest = recomp_diag_session_oldest_segment(S.session);
+    for (; S.oldest_seen < oldest; ++S.oldest_seen) ring_event(CYC_REPLAY_EV_EVICT, S.oldest_seen, cyc_ring_frame);
 }
 
 /* ---- notes from the machine's callers ---- */
@@ -242,77 +216,30 @@ static void on_drive(char action, unsigned side)
 
 /* ---- where the files go ---- */
 
-static bool open_directory(const char *folder)
-{
-    u_mkdir(folder);
-    char probe[1300];
-    snprintf(probe, sizeof(probe), "%s/.cyc-replay-%ld", folder, replay_pid());
-    FILE *f = u_fopen(probe, "wb");
-    if (!f) return false;
-    fclose(f);
-    u_remove(probe);
-    return true;
-}
-
-/* An environment variable as UTF-8 (Windows keeps them in UTF-16). */
-static const char *env_utf8(const char *name, char *buf, size_t n)
-{
-#ifdef _WIN32
-    wchar_t *wname = u8w(name), wide[1300];
-    DWORD got = wname ? GetEnvironmentVariableW(wname, wide, 1300) : 0;
-    free(wname);
-    if (!got || got >= 1300 || !WideCharToMultiByte(CP_UTF8, 0, wide, -1, buf, (int)n, NULL, NULL)) return NULL;
-    return buf;
-#else
-    (void)buf; (void)n;
-    return getenv(name);
-#endif
-}
-
+/* A folder named by the environment, beside the executable, or the per-user
+ * one, whichever can be written first (UTF-8, absolute, forward slashes). */
 static bool choose_directory(char *out, size_t n)
 {
     char tmp[1300];
-    const char *e = env_utf8("NESRECOMP_REPLAY_DIR", tmp, sizeof(tmp));
-    if (e && *e) return snprintf(out, n, "%s", e) < (int)n && open_directory(out);
-    e = env_utf8("NESRECOMP_DIAGNOSTICS_DIR", tmp, sizeof(tmp));
-    if (e && *e && snprintf(out, n, "%s", e) < (int)n && open_directory(out)) return true;
+    if (recomp_diag_getenv("NESRECOMP_REPLAY_DIR", tmp, sizeof(tmp))) return recomp_diag_prepare_folder(tmp, out, n);
+    if (recomp_diag_getenv("NESRECOMP_DIAGNOSTICS_DIR", tmp, sizeof(tmp)) && recomp_diag_prepare_folder(tmp, out, n))
+        return true;
     char *base = SDL_GetBasePath();
     if (base) {
         size_t len = strlen(base);
         while (len && (base[len - 1] == '/' || base[len - 1] == '\\')) base[--len] = 0;
-        bool ok = snprintf(out, n, "%s/diagnostics", base) < (int)n && open_directory(out);
+        bool ok = snprintf(tmp, sizeof(tmp), "%s/diagnostics", base) < (int)sizeof(tmp) &&
+                  recomp_diag_prepare_folder(tmp, out, n);
         SDL_free(base);
         if (ok) return true;
     }
     char *pref = SDL_GetPrefPath("NESRecomp", "diagnostics");
     if (pref) {
-        size_t len = strlen(pref);
-        while (len && (pref[len - 1] == '/' || pref[len - 1] == '\\')) pref[--len] = 0;
-        bool ok = snprintf(out, n, "%s", pref) < (int)n && open_directory(out);
+        bool ok = recomp_diag_prepare_folder(pref, out, n);
         SDL_free(pref);
         if (ok) return true;
     }
     return false;
-}
-
-static void abspath(char *p, size_t n)
-{
-    /* The writer thread must not depend on the working directory. */
-    char full[1300];
-#ifdef _WIN32
-    wchar_t *w = u8w(p), wide[1300];
-    DWORD got = w ? GetFullPathNameW(w, 1300, wide, NULL) : 0;
-    free(w);
-    if (got && got < 1300 && WideCharToMultiByte(CP_UTF8, 0, wide, -1, full, (int)sizeof(full), NULL, NULL)) snprintf(p, n, "%s", full);
-#else
-    if (p[0] != '/' && getcwd(full, sizeof(full))) {
-        char joined[1400];
-        snprintf(joined, sizeof(joined), "%s/%s", full, p);
-        snprintf(p, n, "%s", joined);
-    }
-#endif
-    for (char *c = p; *c; ++c)
-        if (*c == '\\') *c = '/';
 }
 
 static char s_config_path[1100];
@@ -358,7 +285,7 @@ bool cyc_replay_init(const char *title)
     return start_recorder();
 }
 
-/* The folder, the writer thread and the session stem: once, when recording first starts. */
+/* The folder, the session (and its writer thread) and the stem: once, when recording first starts. */
 static bool start_recorder(void)
 {
     if (!choose_directory(S.dir, sizeof(S.dir))) {
@@ -367,21 +294,29 @@ static bool start_recorder(void)
         S.enabled = false;
         return false;
     }
-    abspath(S.dir, sizeof(S.dir));
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
     char stamp[32];
     if (!tm || !strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", tm)) strcpy(stamp, "session");
-    snprintf(S.stem, sizeof(S.stem), "%s/%s-replay-%s-%ld", S.dir, S.title, stamp, replay_pid());
+    snprintf(S.name, sizeof(S.name), "%s-replay-%s-%ld", S.title, stamp, replay_pid());
+    snprintf(S.stem, sizeof(S.stem), "%s/%s", S.dir, S.name);
+    RecompDiagSessionOptions o;
+    recomp_diag_session_streaming_profile(&o, S.dir, S.name);
+    o.extension = ".cycreplay";
+    o.segment_frames = S.segment_frames;
+    o.history_segments = CYC_REPLAY_SEGMENTS;
+    o.history_bytes = S.limit;
+    o.queue_bytes = CYC_REPLAY_QUEUE_BYTES;
     S.ev = (char *)malloc(EV_CAP + 1);
-    RecompReplayWriter *w = recomp_replay_create_profile(RECOMP_REPLAY_HASHED64, CYC_REPLAY_QUEUE_BYTES);
-    if (!S.ev || !w) {
-        free(S.ev); recomp_replay_destroy(w); S.ev = NULL; S.enabled = false;
-        cyc_diagnostics_error("[replay] could not create the bounded replay writer");
+    RecompDiagSession *session = recomp_diag_session_create(&o);
+    if (!S.ev || !session || !recomp_diag_session_recording(session)) {
+        const char *why = session ? recomp_diag_session_error(session) : "out of memory";
+        cyc_diagnostics_error("[replay] could not start the replay session: %s", why ? why : "unknown error");
+        free(S.ev); recomp_diag_session_destroy(session); S.ev = NULL; S.enabled = false;
         return false;
     }
-    S.writer = w;
-    S.oldest = 1;
+    S.session = session;
+    S.oldest_seen = 1;
     S.seen_loads = cyc_state_load_count;
     S.seen_hle = cyc_host_settings_revision;
     S.seen_mods = cyc_session_mods_revision;
@@ -391,7 +326,7 @@ static bool start_recorder(void)
     S.started = true;
     char msg[1500];
     snprintf(msg, sizeof(msg), "[replay] recording to %s-NNNNNN.cycreplay (background writer; one hour or %u MiB of checkpoints; "
-             "attach every segment and sidecar)", S.stem, (unsigned)(S.limit >> 20));
+             "attach every segment and sidecar, or ask for one bug-report file: TCP replay_report)", S.stem, (unsigned)(S.limit >> 20));
     printf("%s\n", msg);
     fflush(stdout);
     cyc_diagnostics_note("%s", msg);
@@ -400,31 +335,9 @@ static bool start_recorder(void)
 
 /* ---- segments ---- */
 
-static void remove_segment_files(unsigned n)
-{
-    static const char *const SUFFIX[] = { "", ".state", ".config.ini", ".mods.toml" };
-    for (unsigned i = 0; i < 4; ++i) {
-        char p[1500];
-        snprintf(p, sizeof(p), "%s-%06u.cycreplay%s", S.stem, n, SUFFIX[i]);
-        recomp_replay_remove(S.writer, p);
-    }
-}
-
-static bool evict_oldest(void)
-{
-    if (S.oldest >= S.segment) return false;
-    remove_segment_files(S.oldest);
-    unsigned slot = S.oldest % CYC_REPLAY_SEGMENTS;
-    S.history_bytes -= S.sizes[slot];
-    S.sizes[slot] = 0;
-    ring_event(CYC_REPLAY_EV_EVICT, S.oldest, cyc_ring_frame);
-    ++S.oldest;
-    return check_writer();
-}
-
 static void end_segment(void)
 {
-    if (S.recording) recomp_replay_end(S.writer);
+    if (S.recording) recomp_diag_session_end(S.session);
     S.recording = false;
 }
 
@@ -456,7 +369,7 @@ static bool open_segment(unsigned why, uint32_t frame)
 static bool open_segment_impl(unsigned why, uint32_t frame)
 {
     end_segment();
-    if (S.segment) ring_event(why == WHY_CAP ? CYC_REPLAY_EV_CLOSE : CYC_REPLAY_EV_DISCONT, S.segment, frame);
+    if (segment_number()) ring_event(why == WHY_CAP ? CYC_REPLAY_EV_CLOSE : CYC_REPLAY_EV_DISCONT, segment_number(), frame);
     uint8_t *state = NULL;
     size_t len = 0;
     char err[200] = "";
@@ -471,28 +384,19 @@ static bool open_segment_impl(unsigned why, uint32_t frame)
         stop_recording("the machine checkpoint is larger than the bounded writer queue allows");
         return false;
     }
-    ++S.segment;
-    /* The new segment's checkpoint must fit; evict the oldest until it does. */
-    while ((S.segment - S.oldest >= CYC_REPLAY_SEGMENTS || S.history_bytes + len > S.limit) && S.oldest < S.segment)
-        if (!evict_oldest()) { free(state); return false; }
-    S.sizes[S.segment % CYC_REPLAY_SEGMENTS] = len;
-    S.history_bytes += len;
-    snprintf(S.path, sizeof(S.path), "%s-%06u.cycreplay", S.stem, S.segment);
-
-    BeginPayload *b = (BeginPayload *)calloc(1, sizeof(*b));
-    if (!b) { free(state); stop_recording("out of memory"); return false; }
-    snprintf(b->path, sizeof(b->path), "%s", S.path);
-    snprintf(b->config, sizeof(b->config), "%s", s_config_path[0] ? s_config_path : cyc_settings_default_path());
-    b->mods[0] = 0;
+    const unsigned segment = recomp_diag_session_next_segment(S.session);
+    char config[1280], mods[1280] = "";
+    snprintf(config, sizeof(config), "%s", s_config_path[0] ? s_config_path : cyc_settings_default_path());
     if (cyc_session_mods_enabled()) {
         char *base = SDL_GetBasePath();
-        if (base) { snprintf(b->mods, sizeof(b->mods), "%smods/state.toml", base); SDL_free(base); }
+        if (base) { snprintf(mods, sizeof(mods), "%smods/state.toml", base); SDL_free(base); }
     }
-    char *h = b->header;
-    size_t cap = sizeof(b->header), at = 0;
+    char *h = (char *)malloc(6144);
+    if (!h) { free(state); stop_recording("out of memory"); return false; }
+    size_t cap = 6144, at = 0;
 #define H(...) do { int w_ = snprintf(h + at, cap - at, __VA_ARGS__); if (w_ > 0 && (size_t)w_ < cap - at) at += (size_t)w_; } while (0)
     const NesFdsHlePlan *plan = cyc_is_fds() ? cyc_host_hle_plan() : NULL;
-    H("CYCREPLAY 2\nSEGMENT %u\nSESSION %s\nFIRST_FRAME %u\nWHY %s\n", S.segment, S.stem, frame,
+    H("CYCREPLAY 2\nSEGMENT %u\nSESSION %s\nFIRST_FRAME %u\nWHY %s\n", segment, S.stem, frame,
       WHY_NAME[why < sizeof(WHY_NAME) / sizeof(WHY_NAME[0]) ? why : 0]);
     H("PROGRAM %s prg=%08X cart=%08X\n", cyc_native_program_name ? cyc_native_program_name : "", cyc_native_prg_hash,
       cyc_native_cart_hash);
@@ -511,32 +415,30 @@ static bool open_segment_impl(unsigned why, uint32_t frame)
     H("%s", opts);
     H("BEGIN\n");
 #undef H
-    char config_dest[1500], mods_dest[1500];
-    snprintf(config_dest, sizeof(config_dest), "%s.config.ini", S.path);
-    snprintf(mods_dest, sizeof(mods_dest), "%s.mods.toml", S.path);
-    const RecompReplaySidecar copies[] = {
-        { b->config, config_dest }, { b->mods, mods_dest }
-    };
-    bool ok = recomp_replay_begin_with_sidecars(S.writer, S.path, b->header, copies, 2, NULL, 0);
-    free(b);
-    if (ok) ok = recomp_replay_snapshot_raw(S.writer, state, len);
+    /* copied beside the segment when present: <segment>.config.ini, <segment>.mods.toml */
+    const RecompReplaySidecar copies[] = { { config, ".config.ini" }, { mods, ".mods.toml" } };
+    bool ok = recomp_diag_session_begin(S.session, h, copies, 2, NULL, 0);
+    free(h);
+    if (ok) ok = recomp_diag_session_snapshot_raw(S.session, state, len);
     free(state);
-    if (!ok || !check_writer()) { if (!S.failed) stop_recording(w_error(S.writer) ? w_error(S.writer) : "queue refused a write"); return false; }
+    note_evictions();
+    if (!ok || !check_writer()) {
+        if (!S.failed) stop_recording("the replay session refused a write");
+        return false;
+    }
+    if (!recomp_diag_session_segment_path(S.session, S.path, sizeof(S.path))) S.path[0] = 0;
     S.recording = true;
     S.seen_mode = cyc_video_mode(); S.seen_width = cyc_video_width();
     S.seen_draw_w = draw_w; S.seen_draw_h = draw_h;
-    S.rows = 0;
     S.zapper_valid = false;
+    S.first_row = true;
     S.seen_loads = cyc_state_load_count;
     S.seen_hle = cyc_host_settings_revision;
     S.seen_mods = cyc_session_mods_revision;
     S.seen_policy = S.policy;
     S.ev_len = 0;                        /* everything before the checkpoint is in it */
     S.ev_overflow = false;
-    ring_event(CYC_REPLAY_EV_OPEN, S.segment, frame);
-    if (S.segment == 1 || why == WHY_RESUME) {
-        /* nothing more to say; the log line at start covers the first */
-    }
+    ring_event(CYC_REPLAY_EV_OPEN, segment, frame);
     return true;
 }
 
@@ -549,7 +451,7 @@ void cyc_replay_suspend(const char *why)
     snprintf(msg, sizeof(msg), "[replay] recording paused: %s (it resumes with a new segment afterwards)", why ? why : "unsupported mode");
     fprintf(stderr, "%s\n", msg);
     cyc_diagnostics_note("%s", msg);
-    ring_event(CYC_REPLAY_EV_SUSPEND, S.segment, cyc_ring_frame);
+    ring_event(CYC_REPLAY_EV_SUSPEND, segment_number(), cyc_ring_frame);
 }
 
 /* Mods turned Replay capture off: close the segment (the queue drains in order,
@@ -561,10 +463,10 @@ static void pause_for_mods(void)
     if (!S.started) return;
     end_segment();
     char msg[200];
-    snprintf(msg, sizeof(msg), "[replay] recording stopped (Mods: Replay capture disabled); segment %u closed", S.segment);
+    snprintf(msg, sizeof(msg), "[replay] recording stopped (Mods: Replay capture disabled); segment %u closed", segment_number());
     fprintf(stderr, "%s\n", msg);
     cyc_diagnostics_note("%s", msg);
-    ring_event(CYC_REPLAY_EV_SUSPEND, S.segment, cyc_ring_frame);
+    ring_event(CYC_REPLAY_EV_SUSPEND, segment_number(), cyc_ring_frame);
 }
 
 static void frame_begin_impl(const uint8_t phys[2], const uint8_t logical[4], const uint8_t final_pads[2])
@@ -580,15 +482,15 @@ static void frame_begin_impl(const uint8_t phys[2], const uint8_t logical[4], co
     uint32_t frame = cyc_ring_frame;
     if (S.mod_paused) {
         S.mod_paused = false;
-        why = S.segment ? WHY_RESUME : WHY_FIRST;     /* never recorded yet: the first segment is a start */
-        const char *what = S.segment ? "resumed" : "started";
+        why = segment_number() ? WHY_RESUME : WHY_FIRST;     /* never recorded yet: the first segment is a start */
+        const char *what = segment_number() ? "resumed" : "started";
         fprintf(stderr, "[replay] recording %s (Mods: Replay capture enabled)\n", what);
         cyc_diagnostics_note("[replay] recording %s (Mods: Replay capture enabled)", what);
     }
     if (S.suspended) { S.suspended = false; why = WHY_RESUME; }
     else if (why) { /* set above: Mods turned recording on */ }
     else if (!S.recording) why = WHY_FIRST;
-    else if (S.rows >= S.segment_frames) why = WHY_CAP;
+    else if (recomp_diag_session_needs_segment(S.session, 0, 0)) why = WHY_CAP;   /* segment_frames rows */
     else if (S.seen_loads != cyc_state_load_count) why = WHY_LOAD;
     else if (S.seen_hle != cyc_host_settings_revision || S.seen_mods != cyc_session_mods_revision ||
              S.seen_policy != S.policy || S.seen_mode != cyc_video_mode() ||
@@ -601,15 +503,16 @@ static void frame_begin_impl(const uint8_t phys[2], const uint8_t logical[4], co
         /* too many to log: the checkpoint is the honest way to carry them */
         if (!open_segment(WHY_SETTINGS, frame)) return;
     }
-    if (S.ev_len && !line(S.ev, S.ev_len)) { check_writer(); return; }
+    if (S.ev_len && !line(S.ev)) { check_writer(); return; }
     S.ev_len = 0;
-    zapper_line(buf, sizeof(buf), frame, S.rows == 0);
+    zapper_line(buf, sizeof(buf), frame, S.first_row);
     size_t n = strlen(buf);
     n += (size_t)snprintf(buf + n, sizeof(buf) - n, "E %u %08X %08X %08X %08X\n", frame,
         (unsigned)g_game_input[0], (unsigned)g_game_input[1], (unsigned)g_game_input[2], (unsigned)g_game_input[3]);
     n += (size_t)snprintf(buf + n, sizeof(buf) - n, "I %u %02X %02X %02X %02X %02X %02X %02X %02X\n", frame, phys[0], phys[1],
                           logical[0], logical[1], logical[2], logical[3], final_pads[0], final_pads[1]);
-    if (!line(buf, n)) { check_writer(); return; }
+    if (!line(buf)) { check_writer(); return; }
+    S.first_row = false;
     S.pending_hash = true;
     S.pending_frame = frame;
 }
@@ -624,8 +527,8 @@ static void frame_end_impl(void)
     int n = snprintf(buf, sizeof(buf), "H %u %016llX %016llX %04X %02X %02X %02X %02X %02X %llu\n", S.pending_frame,
                      (unsigned long long)cyc_mem_state_hash(), (unsigned long long)cyc_hw_state_hash(), s.pc, s.a, s.x, s.y,
                      s.s, s.p, (unsigned long long)cyc_cycle_count());
-    if (n <= 0 || !line(buf, (size_t)n)) { check_writer(); return; }
-    ++S.rows;
+    if (n <= 0 || !line(buf)) { check_writer(); return; }
+    recomp_diag_session_completed_frame(S.session);
     S.next_frame = S.pending_frame + 1;
     S.last_cycles = cyc_cycle_count();
 }
@@ -648,6 +551,19 @@ void cyc_replay_frame_end(void)
     if (recorded) ++S.frames;
 }
 
+bool cyc_replay_report(const uint32_t *pixels, unsigned width, unsigned height, const char *text,
+                       char *out, size_t out_size)
+{
+    if (!S.started || !S.session || !recomp_diag_session_recording(S.session)) return false;
+    uint8_t *state = NULL;
+    size_t len = 0;
+    char err[200] = "";
+    if (!cyc_state_save(&state, &len, err, sizeof(err))) len = 0;
+    bool ok = recomp_diag_session_report(S.session, state, len, pixels, width, height, text ? text : "", out, out_size);
+    free(state);
+    return ok;
+}
+
 void cyc_replay_shutdown(void)
 {
     if (!S.started) return;
@@ -655,16 +571,17 @@ void cyc_replay_shutdown(void)
     cyc_cheat_change_hook = NULL;
     cyc_fds_change_hook = NULL;
     end_segment();
-    RecompReplayWriter *w = S.writer;
-    S.writer = NULL;
-    if (w) {
-        const char *e = recomp_replay_destroy(w);
+    RecompDiagSession *session = S.session;
+    const unsigned segments = segment_number();
+    S.session = NULL;
+    if (session) {
+        const char *e = recomp_diag_session_destroy(session);
         double us = 1e6 / (double)SDL_GetPerformanceFrequency();
         char stats[512];
         snprintf(stats, sizeof(stats),
-                 "[replay] %llu frames in %llu segments; recording cost per frame: %.1f us total (begin %.1f, hashes %.1f; "
+                 "[replay] %llu frames in %llu segments (last %u); recording cost per frame: %.1f us total (begin %.1f, hashes %.1f; "
                  "checkpoints are %.1f of begin); %llu checkpoints, mean %.2f ms, worst %.2f ms",
-                 (unsigned long long)S.frames, (unsigned long long)S.opens,
+                 (unsigned long long)S.frames, (unsigned long long)S.opens, segments,
                  S.frames ? (double)(S.t_begin + S.t_end) * us / (double)S.frames : 0.0,
                  S.frames ? (double)S.t_begin * us / (double)S.frames : 0.0,
                  S.frames ? (double)S.t_end * us / (double)S.frames : 0.0,

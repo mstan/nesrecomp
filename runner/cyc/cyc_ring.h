@@ -1,10 +1,12 @@
 /*
- * cyc_ring.h - the machine's always-on event ring.
+ * cyc_ring.h - the machine's event ring, a debug tool.
  *
  * Devices whose behaviour a run needs to be explained after the fact (the FDS
  * RAM Adapter and drive first) record every event here from power-on, in
- * Release builds too. Nothing arms it: a probe joins late and queries the
- * window it wants by event index or by frame. The ring keeps the newest
+ * every development build (headless, developer surface, LLE reference, Debug,
+ * tests). Player builds do not have it (NESRECOMP_DEBUG_RINGS below). Nothing
+ * arms it: a probe joins late and queries the window it wants by event index
+ * or by frame. The ring keeps the newest
  * CYC_RING_CAPACITY events; older ones are evicted, and per-kind totals keep
  * counting from power-on, so an evicted window is visible as such rather than
  * silently missing.
@@ -14,12 +16,24 @@
  * an envelope's gain changes fold the same way within a frame.
  *
  * Host access: cyc_ring_dump() (cyc_host --ring-out FILE, --ring-frames A:B,
- * or NESRECOMP_CYC_RING_DUMP=FILE for any host, written at exit).
+ * or NESRECOMP_CYC_RING_DUMP=FILE for any host, written at exit; the TCP
+ * server's ring_dump).
+ *
+ * NESRECOMP_DEBUG_RINGS is an engine property decided per target by
+ * nesrecomp_add_cycle_game (runner/cyc/project.cmake): 1 in development
+ * builds, 0 in the windowed player program. With 0 the recording calls
+ * compile to nothing, the query and dump functions do not exist, and only the
+ * frame counter and the mute flag remain. Targets built outside that function
+ * (the engine's tests, the oracle) keep the ring.
  */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#ifndef NESRECOMP_DEBUG_RINGS
+#define NESRECOMP_DEBUG_RINGS 1
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -221,10 +235,23 @@ typedef struct {
 
 #define CYC_RING_CAPACITY (1u << 20)
 
-/* Frames completed; the scheduler (cyc_run.c) advances it. */
+/* Frames completed; the scheduler (cyc_run.c) advances it. Present in every
+ * build: it is the machine's frame count, not part of the ring. */
 extern uint32_t cyc_ring_frame;
 
+#if NESRECOMP_DEBUG_RINGS
 void cyc_ring_reset(void);
+/* Review-only host cost history, recorded without arming, using the same
+ * frame keys as device events. Simulation is the host interval around the
+ * session begin + machine frame; work also includes host audio/presentation
+ * and recording, excluding the explicitly measured pacing/present waits.
+ * Disk-active means motor on at frame begin, motor-on event, or byte event;
+ * inclusive active-frame work is an upper bound, never pure disk cost.
+ * The independent 16384-frame history survives a busy device event ring. */
+uint64_t cyc_ring_host_clock_ns(void);
+void cyc_ring_host_frame_begin(uint64_t period_ns);
+void cyc_ring_host_machine_done(void);
+void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay);
 /* Record an event at the current cycle. Reads fold into an identical
  * previous read, RAM_INTERP events into the previous one of the same chunk
  * and frame. */
@@ -246,6 +273,23 @@ const char *cyc_ring_kind_name(unsigned kind);
 void cyc_ring_dump(void *file, uint32_t first_frame, uint32_t last_frame);
 /* Install an atexit dump to $NESRECOMP_CYC_RING_DUMP if it is set. */
 void cyc_ring_dump_at_exit_from_env(void);
+#else
+/* A player build: nothing is recorded. */
+static inline void cyc_ring_reset(void) { cyc_ring_frame = 0; }
+static inline uint64_t cyc_ring_host_clock_ns(void) { return 0; }
+static inline void cyc_ring_host_frame_begin(uint64_t period_ns) { (void)period_ns; }
+static inline void cyc_ring_host_machine_done(void) {}
+static inline void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
+{ (void)wait_ns; (void)replay; }
+static inline void cyc_ring_push(CycRingKind kind, uint16_t addr, uint32_t value)
+{
+    (void)kind; (void)addr; (void)value;
+}
+static inline void cyc_ring_push_len(CycRingKind kind, uint16_t addr, uint32_t value, uint32_t length)
+{
+    (void)kind; (void)addr; (void)value; (void)length;
+}
+#endif
 
 #ifdef __cplusplus
 }

@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 /*
  * hw_machine.c - NESRecomp's NES machine around the CPU: the master clock,
  * hw.h (what the CPU sees of each cycle), the CPU memory map and open bus,
@@ -1307,6 +1310,33 @@ void cyc_hw_state_dump(void *file)
 }
 
 #if NESRECOMP_HEADROOM_COUNTERS
+/* Host-only sampling, shared by every existing C-only host. No timer is
+ * queried on the pristine image path. Platform clock headers stay at the end
+ * of this translation unit, away from the guest implementation. */
+static HrPrgGuardStats prg_guard_stats;
+static uint64_t prg_guard_now(void);
+uint64_t hr_prg_guard_begin(void)
+{
+    if ((++prg_guard_stats.calls & 255u) != 1u) return 0;
+    uint64_t now = prg_guard_now();
+    if (!now) ++prg_guard_stats.clock_errors;
+    return now;
+}
+bool hr_prg_guard_end(uint64_t started, bool matched, bool rechecked)
+{
+    prg_guard_stats.rechecks += rechecked;
+    prg_guard_stats.rejected += !matched;
+    if (started) {
+        uint64_t now = prg_guard_now();
+        if (now >= started) {
+            ++prg_guard_stats.samples;
+            prg_guard_stats.sample_ns += now - started;
+        } else ++prg_guard_stats.clock_errors;
+    }
+    return matched;
+}
+void hr_prg_guard_stats(HrPrgGuardStats *out) { if (out) *out = prg_guard_stats; }
+
 static const char *const hr_r_names[HR_R_N] = { "disabled", "int_pending", "observer", "tick_not_1", "board",
     "irq_line", "board_deadline", "nmi_edge", "nmi_input", "apu_oamdma", "apu_dmc", "apu_frameirq", "apu_other",
     "ppu_blank", "ppu_general", "ppu_unknown", "ppu_idle_end", "ppu_mmc3_a12", "ppu_line_249", "ppu_limit_nonzero", "region" };
@@ -1612,4 +1642,49 @@ void hr_start(void)
     hr_ctx_interval = hw_native_interval_cycles;
     hr_ctx_dma = hr_dma_cycles + hr_oam_native_cycles;
 }
+#endif
+
+/* Include platform headers after all guest code so Windows macros cannot
+ * alter generated instruction or hardware identifiers. */
+#if NESRECOMP_HEADROOM_COUNTERS
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+const char *hr_prg_guard_clock(void) { return "host-monotonic-nanoseconds"; }
+static uint64_t prg_guard_now(void)
+{
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if ((!frequency.QuadPart && !QueryPerformanceFrequency(&frequency)) || frequency.QuadPart <= 0 ||
+        !QueryPerformanceCounter(&counter) || counter.QuadPart < 0) return 0;
+    uint64_t ticks = (uint64_t)counter.QuadPart, rate = (uint64_t)frequency.QuadPart;
+    return (ticks / rate) * UINT64_C(1000000000) + (ticks % rate) * UINT64_C(1000000000) / rate;
+}
+#else
+#include <time.h>
+const char *hr_prg_guard_clock(void)
+{
+#ifdef CLOCK_MONOTONIC
+    return "host-monotonic-nanoseconds";
+#else
+    return "host-utc-nanoseconds";
+#endif
+}
+static uint64_t prg_guard_now(void)
+{
+    struct timespec t;
+#ifdef CLOCK_MONOTONIC
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
+#else
+    if (timespec_get(&t, TIME_UTC) != TIME_UTC) return 0;
+#endif
+    if (t.tv_sec < 0) return 0;
+    return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
+}
+#endif
 #endif

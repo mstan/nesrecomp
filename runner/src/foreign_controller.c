@@ -284,6 +284,14 @@ void nes_foreign_sweep(double x, double y,
 /* Always-on trace ring                                                    */
 /* ---------------------------------------------------------------------- */
 
+/* A debug tool: development builds keep it, the player program does not
+ * (runner/cyc/cyc.cmake NESRECOMP_DEBUG_RINGS, set per target by
+ * nesrecomp_add_cycle_game; other targets, such as the controller harnesses,
+ * keep it). */
+#ifndef NESRECOMP_DEBUG_RINGS
+#define NESRECOMP_DEBUG_RINGS 1
+#endif
+#if NESRECOMP_DEBUG_RINGS
 /* ~16k ticks is ~4.5 minutes of 60Hz play retained at ~1.8MB. Eviction keeps
  * it bounded; targeted dumps pull the requested slice. */
 #define FTRING_N 16384
@@ -378,6 +386,17 @@ void nes_foreign_trace_init_dump(void) {
     const char *e = getenv("NESRECOMP_FTRING_DUMP");
     if (e && *e) { s_ftring_dump_path = e; atexit(ftring_dump_atexit); }
 }
+#else
+/* A player build records no movement history: the history is empty. */
+void nes_foreign_trace_push(const ForeignTraceEntry *entry) { (void)entry; }
+void nes_foreign_trace_note_native(int32_t native_x, int32_t native_y) { (void)native_x; (void)native_y; }
+void nes_foreign_trace_note_reseed(void) {}
+void nes_foreign_trace_note_flags(uint32_t flags) { (void)flags; }
+int nes_foreign_trace_count(void) { return 0; }
+int nes_foreign_trace_last(int n, ForeignTraceEntry *dst) { (void)n; (void)dst; return 0; }
+int nes_foreign_trace_write_csv(const char *path) { (void)path; return 0; }
+void nes_foreign_trace_init_dump(void) {}
+#endif
 
 /* ---------------------------------------------------------------------- */
 /* Per-tick driver                                                         */
@@ -447,6 +466,7 @@ void nes_foreign_resolve(const ForeignCollisionResult *hit) {
         bounded.action_feedback.count = FOREIGN_ACTION_FEEDBACK_CAPACITY;
     if (s_active && s_active->resolve) s_active->resolve(&s_state, &bounded);
 
+#if NESRECOMP_DEBUG_RINGS
     if (s_ftring_head == 0) return;
     ForeignTraceEntry *e = &s_ftring[(s_ftring_head - 1) % FTRING_N];
     e->resolved_dx     = bounded.actual_dx;
@@ -465,4 +485,5 @@ void nes_foreign_resolve(const ForeignCollisionResult *hit) {
     e->y  = s_state.y;
     e->vx = s_state.vx;
     e->vy = s_state.vy;
+#endif
 }

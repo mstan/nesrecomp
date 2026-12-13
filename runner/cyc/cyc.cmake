@@ -20,6 +20,26 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesSharedRuntime.cmake")
 
 set(NESRECOMP_CYC_DIR ${CMAKE_CURRENT_LIST_DIR})
 include("${NESRECOMP_CYC_DIR}/../recomp_net.cmake")
+
+# The engine path, an engine property (a title never sets it):
+#   hle (default) the native path: the native picture service (NESRECOMP_PPU_IMPL
+#                 NATIVE), the native APU operation and native wait operations;
+#   lle           the one named reference build: the LLE PPU dot machine, the
+#                 per-cycle APU executor and every wait iteration executed as
+#                 instructions. Use its own build tree; it is never packaged
+#                 (tools/package_cycle_windows.ps1).
+# The three switches below stay individually settable for engine work in an
+# hle tree; lle sets all three to their reference values.
+set(NESRECOMP_ENGINE_PATH "hle" CACHE STRING "hle: native path (default); lle: the reference build")
+set_property(CACHE NESRECOMP_ENGINE_PATH PROPERTY STRINGS hle lle)
+if(NESRECOMP_ENGINE_PATH STREQUAL "lle")
+    set(NESRECOMP_PPU_IMPL "LLE" CACHE STRING "Cycle PPU implementation" FORCE)
+    set(NESRECOMP_APU_OPERATION OFF CACHE BOOL "Native timestamped APU operation" FORCE)
+    set(NESRECOMP_NATIVE_WAIT_LOOPS OFF CACHE BOOL "Native CPU wait operations" FORCE)
+elseif(NOT NESRECOMP_ENGINE_PATH STREQUAL "hle")
+    message(FATAL_ERROR "NESRECOMP_ENGINE_PATH must be hle or lle (got '${NESRECOMP_ENGINE_PATH}')")
+endif()
+message(STATUS "nesrecomp: engine path ${NESRECOMP_ENGINE_PATH}")
 include(${NESRECOMP_CYC_DIR}/ppu_implementation.cmake)
 
 # The native timestamped APU operation is the default for every title and
@@ -90,7 +110,6 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_diagnostics.c
     ${NESRECOMP_CYC_DIR}/cyc_path_report.c
     ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
-    ${NESRECOMP_CYC_DIR}/cyc_png.c
     ${NESRECOMP_CYC_DIR}/cyc_overlay.c
     # Game additions (cyc_host_extras.h, cyc_session.h), mod hook sites
     # (cyc_hooks.h), the machine as mods see it (cyc_mod.h), save states
@@ -104,6 +123,8 @@ set(NESRECOMP_CYC_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_state.c
     ${NESRECOMP_CYC_DIR}/cyc_video.c
     ${NESRECOMP_CYC_DIR}/cyc_render.c
+    ${NESRECOMP_CYC_DIR}/cyc_widescreen.c
+    ${NESRECOMP_CYC_DIR}/cyc_interpolation.c
     # The trusted-plugin registries (runner/include/mod_function_hooks.h,
     # mod_savestate.h): dependency-free C, linked whether or not a game has mods.
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c
@@ -117,11 +138,13 @@ endif()
 set(NESRECOMP_CYC_INCLUDE_DIRS ${NESRECOMP_CYC_DIR} ${NESRECOMP_CYC_DIR}/../include ${NESRECOMP_DISK_INCLUDE_DIRS})
 # The scheduler and what it runs besides the machine (hook sites, isolated
 # mod calls and the snapshot they are undone with), for tests that link the
-# machine without a host.
+# machine without a host. cyc_host_extras_host_free.c answers the hook sites'
+# host-extras query there (never listed with NESRECOMP_CYC_SOURCES).
 set(NESRECOMP_CYC_SCHEDULER_SOURCES
     ${NESRECOMP_CYC_DIR}/cyc_run.c
     ${NESRECOMP_CYC_DIR}/cyc_ramview.c
     ${NESRECOMP_CYC_DIR}/cyc_hooks.c
+    ${NESRECOMP_CYC_DIR}/cyc_host_extras_host_free.c
     ${NESRECOMP_CYC_DIR}/cyc_mod.c
     ${NESRECOMP_CYC_DIR}/cyc_state.c
     ${NESRECOMP_CYC_DIR}/../src/mod_function_hooks.c
@@ -135,6 +158,45 @@ option(NESRECOMP_DEV_UI "Window developer surface: FDS drive bar, dev keys (F1-F
 set(NESRECOMP_BUILD_INPUT_PATHS "AUTO" CACHE STRING
     "Compile the build machine's input paths in as defaults (AUTO: headless targets only)")
 set_property(CACHE NESRECOMP_BUILD_INPUT_PATHS PROPERTY STRINGS AUTO ON OFF)
+# The debug rings (the machine's event ring, cyc_ring.h, and the foreign
+# movement controllers' trace ring, foreign_controller.h) are a debug tool:
+# development builds record them, the player program does not. AUTO (default) decides per target in
+# nesrecomp_add_cycle_game: on for a headless target, a target with the
+# developer surface (NESRECOMP_DEV_UI or DEV_UI), the LLE reference build and
+# the Debug configuration; off for the windowed player program. ON or OFF
+# forces it for every target (the packager refuses a windowed ON build).
+set(NESRECOMP_DEBUG_RINGS "AUTO" CACHE STRING
+    "Debug rings (cyc_ring.h, foreign_controller.h): AUTO (development builds only), ON or OFF")
+set_property(CACHE NESRECOMP_DEBUG_RINGS PROPERTY STRINGS AUTO ON OFF)
+if(NOT NESRECOMP_DEBUG_RINGS MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "NESRECOMP_DEBUG_RINGS must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_RINGS}')")
+endif()
+# The loopback debug server follows the same development-only policy. In a
+# player build it has no transport, commands or activation path.
+set(NESRECOMP_DEBUG_TCP "AUTO" CACHE STRING
+    "TCP debug server: AUTO (development builds only), ON or OFF")
+set_property(CACHE NESRECOMP_DEBUG_TCP PROPERTY STRINGS AUTO ON OFF)
+if(NOT NESRECOMP_DEBUG_TCP MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "NESRECOMP_DEBUG_TCP must be AUTO, ON or OFF (got '${NESRECOMP_DEBUG_TCP}')")
+endif()
+
+# Keep the debug facilities' AUTO policy identical, including multi-config
+# builds. The resolved target property is also available to packaging tools.
+function(_nesrecomp_cyc_debug_setting target setting)
+    get_target_property(_windowed ${target} NESRECOMP_CYC_SDL)
+    get_target_property(_dev_ui ${target} NESRECOMP_CYC_DEV_UI)
+    if("${${setting}}" STREQUAL "ON")
+        set(_enabled 1)
+    elseif("${${setting}}" STREQUAL "OFF")
+        set(_enabled 0)
+    elseif(NOT _windowed OR _dev_ui OR NESRECOMP_ENGINE_PATH STREQUAL "lle")
+        set(_enabled 1)
+    else()
+        set(_enabled "$<IF:$<CONFIG:Debug>,1,0>")
+    endif()
+    target_compile_definitions(${target} PRIVATE "${setting}=${_enabled}")
+    set_property(TARGET ${target} PROPERTY ${setting} "${_enabled}")
+endfunction()
 set(NESRECOMP_SHADER_PRESET_DIR "" CACHE PATH "Shared GLSL presets to stage under assets/shaders")
 set(NESRECOMP_CYC_LIBRARIES "")
 if(UNIX)
@@ -152,7 +214,6 @@ function(nesrecomp_cyc_add_oracle target)
         ${NESRECOMP_CYC_DIR}/cyc_trace.c
         ${NESRECOMP_CYC_DIR}/cyc_host.c
         ${NESRECOMP_CYC_DIR}/cyc_accuracycoin.c
-        ${NESRECOMP_CYC_DIR}/cyc_png.c
     )
     target_compile_definitions(${target} PRIVATE CYC_ORACLE)
     target_include_directories(${target} PRIVATE ${NESRECOMP_CYC_DIR})
@@ -168,8 +229,9 @@ endfunction()
 set(NESRECOMP_CYC_HELPER_TEST_SOURCES ${NESRECOMP_CYC_DIR}/cyc_helper_test.c)
 
 # Adds the SDL2 window and audio (cyc_sdl.c), its input actions and bindings
-# (cyc_input.c), settings (cyc_settings.c, config.ini) and TCP debug server
-# (cyc_tcp.c) to a host executable if SDL2 is found. Without it the executable
+# (cyc_input.c), settings (cyc_settings.c, config.ini) and development-only
+# TCP debug server (cyc_tcp.c, NESRECOMP_DEBUG_TCP) to
+# a host executable if SDL2 is found. Without it the executable
 # is headless only. DEV_UI / NO_DEV_UI override NESRECOMP_DEV_UI for this target. A game's own
 # host extras (cyc_host_extras.h) replace the default cyc_host_extras_none.c
 # provides (it is in NESRECOMP_CYC_SOURCES and gives way to a definition).
@@ -193,18 +255,23 @@ function(nesrecomp_cyc_enable_sdl target)
         return()
     endif()
     target_sources(${target} PRIVATE ${NESRECOMP_CYC_DIR}/cyc_sdl.c ${NESRECOMP_CYC_DIR}/cyc_input.c
-        ${NESRECOMP_CYC_DIR}/cyc_settings.c ${NESRECOMP_CYC_DIR}/cyc_tcp.c
+        ${NESRECOMP_CYC_DIR}/cyc_settings.c
         ${NESRECOMP_CYC_DIR}/cyc_chat.c ${NESRECOMP_CYC_DIR}/cyc_affinity.c
-        ${NESRECOMP_CYC_DIR}/cyc_shader.c)
+        ${NESRECOMP_CYC_DIR}/cyc_shader.c
+        "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/src/sdl2.c")
     target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
-    if(WIN32)
-        target_link_libraries(${target} PRIVATE ws2_32)
-    endif()
     target_compile_definitions(${target} PRIVATE CYC_WITH_SDL)
     if((NESRECOMP_DEV_UI OR SDLOPT_DEV_UI) AND NOT SDLOPT_NO_DEV_UI)
         target_compile_definitions(${target} PRIVATE CYC_DEV_UI)
+        set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_DEV_UI TRUE)
     endif()
     set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_SDL TRUE)
+    _nesrecomp_cyc_debug_setting(${target} NESRECOMP_DEBUG_TCP)
+    get_target_property(_nes_tcp ${target} NESRECOMP_DEBUG_TCP)
+    target_sources(${target} PRIVATE "$<$<BOOL:${_nes_tcp}>:${NESRECOMP_CYC_DIR}/cyc_tcp.c>")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE "$<$<BOOL:${_nes_tcp}>:ws2_32>")
+    endif()
     target_link_libraries(${target} PRIVATE SDL2::SDL2)
     if(NESRECOMP_SHADER_PRESET_DIR AND NOT (ANDROID OR EMSCRIPTEN))
         if(NOT IS_DIRECTORY "${NESRECOMP_SHADER_PRESET_DIR}")
@@ -262,7 +329,12 @@ endfunction()
 # plugin it names ("nesrecomp.replay-capture") is in the shared cyc_replay.c.
 # Called by nesrecomp_add_cycle_game for every title with the mod runtime.
 function(nesrecomp_cyc_stage_replay_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.developer.replay/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -275,11 +347,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"replay-capture\"
 name = \"Replay capture\"
 description = \"Records the last hour of play (inputs and checkpoints, no ROM) in the diagnostics folder beside the program. To report a bug, quit the game, then zip the newest <game>-replay-* files there together with the session .log. Turn off to stop recording; it takes effect at once.\"
@@ -292,11 +360,89 @@ id = \"nesrecomp.replay-capture\"
 ")
 endfunction()
 
+# The engine's Widescreen mod (cyc_widescreen.h) for a title that passes
+# WIDESCREEN: on by default, Aspect = Fit to screen (default), 16:9, 21:9,
+# 32:9; off is 4:3. A title's own extra choices come from options_file
+# ([[option]] blocks for feature "widescreen"), appended as they are.
+function(nesrecomp_cyc_stage_interpolation_package target game_id rom_crc32)
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
+    file(READ "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in" manifest)
+    string(REPLACE "@TARGETS@" "${targets}" manifest "${manifest}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in")
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.interpolation/1.0.0/manifest.toml" CONTENT "${manifest}")
+endfunction()
+
+function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
+    set(extra "")
+    if(options_file)
+        file(READ "${options_file}" extra)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${options_file}")
+    endif()
+    file(GENERATE
+        OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.widescreen/1.0.0/manifest.toml"
+        CONTENT "format_version = 1
+id = \"nesrecomp.widescreen\"
+version = \"1.0.0\"
+name = \"Widescreen\"
+author = \"NESRecomp\"
+description = \"Shows more of the game to the sides. Turn it off for the original 4:3 picture.\"
+license = \"MIT\"
+resolver = \"declarative\"
+save_compatibility = \"stock\"
+
+${targets}[[feature]]
+id = \"widescreen\"
+name = \"Widescreen\"
+description = \"Shows more of the game to the sides. Off is the original 4:3 picture.\"
+group = \"Display\"
+exclusive_group = \"display-mode\"
+default_enabled = true
+
+[[plugin]]
+feature = \"widescreen\"
+id = \"nesrecomp.widescreen\"
+
+[[option]]
+feature = \"widescreen\"
+id = \"aspect\"
+label = \"Aspect\"
+type = \"choice\"
+default = \"fit\"
+[[option.choice]]
+value = \"fit\"
+label = \"Fit to screen\"
+[[option.choice]]
+value = \"16-9\"
+label = \"16:9\"
+[[option.choice]]
+value = \"21-9\"
+label = \"21:9\"
+[[option.choice]]
+value = \"32-9\"
+label = \"32:9\"
+${extra}")
+endfunction()
+
 # Opt-in: only a title that passes TWITCH_CHAT stages this content-free,
 # default-off package. Without it the chat overlay never appears on the Mods page
 # and cannot be activated.
 function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
-    string(TOLOWER "${rom_crc32}" crc)
+    # One [[target]] per image the build carries (multi-image builds list several).
+    set(targets "")
+    foreach(crc IN LISTS rom_crc32)
+        string(TOLOWER "${crc}" crc)
+        string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
+    endforeach()
     file(GENERATE
         OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.twitch-chat/1.0.0/manifest.toml"
         CONTENT "format_version = 1
@@ -309,11 +455,7 @@ license = \"MIT\"
 resolver = \"declarative\"
 save_compatibility = \"stock\"
 
-[[target]]
-game_id = \"${game_id}\"
-rom_crc32 = \"${crc}\"
-
-[[feature]]
+${targets}[[feature]]
 id = \"chat\"
 name = \"Twitch chat and effects\"
 description = \"Allows the separately started Twitch bridge to display chat and apply effects. Turning off clears messages and pending effects immediately. Game effects are blocked during online play.\"

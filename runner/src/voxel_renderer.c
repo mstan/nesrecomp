@@ -6,11 +6,7 @@
  * presentation layer: CPU, PPU, save-state, and game timing state are untouched.
  */
 #include "voxel_renderer.h"
-#ifdef NESRECOMP_CYCLE_PRESENTATION
 #include "cyc_presentation.h"
-#else
-#include "nes_runtime.h"
-#endif
 
 #include <math.h>
 #include <stddef.h>
@@ -137,10 +133,6 @@ static void retain_quad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, const Texture *texture) 
                (size_t)q.width*sizeof(uint32_t));
     s_plan_build.used=needed;
 }
-#endif
-
-#ifndef NESRECOMP_CYCLE_PRESENTATION
-extern const uint32_t g_nes_palette[64];
 #endif
 
 static void draw_card_shadow(const RenderContext *ctx, float center_x,

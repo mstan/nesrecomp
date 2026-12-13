@@ -23,9 +23,6 @@ Usage:
     python dbg.py history
     python dbg.py get_frame 500
     python dbg.py frame_range 100 200
-    python dbg.py first_failure
-    python dbg.py faxanadu_state
-    python dbg.py entity_table
     python dbg.py ppu_state
     python dbg.py call_stack
     python dbg.py quit

@@ -22,7 +22,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--driver',type=Path,required=True)
     parser.add_argument('--out',type=Path,required=True)
-    for name in ('zelda-pack','zelda-rom','smb-pack','smb-rom'): parser.add_argument('--'+name,type=Path)
+    parser.add_argument('--real',nargs=3,action='append',default=[],metavar=('PACK','ROM','GAME_ID'),
+                        help='also import an owner-supplied pack for that ROM and game id (repeatable)')
     args=parser.parse_args()
     out=args.out.resolve();out.mkdir(parents=True,exist_ok=True)
     image=b'NES\x1a'+bytes([1,0])+bytes(10)+bytes(16384)
@@ -122,16 +123,14 @@ require_patch={str(require_patch).lower()}
     other.write_bytes(b'NES\x1a'+bytes([1,0,0,0,1])+bytes(7)+bytes(16384))
     run('base-sha-refusal',direct,'bad-base',rom=other)
     assert rom.read_bytes()==image
-    if args.zelda_pack and args.zelda_rom:
-        source_hash=hashlib.sha256(args.zelda_pack.read_bytes()).hexdigest()
-        actual_rom=args.zelda_rom.read_bytes()
-        zelda=recipe('zelda','legend-of-zelda-us',actual_rom)
-        run('real-zelda-memory-overlay',args.zelda_pack,support=zelda,rom=args.zelda_rom,game='legend-of-zelda-us')
-        assert hashlib.sha256(args.zelda_pack.read_bytes()).hexdigest()==source_hash
-        assert args.zelda_rom.read_bytes()==actual_rom
-    if args.smb_pack and args.smb_rom:
-        smb=recipe('smb','super-mario-bros-us',args.smb_rom.read_bytes())
-        run('real-smb',args.smb_pack,support=smb,rom=args.smb_rom,game='super-mario-bros-us')
+    for index,(pack,image,game) in enumerate(args.real):
+        pack,image=Path(pack),Path(image)
+        source_hash=hashlib.sha256(pack.read_bytes()).hexdigest()
+        actual_rom=image.read_bytes()
+        support=recipe(f'real{index}',game,actual_rom)
+        run(f'real-{index}-{game}',pack,support=support,rom=image,game=game)
+        assert hashlib.sha256(pack.read_bytes()).hexdigest()==source_hash
+        assert image.read_bytes()==actual_rom
     (out/'results.json').write_text(json.dumps(results,indent=2))
 
 

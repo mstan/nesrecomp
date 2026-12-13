@@ -114,15 +114,54 @@ static void image(Sink *s)
 
 static void cpu_split(Sink *s)
 {
-    uint64_t total = cyc_cycle_count();
+    uint64_t position = cyc_cycle_count();
     uint64_t interp = cyc_run_interp_rom_cycles + cyc_run_interp_ram_cycles +
                       cyc_run_interp_prg_ram_cycles + cyc_run_interp_other_cycles;
+    /* Execution counters accumulate across restored snapshots; the machine's
+     * guest clock is a position and may rewind. Shares use comparable work. */
+    uint64_t total = cyc_run_native_cycles + interp;
     put(s, "[path] cpu cycles=%llu recompiled=%.1f%% interpreted=%.1f%% (rom %.2f%% in %llu dispatch misses, "
-           "ram %.2f%% in %llu instructions, $6000+ %.2f%%, $2000-$5FFF %.2f%%)\n",
-        (unsigned long long)total, pct(cyc_run_native_cycles, total), pct(interp, total),
+           "ram %.2f%% in %llu instructions, $6000+ %.2f%%, $2000-$5FFF %.2f%%) "
+           "native_cycles=%llu interpreted_cycles=%llu unit=guest-cycles "
+           "counted_cycles=%llu native_percent=%.6f interpreted_percent=%.6f\n",
+        (unsigned long long)position, pct(cyc_run_native_cycles, total), pct(interp, total),
         pct(cyc_run_interp_rom_cycles, total), (unsigned long long)cyc_run_interp_rom_instructions,
         pct(cyc_run_interp_ram_cycles, total), (unsigned long long)cyc_run_interp_ram_instructions,
-        pct(cyc_run_interp_prg_ram_cycles, total), pct(cyc_run_interp_other_cycles, total));
+        pct(cyc_run_interp_prg_ram_cycles, total), pct(cyc_run_interp_other_cycles, total),
+        (unsigned long long)cyc_run_native_cycles, (unsigned long long)interp,
+        (unsigned long long)total, pct(cyc_run_native_cycles, total), pct(interp, total));
+}
+
+static void media_split(Sink *s)
+{
+    uint64_t native = 0, emulated = 0;
+    cyc_picture_execution_counts(&native, &emulated);
+    uint64_t total = native + emulated;
+    put(s, "[path] picture unit=completed-picture-frames native=%llu emulated=%llu "
+           "native_pct=%.6f emulated_pct=%.6f\n", (unsigned long long)native,
+        (unsigned long long)emulated, pct(native, total), pct(emulated, total));
+    uint64_t samples = cyc_audio_synthesis_samples();
+    put(s, "[path] audio synthesis=emulated unit=synthesized-mono-samples native=0 emulated=%llu "
+           "native_pct=0.000000 emulated_pct=%.6f scheduling=separate\n",
+        (unsigned long long)samples, pct(samples, samples));
+}
+
+static void guard_cost(Sink *s)
+{
+#if NESRECOMP_HEADROOM_COUNTERS
+    HrPrgGuardStats g;
+    hr_prg_guard_stats(&g);
+    put(s, "[path] prg_guards engine_default=on built=%u calls=%llu rechecks=%llu rejected=%llu timing_samples=%llu "
+           "sampled_elapsed_ns=%llu clock_errors=%llu clock=%s "
+           "cost=%s scope=modified-image-validation-only\n", (unsigned)NESRECOMP_NATIVE_PRG_GUARDS,
+        (unsigned long long)g.calls,
+        (unsigned long long)g.rechecks, (unsigned long long)g.rejected, (unsigned long long)g.samples,
+        (unsigned long long)g.sample_ns, (unsigned long long)g.clock_errors, hr_prg_guard_clock(),
+        g.samples ? "sampled-host-elapsed" : "unmeasured");
+#else
+    put(s, "[path] prg_guards engine_default=on built=%u cost=unmeasured reason=headroom-counters-not-built\n",
+        (unsigned)NESRECOMP_NATIVE_PRG_GUARDS);
+#endif
 }
 
 static void clock_split(Sink *s)
@@ -166,6 +205,8 @@ size_t cyc_path_report_text(char *out, size_t size, bool at_exit)
     if (out && size) out[0] = 0;
     providers(&s);
     image(&s);
+    media_split(&s);
+    guard_cost(&s);
     if (at_exit) {
         cpu_split(&s);
         clock_split(&s);

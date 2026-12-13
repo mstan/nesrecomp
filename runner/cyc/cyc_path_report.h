@@ -6,9 +6,8 @@
  * absent fast path is visible in the log a player sends. Every line starts
  * with "[path] ".
  *
- * Cost: nothing per frame. Lines are formatted only when the report prints,
- * from counters the machine keeps anyway (cyc_run.h, hw.h, the always-on
- * headroom counters in cyc_headroom.h).
+ * Lines are formatted only when the report prints. Provider work counters
+ * are host observations, never guest state or save-state fields.
  *
  * Other subsystems add their own line here - this is the one place:
  *
@@ -25,6 +24,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #ifdef __cplusplus
@@ -47,6 +47,11 @@ void cyc_path_report_print(FILE *out, const char *when);
 
 /* The same text into a buffer; returns bytes written (truncated to size-1). */
 size_t cyc_path_report_text(char *out, size_t size, bool at_exit);
+
+/* Actual completed picture frames and synthesized output samples. Counts
+ * stay cumulative across power-on/load/rollback; restored work is not new work. */
+void cyc_picture_execution_counts(uint64_t *native_frames, uint64_t *emulated_frames);
+uint64_t cyc_audio_synthesis_samples(void);
 
 #ifdef __cplusplus
 }

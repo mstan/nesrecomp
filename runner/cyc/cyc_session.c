@@ -14,9 +14,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#ifdef NESRECOMP_NET
-#include "nes_netplay.h"
-#endif
 
 #ifndef NESRECOMP_ENABLE_MODS
 #define NESRECOMP_ENABLE_MODS 0
@@ -132,7 +129,7 @@ const void *cyc_session_mods_provider(void)
 #endif
 }
 
-bool cyc_session_mods_start(const char *image_path, char *err, size_t err_len)
+bool cyc_session_mods_start(const char *image_path, bool online, char *err, size_t err_len)
 {
     cyc_diagnostics_sync();
     cyc_diagnostics_note("starting selected mod plugins");
@@ -144,11 +141,6 @@ bool cyc_session_mods_start(const char *image_path, char *err, size_t err_len)
         return false;
     }
 #endif
-    int online=0;
-#ifdef NESRECOMP_NET
-    NesNetplayConfig cfg;nes_netplay_config_defaults(&cfg);nes_netplay_config_apply_env(&cfg);
-    online=nes_netplay_pending()||cfg.enabled;
-#endif
     if (!(online?nes_mod_runtime_commit_netplay_c(image_path):nes_mod_runtime_commit_c(image_path))) {
         snprintf(err, err_len, "mods: %s", nes_mod_runtime_last_error_c());
         return false;
@@ -159,6 +151,7 @@ bool cyc_session_mods_start(const char *image_path, char *err, size_t err_len)
     return true;
 #else
     (void)image_path;
+    (void)online;
     (void)err;
     (void)err_len;
     return true;

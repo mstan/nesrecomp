@@ -2,10 +2,11 @@
 # Shared NES Linux build/package implementation; source from a title wrapper.
 set -euo pipefail
 source "$NES_ENGINE/tools/platform_common.sh"
-LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-LINUXDEPLOY_SHA=36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62
-APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-APPIMAGETOOL_SHA=a6d71e2b6cd66f8e8d16c37ad164658985e0cf5fcaa950c90a482890cb9d13e0
+# Pin released artifacts so their download URLs and checksums remain paired.
+LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 CONFIG="prod"
 DO_REGEN=0
@@ -14,7 +15,7 @@ DO_PACKAGE=1
 NOPIN=0
 JOBS="${NESRECOMP_JOBS:-4}"
 PPU_IMPL="${NESRECOMP_PPU_IMPL:-}"   # empty: the title's selection, else the engine default
-BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-quick}"   # quick (default) or release (cmake/NesBuildProfile.cmake)
+BUILD_PROFILE="${NESRECOMP_BUILD_PROFILE:-}"   # empty: release when packaging, else quick (cmake/NesBuildProfile.cmake)
 VERSION=""
 REPO="${REPO:?Set REPO to the consumer root}"
 OUT="$REPO/release-linux"
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --build-dir) NESRECOMP_BUILD_DIR="$2"; shift 2;;
     --ppu-impl) PPU_IMPL="$2"; shift 2;;
     --build-profile) BUILD_PROFILE="$2"; shift 2;;
-    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE --build-profile quick|release'; exit 0;;
+    -h|--help) echo 'Build: --rom PATH --config prod|debug --jobs N --no-package --out DIR --version VERSION --build-dir DIR --ppu-impl LLE|HLE|FRAME|NATIVE --build-profile quick|release (packaging always builds release; quick needs --no-package)'; exit 0;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
@@ -59,8 +60,8 @@ if [ -n "${PYTHON3_EXECUTABLE:-}" ]; then
   FLAGS+=( -DPython3_EXECUTABLE="$PYTHON3_EXECUTABLE" )
 fi
 case "$PPU_IMPL" in ""|LLE|HLE|FRAME|NATIVE) ;; *) echo "--ppu-impl must be LLE, HLE, FRAME or NATIVE (got '$PPU_IMPL')" >&2; exit 2;; esac
-FLAGS+=( -DNESRECOMP_BACKEND=cycle )
-case "$BUILD_PROFILE" in quick|release) ;; *) echo "--build-profile must be quick or release (got '$BUILD_PROFILE')" >&2; exit 2;; esac
+# A package is always the optimized release profile; quick is for --no-package builds.
+BUILD_PROFILE="$(nes_resolve_build_profile "$DO_PACKAGE" "$BUILD_PROFILE")"
 FLAGS+=( "-DNESRECOMP_BUILD_PROFILE=$BUILD_PROFILE" )
 # Never force a PPU implementation the caller did not ask for (--ppu-impl or
 # NESRECOMP_PPU_IMPL). Without a request, clear any cached value (earlier
@@ -118,6 +119,7 @@ done < <(find "$BUILD" -maxdepth 3 -type f)
 echo "      ELF: $BIN ($(du -h "$BIN" | cut -f1))"
 
 if [ "$DO_PACKAGE" = "0" ]; then echo "      (--no-package) done."; exit 0; fi
+nes_require_release_profile "$BUILD"
 
 echo "[3/4] package AppImage"
 TOOLS_DIR="$BUILD/appimage-tools"
@@ -224,12 +226,14 @@ EOF
 chmod +x "$APPDIR/AppRun"
 
 APP="$OUT/${RELEASE_SLUG:-$CMAKE_TARGET}-linux-$VERSION-x86_64.AppImage"
-rm -f "$APP"
-ARCH=x86_64 $APPIMAGETOOL "$APPDIR" "$APP"
-chmod +x "$APP"
-echo "      BUILT: $APP ($(du -h "$APP" | cut -f1))"
-
 echo "[4/4] layout and payload test"
 if declare -F nes_platform_verify >/dev/null; then nes_platform_verify "$APPDIR"; fi
+# Title validators inspect their own payload before the engine-owned record.
+python3 "$NES_ENGINE/tools/release_support.py" --stage "$APPDIR/usr/bin" --build "$BUILD" --project "$REPO" --build-record "$CMAKE_TARGET"
+rm -f "$APP"
+# Keep compression under the same parallelism limit as the build, including WSL.
+ARCH=x86_64 $APPIMAGETOOL --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$APP"
+chmod +x "$APP"
+echo "      BUILT: $APP ($(du -h "$APP" | cut -f1))"
 
 if [ "$DO_RUN" = "1" ]; then echo "[run] $APP"; "$APP" || true; fi

@@ -1,3 +1,41 @@
+function Get-CycleRuntimeDirectory([string]$Build, [string]$Target) {
+  # Prefer the configured target's actual artifact, including durable output
+  # outside the object tree. Never infer a sibling tree or search a drive.
+  $reply = Join-Path $Build '.cmake/api/v1/reply'
+  if (Test-Path -LiteralPath $reply) {
+    $index = Get-ChildItem -LiteralPath $reply -Filter 'index-*.json' | Sort-Object Name -Descending | Select-Object -First 1
+    if ($index) {
+      $modelEntry = ((Get-Content -LiteralPath $index.FullName -Raw | ConvertFrom-Json).objects | Where-Object { $_.kind -eq 'codemodel' -and $_.version.major -eq 2 } | Select-Object -First 1)
+      if ($modelEntry) {
+        $model = Get-Content -LiteralPath (Join-Path $reply $modelEntry.jsonFile) -Raw | ConvertFrom-Json
+        $entry = ($model.configurations | Where-Object { $_.name -eq 'Release' }).targets | Where-Object { $_.name -eq $Target } | Select-Object -First 1
+        if ($entry) {
+          $data = Get-Content -LiteralPath (Join-Path $reply $entry.jsonFile) -Raw | ConvertFrom-Json
+          foreach ($artifact in $data.artifacts) {
+            $path = if ([IO.Path]::IsPathRooted($artifact.path)) { $artifact.path } else { Join-Path $Build $artifact.path }
+            if ([IO.Path]::GetFileName($path) -eq "$Target.exe" -and (Test-Path -LiteralPath $path -PathType Leaf)) { return [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($path)) }
+          }
+        }
+      }
+    }
+  }
+  $cache = Get-Content -LiteralPath (Join-Path $Build 'CMakeCache.txt') -Raw
+  foreach ($key in 'CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE','CMAKE_RUNTIME_OUTPUT_DIRECTORY') {
+    $match = [regex]::Match($cache, '(?m)^'+$key+':[^=]+=(.+)\r?$')
+    if ($match.Success) {
+      $path = $match.Groups[1].Value.TrimEnd("`r")
+      if (-not [IO.Path]::IsPathRooted($path)) { $path = Join-Path $Build $path }
+      foreach ($directory in $path,(Join-Path $path 'Release')) {
+        if (Test-Path -LiteralPath (Join-Path $directory "$Target.exe") -PathType Leaf) { return [IO.Path]::GetFullPath($directory) }
+      }
+    }
+  }
+  foreach ($directory in (Join-Path $Build 'Release'),$Build) {
+    if (Test-Path -LiteralPath (Join-Path $directory "$Target.exe") -PathType Leaf) { return [IO.Path]::GetFullPath($directory) }
+  }
+  throw "Configured runtime artifact not found for $Target in $Build."
+}
+
 function Get-StageRelativePath([string]$stage, [string]$path) {
   return $path.Substring($stage.Length).TrimStart('\', '/').Replace('\', '/')
 }

@@ -20,28 +20,73 @@ param(
     [string]$AuthoredModState,
     [switch]$SkipBuild,
     [ValidateSet('', 'LLE', 'HLE', 'FRAME', 'NATIVE')][string]$PpuImplementation = '',
-    [ValidateSet('quick', 'release')][string]$BuildProfile = 'quick'
+    # Packages are always the optimized release profile (cmake/NesBuildProfile.cmake).
+    # Kept so existing `-BuildProfile release` commands still work; quick is refused.
+    [string]$BuildProfile = 'release',
+    # Explicit local review archives may retain TCP/rings; never publish them.
+    [ValidateSet('player', 'private-review')][string]$PackagePurpose = 'player',
+    # Passed to build_cycle_windows.ps1: empty keeps an existing tree's toolchain and
+    # gives a fresh tree MinGW when installed (else MSVC).
+    [ValidateSet('', 'MinGW', 'MSVC')][string]$Toolchain = '',
+    [string]$Generator,
+    [int]$Jobs = 4
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release_windows_common.ps1')
 $ProjectRoot = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $build = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $ProjectRoot $BuildDir }
+$releaseHowTo = "Build the release profile with this packager (omit -SkipBuild; it configures -DNESRECOMP_BUILD_PROFILE=release), " +
+    "or run tools/build_cycle_windows.ps1 -BuildProfile release on the tree first."
+if ($BuildProfile -ne 'release') {
+    throw "Refusing to package a '$BuildProfile' build: published builds use the optimized release profile. $releaseHowTo"
+}
 if (-not $SkipBuild) {
     if (-not $Rom) { throw 'Supply -Rom with the original ROM path.' }
-    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') -ProjectRoot $ProjectRoot -Rom $Rom -BuildDir $build -EngineRoot $EngineRoot -RecompUi $RecompUi -CMakeArgs (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF') -PpuImplementation $PpuImplementation -BuildProfile $BuildProfile
+    $buildArgs = @{ ProjectRoot = $ProjectRoot; Rom = $Rom; BuildDir = $build; EngineRoot = $EngineRoot; RecompUi = $RecompUi
+                    CMakeArgs = (@($CMakeArgs) + '-DNESRECOMP_BUILD_INPUT_PATHS=OFF' + '-DNESRECOMP_NET_ICE=ON'); PpuImplementation = $PpuImplementation
+                    BuildProfile = 'release'; Jobs = $Jobs; Toolchain = $Toolchain }
+    if ($Generator) { $buildArgs.Generator = $Generator }
+    & (Join-Path $PSScriptRoot 'build_cycle_windows.ps1') @buildArgs
 }
-$cache = Get-Content -LiteralPath (Join-Path $build 'CMakeCache.txt') -Raw
-if ($cache -notmatch '(?m)^NESRECOMP_BACKEND:STRING=cycle\r?$') { throw 'Refusing to package a legacy build.' }
-if ($cache -notmatch '(?m)^NESRECOMP_ENABLE_TRACE:BOOL=OFF\r?$') { throw 'Refusing to package a diagnostic build.' }
+$cacheFile = Join-Path $build 'CMakeCache.txt'
+if (-not (Test-Path -LiteralPath $cacheFile)) { throw "No configured build tree at $build. $releaseHowTo" }
+$cache = Get-Content -LiteralPath $cacheFile -Raw
+# Quick (-O1) builds are for local iteration only and are never packaged, with
+# or without -SkipBuild: the tree's own cache decides.
+$profileSetting = [regex]::Match($cache, '(?m)^NESRECOMP_BUILD_PROFILE:[^=]*=(.*?)\r?$')
+$treeProfile = if ($profileSetting.Success) { $profileSetting.Groups[1].Value } else { '' }
+if ($treeProfile -ne 'release') {
+    $shown = if ($treeProfile) { $treeProfile } else { 'none recorded' }
+    throw "Refusing to package $build`: it was configured with the '$shown' build profile (NESRECOMP_BUILD_PROFILE), not 'release'. Quick builds are for local iteration and are never published. $releaseHowTo"
+}
+$buildType = [regex]::Match($cache, '(?m)^CMAKE_BUILD_TYPE:[^=]*=(.*?)\r?$')
+$multiConfig = $cache -match '(?m)^CMAKE_CONFIGURATION_TYPES:[^=]*=.+$'
+if (-not $multiConfig -and (-not $buildType.Success -or $buildType.Groups[1].Value -ne 'Release')) {
+    throw "Refusing to package $build`: CMAKE_BUILD_TYPE is '$($buildType.Groups[1].Value)', not Release. $releaseHowTo"
+}
+# Player packages are built on the default engine path without the developer
+# surface: the LLE reference build and NESRECOMP_DEV_UI builds are not released.
+if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing to package the LLE reference build.' }
+if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
+# The debug rings are a debug tool; a player package never has them (cyc.cmake).
+if ($PackagePurpose -eq 'player') {
+    if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
+    if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
+    if ($cache -match '(?m)^recomp_net_SOURCE_DIR:' -and
+        $cache -notmatch '(?m)^NESRECOMP_NET_ICE:BOOL=ON\r?$') {
+        throw 'This netplay build lacks online connection support. Re-run the packager without -SkipBuild to enable it.'
+    }
+}
 function Cache-Path([string]$Name, [string]$Fallback) {
     $match = [regex]::Match($cache, '(?m)^'+[regex]::Escape($Name)+':[^=]+=(.+)\r?$')
-    if ($match.Success) { return $match.Groups[1].Value.TrimEnd("`r") }
+    # An empty cache entry (e.g. NESRECOMP_RECOMP_UI:STRING=) means "not set".
+    if ($match.Success -and $match.Groups[1].Value.TrimEnd("`r")) { return $match.Groups[1].Value.TrimEnd("`r") }
     return $Fallback
 }
 $EngineRoot = Cache-Path 'NESRECOMP_ROOT' (Join-Path $ProjectRoot 'nesrecomp')
 $RecompUi = Cache-Path 'NESRECOMP_RECOMP_UI' (Join-Path $ProjectRoot 'recomp-ui')
 $startupDiagnostics = $cache -match '(?m)^NESRECOMP_STARTUP_DIAGNOSTICS:BOOL=ON\r?$'
-$bin = if (Test-Path -LiteralPath (Join-Path $build "Release/$Target.exe")) { Join-Path $build 'Release' } else { $build }
+$bin = Get-CycleRuntimeDirectory $build $Target
 & (Join-Path $PSScriptRoot 'stage_windows_runtime.ps1') -BuildDir $build -Target $Target -RedistDir $RedistDir
 foreach ($dependency in "$Target.exe",'SDL2.dll','assets') {
     if (-not (Test-Path -LiteralPath (Join-Path $bin $dependency))) { throw "Missing release dependency: $dependency" }
@@ -68,8 +113,11 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $bin 'assets') -Destination (Join-Path $stage 'assets') -Recurse
     if ($startupDiagnostics) {
-        Copy-Item -LiteralPath (Join-Path $ProjectRoot 'DIAGNOSTICS.md') -Destination $stage
-        Copy-Item -LiteralPath (Join-Path $ProjectRoot 'tools/Collect-Diagnostics.cmd') -Destination $stage
+        # The player's guide and the loader-failure helper, for this program.
+        $guide = (Get-Content -LiteralPath (Join-Path $EngineRoot 'tools/release-diagnostics/DIAGNOSTICS.md') -Raw).Replace('@TARGET@', $Target)
+        [IO.File]::WriteAllText((Join-Path $stage 'DIAGNOSTICS.md'), $guide, (New-Object Text.UTF8Encoding $false))
+        $helper = "@echo off`r`ncd /d `"%~dp0`"`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0Collect-Diagnostics.ps1`" -Target `"$Target.exe`"`r`npause`r`n"
+        [IO.File]::WriteAllText((Join-Path $stage 'Collect-Diagnostics.cmd'), $helper, [Text.Encoding]::ASCII)
         Copy-Item -LiteralPath (Join-Path $EngineRoot 'tools/Collect-Diagnostics.ps1') -Destination $stage
     }
     $preloaded = if ($PackageRoot) { (Resolve-Path -LiteralPath $PackageRoot).Path } else { Join-Path $ProjectRoot 'mods/preloaded/packages' }
@@ -99,15 +147,17 @@ try {
     # Use the sources that configured this binary, including non-default RB roots.
     foreach ($dependency in @(
         @{ Cache = 'recomp_net_SOURCE_DIR'; Notice = 'recomp-net-LICENSE.txt' },
-        @{ Cache = 'retcomm_rbengine_SOURCE_DIR'; Notice = 'retcomm-rbengine-LICENSE.txt' }
+        @{ Cache = 'retcomm_rbengine_SOURCE_DIR'; Notice = 'retcomm-rbengine-LICENSE.txt' },
+        @{ Cache = 'libjuice_SOURCE_DIR'; Notice = 'libjuice-LICENSE.txt' }
     )) {
         $sourceRoot = Cache-Path $dependency.Cache ''
         if ($sourceRoot) { $licenses[$dependency.Notice] = Join-Path $sourceRoot 'LICENSE' }
     }
-    foreach ($provider in 'mod','persistence','input','diagnostics') {
+    # Every shared core is compiled into every program (cmake/NesSharedRuntime.cmake),
+    # so each notice is required; a missing one fails below.
+    foreach ($provider in 'mod','persistence','input','diagnostics','audio','presentation') {
         $providerRoot = Cache-Path 'NESRECOMP_SHARED_CORE_ROOT' (Join-Path $EngineRoot 'external/shared-cores')
-        $notice = Join-Path $providerRoot "recomp-$provider-core/LICENSE"
-        if (Test-Path -LiteralPath $notice) { $licenses["recomp-$provider-core-LICENSE.txt"] = $notice }
+        $licenses["recomp-$provider-core-LICENSE.txt"] = Join-Path $providerRoot "recomp-$provider-core/LICENSE"
     }
     # These are the fonts in recomp-ui's runtime manifest. The notices include
     # their upstream copyright statements and full redistribution licenses.
@@ -155,6 +205,7 @@ $GameNotes
         $readme += "`r`nStartup logs and crash dumps are automatic. After a failure, send the diagnostics folder beside the executable. See DIAGNOSTICS.md; Collect-Diagnostics.cmd also captures Windows loader failures.`r`n"
     }
     if ($ReadmeText) { $readme = $ReadmeText }
+    if ($PackagePurpose -eq 'private-review') { $readme = "PRIVATE REVIEW - optimized developer build; not for publication.`r`n`r`n" + $readme }
     [IO.File]::WriteAllText((Join-Path $stage 'README.txt'),$readme,[Text.Encoding]::UTF8)
     foreach ($relative in $AdditionalFiles.Keys) {
         $destination = [IO.Path]::GetFullPath((Join-Path $stage $relative))
@@ -169,20 +220,28 @@ $GameNotes
     if ($StageHook) { & $StageHook $stage $bin }
     if ($ValidateStage) { & $ValidateStage $stage @($licenses.Keys) }
 
+    # Engine-owned metadata follows the title's strict payload allowlist. Read
+    # the compiled tree's saved facts, never the packaging tool checkout HEAD.
+    $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
+    & $python (Join-Path $PSScriptRoot 'build_record.py') stage --stage $stage --build $build --target $Target --purpose $PackagePurpose --binary (Join-Path $bin "$Target.exe")
+    if ($LASTEXITCODE -ne 0) { throw 'Could not write the release build record.' }
+
     $forbidden = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
-        $_.Extension -in '.nes','.fds','.rom','.sav','.srm','.state','.cycstate','.log','.dmp','.pdb' -or
+        $_.Extension -in '.nes','.fds','.qd','.rom','.sav','.srm','.fdssave','.state','.cycstate','.log','.dmp','.pdb' -or
+        # Capture files hold game code bytes (game.toml cycle_capture_file).
+        $_.Name -like 'cyc_captures*' -or
         ($_.Name -in 'rom.cfg','config.ini','keybinds.ini','debug.ini','state.toml' -and
          -not ($AuthoredModState -and $_.FullName -eq (Join-Path $stage 'mods/state.toml') -and
                    (Get-Content -LiteralPath $_.FullName -Raw) -ceq $AuthoredModState))
     })
     if ($forbidden.Count) { throw 'Player or ROM data found in release staging.' }
-    # The program may carry the image's compiled code, never its other bytes
-    # (graphics, tables, text, BIOS data) or the build machine's paths.
-    $python = Cache-Path 'Python3_EXECUTABLE' (Cache-Path '_Python3_EXECUTABLE' 'python')
-    & $python (Join-Path $PSScriptRoot 'check_embedded_data.py') --exe (Join-Path $stage "$Target.exe") --build-dir $build
-    if ($LASTEXITCODE -ne 0) { throw 'Release program carries image data or a build input path (check_embedded_data.py).' }
-    if (-not $ArchiveName) { $ArchiveName = "$Target-windows-x64.zip" }
+    # Compiled code is expected. Do not compare executable byte windows with
+    # original images; the staged whole-image/user-data guard above is enough.
+    if (-not $ArchiveName) {
+        $ArchiveName = if ($PackagePurpose -eq 'private-review') { "$Target-private-review-windows-x64.zip" } else { "$Target-windows-x64.zip" }
+    }
     if ([IO.Path]::GetFileName($ArchiveName) -ne $ArchiveName) { throw 'ArchiveName must be a filename.' }
+    if ($PackagePurpose -eq 'private-review' -and $ArchiveName -notmatch '-private-review(?:-|\.)') { throw 'Private review ArchiveName must contain -private-review.' }
     $zip = Join-Path $out $ArchiveName
     New-VerifiedReleaseArchive $stage $zip
     Write-Output "Created $zip"

@@ -12,6 +12,7 @@
  * saved as config.ini [FDS] Bios, used by the next start, and cleared.
  * Needs recomp-ui's headers only (the launcher's ABI); no window. */
 #include "cyc_fds_bios.h"
+#include "hw_internal.h"
 #include "cyc_input.h"
 #include "cyc_settings.h"
 #include "cyc_ui.h"
@@ -42,6 +43,11 @@ static unsigned checks;
 static bool saves_enabled = true;
 bool cyc_host_saves_enabled(void) { return saves_enabled; }
 #define CHECK(x) do { ++checks; if (!(x)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+
+/* The machine this test never runs: a cartridge-only configure links
+ * cyc_disk_none.c, whose native-interval entry refers to it (as
+ * mapper_test.c defines its own). */
+HwMachine hw;
 
 /* cyc_recomp.h's program metadata, as a compiled FDS program has it */
 const char *cyc_native_program_name = "TestGame";
@@ -342,6 +348,20 @@ int main(int argc, char **argv)
     rom = image;
     CHECK(cyc_ui_launcher(&s, cfg, NULL, &rom, true, NULL, NULL) == 0);
     CHECK(!strcmp(rom, "F:/somewhere/else.fds"));
+    {
+        /* Back in the launcher in the same process (a netplay match or the
+         * in-game menu returned there): the image it launched is still the
+         * one it shows, so the room never asks for the ROM again. */
+        void (*edit)(RecompLauncherCSettings *) = script_edit;
+        CycSettings again = s;
+        script_edit = NULL;
+        script_rom = NULL;
+        script_result = RECOMP_LAUNCHER_RESULT_QUIT;
+        CHECK(cyc_ui_launcher(&again, cfg, NULL, &rom, true, NULL, NULL) == 1);
+        CHECK(!strcmp(seen_initial, "F:/somewhere/else.fds"));
+        CHECK(!strcmp(rom, "F:/somewhere/else.fds"));
+        script_edit = edit;
+    }
     CHECK(s.window_scale == 5 && s.fullscreen == 1 && s.integer_scale == 0 && s.linear_filter == 1);
     CHECK(s.vsync == 1); /* Adaptive maps to this renderer's ordinary VSync. */
     CHECK(s.audio_enabled == 0 && s.volume == 40 && s.skip_launcher == 1);
@@ -393,7 +413,11 @@ int main(int argc, char **argv)
     CHECK(cyc_ui_launcher(&s, cfg, NULL, &rom, true, NULL, NULL) == 2 && rom == image);
     CHECK(!seen_game.has_bios && !seen_game.bios_verify_for_rom);       /* no lookup: no BIOS card */
     remove(cfg);
-    bios_checks(dir);
+#ifdef CYC_TEST_DISK_PROVIDER
+    bios_checks(dir);   /* the disk system provider's BIOS identity and lookup */
+#else
+    (void)bios_checks;  /* cartridge-only configure: no disk system provider */
+#endif
     printf("ui_launcher_test: %u checks passed\n", checks);
     return 0;
 }

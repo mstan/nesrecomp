@@ -63,13 +63,13 @@
 #include "cyc_mod.h"
 #include "cyc_cheat.h"
 #include "cyc_overlay.h"
-#include "cyc_png.h"
 #include "cyc_replay.h"
 #include "cyc_recomp.h"
 #include "cyc_render.h"
 #include "cyc_run.h"
 #include "cyc_session.h"
 #include "cyc_settings.h"
+#include "cyc_interpolation.h"
 #include "cyc_shader.h"
 #ifdef NESRECOMP_CYCLE_HDPACK
 #include "cyc_hdpack.h"
@@ -84,6 +84,9 @@
 #include "cyc_tcp.h"
 #include "cyc_video.h"
 #include "cyc_window_geometry.h"
+#include "recomp_audio.h"
+#include "retro_presentation/png.h"
+#include "retro_presentation/sdl2.h"
 #include "../../common/nes_cart.h"
 #include "../../common/nes_fds.h"
 #ifdef CYC_WITH_RECOMP_UI
@@ -124,8 +127,10 @@ static long        s_present_every;
 static long        s_exit_after = -1;
 static const char *s_vpad_path;
 static const char *s_mods_root;
+#if NESRECOMP_DEBUG_TCP
 static int         s_tcp_port;
 static int         s_key_hold[SDL_NUM_SCANCODES];   /* host loops a TCP-held key stays down */
+#endif
 static bool        s_hidden;
 static bool        s_uncapped; /* measurement pacing only; render and audio still run */
 static bool        s_pause_unfocused;
@@ -133,7 +138,9 @@ static bool        s_pause_unfocused;
  * delivery and pending step replies are not part of a guest snapshot. */
 static bool        s_review_paused;
 static long        s_review_steps;
+#if NESRECOMP_DEBUG_TCP
 static int         s_review_step_id = -1;
+#endif
 static bool        s_fullscreen_chord; /* consume Enter until released, even if Alt comes up first */
 static char        s_image[1024];                   /* the image running (the save state slot's name) */
 bool cyc_sdl_force_launcher;
@@ -154,7 +161,9 @@ void cyc_sdl_option(const char *name, const char *value)
     else if (!strcmp(name, "--mods-root")) s_mods_root = value;
     else if (!strcmp(name, "--exit-after")) s_exit_after = atol(value);
     else if (!strcmp(name, "--config")) snprintf(s_set_path, sizeof(s_set_path), "%s", value);
+#if NESRECOMP_DEBUG_TCP
     else if (!strcmp(name, "--tcp")) s_tcp_port = atoi(value);
+#endif
     else if (!strcmp(name, "--hidden")) s_hidden = true;
     else if (!strcmp(name, "--uncapped")) s_uncapped = true;
     else if (!strcmp(name, "--pause-unfocused")) s_pause_unfocused = true;
@@ -221,6 +230,13 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk 
         if (!(s_set.zapper_keys & 2) && (legacy.zapper_keys & 2)) s_set.zapper_crosshair = legacy.zapper_crosshair;
     }
     if (!had_config) save_settings();
+#ifdef CYC_WITH_RECOMP_UI
+    /* Restore before deciding whether to show the launcher. An explicit
+     * command-line image always wins over the remembered player selection. */
+    static char remembered_rom[1100];
+    if((!*rom_path || !**rom_path) && cyc_ui_cached_rom(s_set_path,remembered_rom,sizeof remembered_rom))
+        *rom_path=remembered_rom;
+#endif
     s_fds = looks_fds(*rom_path);
     /* Explicit catalogs use the same path in the launcher and direct SDL QA.
      * Otherwise retain the catalog beside the executable. */
@@ -255,7 +271,7 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk 
 #endif
     SDL_version linked; SDL_GetVersion(&linked);
     cyc_diagnostics_note("settings scale=%d fullscreen=%d integer=%d linear=%d audio=%d volume=%d skip_launcher=%d view=%d SDL=%u.%u.%u platform=%s",
-        s_set.window_scale, s_set.fullscreen, s_set.integer_scale, s_set.linear_filter,
+        s_set.window_scale, s_set.fullscreen, s_set.integer_scale, s_set.sharp_filter ? 2 : s_set.linear_filter,
         s_set.audio_enabled, s_set.volume, s_set.skip_launcher, s_set.view_mode,
         linked.major, linked.minor, linked.patch, SDL_GetPlatform());
     if (s_extras && s_extras->set_view_mode && s_set.view_mode) s_extras->set_view_mode(s_extras->ctx, s_set.view_mode);
@@ -282,20 +298,127 @@ bool cyc_sdl_error_box(const char *title, const char *text)
 
 static SDL_Window   *s_win;
 static SDL_Renderer *s_ren;
-static SDL_Texture  *s_tex;
+/* The picture's texture: recomp-presentation-core's SDL2 backend owns its
+ * upload and the sharp-bilinear pass; this host keeps the renderer, the
+ * logical size, clear and present. */
+static RpSdl2       *s_pres;
+static bool          s_tex_ok;
 static int           s_tex_w, s_tex_h;
 static bool          s_bar;          /* dev builds: the drive bar */
 static long          s_frames_done;
 static bool          s_running = true;
 static bool          s_have_menu;
+/* Audio output. The machine produces PCM at s_audio_rate (the title's
+ * audio_rate or AUDIO_RATE, fixed for the session); the device plays at its own
+ * rate and clock. recomp-audio-core's clock-domain bridge sits between them:
+ * the frame loop pushes each heard frame's PCM, the device callback pulls, and
+ * the bridge resamples while nudging the ratio to hold its fill near the
+ * target, so the two clocks never drift apart. Every touch of the bridge
+ * holds the device lock (the callback runs with it held). */
 static SDL_AudioDeviceID s_audio_dev;
 static int s_audio_rate;
+static int s_audio_device_rate;
+static recomp_audio *s_audio_bridge;
+/* Under the device lock: the bridge holds PCM pushed since its last reset,
+ * when the newest push was, and how many unplanned stalls were faded out. */
+static bool s_audio_fed;
+static Uint64 s_audio_last_push;
+static uint64_t s_audio_stall_silences;
+static rab_stats s_audio_past;   /* counters of the bridge's runs before its last reset */
 static CycShader *s_shader;
 static bool s_shader_tried;
 #ifdef NESRECOMP_CYCLE_HDPACK
 static CycHdGpu *s_hd_gpu;
 static bool s_hd_gpu_tried,s_gpu_picture;
 #endif
+
+/* An unplanned stall (netplay waiting for its peer, a window being dragged, a
+ * long hitch): the bridge covers a short one by looping its newest audio. Past
+ * this long without a push, the callback fades that block out and the device
+ * plays silence, as the old queue simply ran dry. */
+#define AUDIO_STALL_MS 100
+
+/* Device lock held. Empty the bridge; keep its counters. */
+static void audio_reset_locked(void)
+{
+    rab_stats s;
+    recomp_audio_stats(s_audio_bridge, &s);
+    s_audio_past.pushed_frames += s.pushed_frames;
+    s_audio_past.pulled_frames += s.pulled_frames;
+    s_audio_past.underrun_events += s.underrun_events;
+    s_audio_past.overflow_drops += s.overflow_drops;
+    s_audio_past.stretch_frames += s.stretch_frames;
+    s_audio_past.stretch_events += s.stretch_events;
+    recomp_audio_reset(s_audio_bridge);
+    s_audio_fed = false;
+}
+
+static void SDLCALL audio_callback(void *user, Uint8 *stream, int bytes)
+{
+    (void)user;
+    int16_t *out = (int16_t *)stream;
+    const int frames = bytes / (int)sizeof(int16_t);
+    if (!s_audio_bridge || !s_audio_fed) {
+        memset(stream, 0, (size_t)bytes);
+        return;
+    }
+    recomp_audio_pull(s_audio_bridge, out, frames);
+    if (SDL_GetPerformanceCounter() - s_audio_last_push >
+        SDL_GetPerformanceFrequency() * AUDIO_STALL_MS / 1000) {
+        for (int i = 0; i < frames; ++i)
+            out[i] = (int16_t)((int32_t)out[i] * (frames - 1 - i) / frames);
+        audio_reset_locked();
+        s_audio_stall_silences++;
+    }
+}
+
+/* One heard block of the machine's PCM, volume applied, to the device. */
+static void audio_push(const int16_t *pcm, size_t n)
+{
+    SDL_LockAudioDevice(s_audio_dev);
+    recomp_audio_push(s_audio_bridge, pcm, (int)n);
+    s_audio_fed = true;
+    s_audio_last_push = SDL_GetPerformanceCounter();
+    SDL_UnlockAudioDevice(s_audio_dev);
+}
+
+/* Silence at once (menu, pause, fast forward, an unfocused window, sound off, a
+ * loaded state): everything the bridge holds is dropped, the device plays
+ * silence, and the next push starts from an empty bridge, so nothing produced
+ * before this point is ever heard (releasing fast forward plays only new audio). */
+static void audio_silence(void)
+{
+    if (!s_audio_dev || !s_audio_bridge) return;
+    SDL_LockAudioDevice(s_audio_dev);
+    if (s_audio_fed) audio_reset_locked();
+    SDL_UnlockAudioDevice(s_audio_dev);
+}
+
+/* Counters since the device opened (recomp_audio_stats), the current fill. */
+static double audio_observe(rab_stats *total, bool *fed, uint64_t *stall_silences)
+{
+    memset(total, 0, sizeof(*total));
+    *fed = false;
+    *stall_silences = 0;
+    if (!s_audio_dev || !s_audio_bridge) return 0;
+    SDL_LockAudioDevice(s_audio_dev);
+    rab_stats s;
+    recomp_audio_stats(s_audio_bridge, &s);
+    const double fill = recomp_audio_fill_ms(s_audio_bridge);
+    *total = s_audio_past;
+    total->pushed_frames += s.pushed_frames;
+    total->pulled_frames += s.pulled_frames;
+    total->underrun_events += s.underrun_events;
+    total->overflow_drops += s.overflow_drops;
+    total->stretch_frames += s.stretch_frames;
+    total->stretch_events += s.stretch_events;
+    total->last_fill_ms = s.last_fill_ms;
+    total->last_correction = s.last_correction;
+    *fed = s_audio_fed;
+    *stall_silences = s_audio_stall_silences;
+    SDL_UnlockAudioDevice(s_audio_dev);
+    return fill;
+}
 
 /* VSync belongs to presentation. The guest retains its own deadline, and
  * fast-forward / measurement must be able to turn blocking presents off.
@@ -445,7 +568,7 @@ static bool load_state_from(const char *path, char *err, size_t n)
 #ifdef CYC_WITH_RECOMP_UI
     cyc_state_ui_reset();
 #endif
-    if (s_audio_dev) SDL_ClearQueuedAudio(s_audio_dev);
+    audio_silence();
     return true;
 }
 
@@ -464,7 +587,7 @@ static bool restore_state_blob(const uint8_t *data, size_t len, char *err, size_
     if (!cyc_state_load(data, len, err, cap)) return false;
     s_frames_done = (long)cyc_ring_frame;
     cyc_session_state_loaded();
-    if (s_audio_dev) SDL_ClearQueuedAudio(s_audio_dev);
+    audio_silence();
     return true;
 }
 
@@ -495,6 +618,10 @@ static bool load_state_slot(void)
 }
 
 static int logical_h(void) { return s_tex_h + (s_bar ? BAR_ROWS : 0); }
+
+/* The picture texture's own sampling: Linear smooths it; Nearest and Sharp
+ * sample whole pixels (Sharp smooths only after its whole-pixel prescale). */
+static int picture_linear(void) { return s_set.linear_filter && !s_set.sharp_filter; }
 
 static void apply_picture_scale(void)
 {
@@ -543,7 +670,7 @@ static void apply_settings(void)
         cyc_set_audio_synthesis(synthesis);
         if (s_audio_dev && s_audio_rate) {
             cyc_audio_enable(s_audio_rate);
-            SDL_ClearQueuedAudio(s_audio_dev);
+            audio_silence();
         }
     }
     if (!s_win) return;
@@ -567,20 +694,33 @@ static void apply_settings(void)
     }
     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
     apply_picture_scale();
-    if (s_tex) SDL_SetTextureScaleMode(s_tex, s_set.linear_filter ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+    rp_sdl2_set_linear(s_pres, picture_linear());
 }
 
 static bool ensure_texture(int w, int h)
 {
-    if (s_tex && w == s_tex_w && h == s_tex_h) return true;
-    if (s_tex) SDL_DestroyTexture(s_tex);
-    s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (s_pres && s_tex_ok && w == s_tex_w && h == s_tex_h) return true;
+    if (s_pres) s_tex_ok = rp_sdl2_resize(s_pres, w, h) != 0;
+    else s_tex_ok = (s_pres = rp_sdl2_create(s_ren, SDL_PIXELFORMAT_ARGB8888, w, h, picture_linear())) != NULL;
     s_tex_w = w;
     s_tex_h = h;
-    if (s_tex) SDL_SetTextureScaleMode(s_tex, s_set.linear_filter ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
     SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
     apply_picture_scale();
-    return s_tex != NULL;
+    return s_tex_ok;
+}
+
+/* Sharp: recomp-presentation-core's prescale factor (layout.hpp
+ * compute_sharp_prescale_factor) for SDL's logical-size layout: the largest
+ * whole multiple of the picture inside its drawn size, then a linear finish.
+ * None when integer scaling already gives whole pixels or the picture is
+ * drawn at less than twice its size (nearest then). */
+static int sharp_factor(void)
+{
+    if (!s_set.sharp_filter || SDL_RenderGetIntegerScale(s_ren)) return 0;
+    float sx = 0, sy = 0;
+    SDL_RenderGetScale(s_ren, &sx, &sy);
+    const int f = (int)(sx < sy ? sx : sy);
+    return f >= 2 ? f : 0;
 }
 
 /* ---- controllers ---- */
@@ -612,7 +752,12 @@ static void read_frame(CycInputFrame *f)
     const Uint8 *real = SDL_GetKeyboardState(&n);
     /* the TCP server's held keys are down too (cyc_tcp.h `key`) */
     static uint8_t keys[SDL_NUM_SCANCODES];
-    for (int i = 0; i < SDL_NUM_SCANCODES; ++i) keys[i] = (uint8_t)((i < n && real[i]) || s_key_hold[i] > 0);
+    for (int i = 0; i < SDL_NUM_SCANCODES; ++i) {
+        keys[i] = (uint8_t)(i < n && real[i]);
+#if NESRECOMP_DEBUG_TCP
+        keys[i] |= s_key_hold[i] > 0;
+#endif
+    }
     bool alt=keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT];
     bool enter=keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER];
     if(!enter)s_fullscreen_chord=false;
@@ -715,16 +860,19 @@ static void vpad_tick(long frame)
  * action itself. Screenshots come from the picture or from the renderer after
  * everything the window draws (the toast, the menu, the dev bar). */
 
+#if NESRECOMP_DEBUG_TCP
 static int      s_pad_hold[SDL_CONTROLLER_BUTTON_MAX];
 static int      s_act_hold[CYC_INPUT_PLAYERS][CYC_INPUT_BUTTONS];
 static int      s_game_hold[CYC_INPUT_PLAYERS][CYC_GAME_BUTTONS];
 static int      s_sc_hold[CYC_SC_COUNT];
 static char     s_ui_shot[1024];
 static int      s_ui_shot_id = -1;
+#endif
 static char     s_toast_title[64], s_toast_body[256];
 static bool     s_toast_up;
 static bool menu_open(void);
 
+#if NESRECOMP_DEBUG_TCP
 static void push_key(SDL_Scancode sc, bool down)
 {
     SDL_Event e;
@@ -808,6 +956,26 @@ static void tcp_action(int id, const char *line)
     cyc_tcp_err(id, "action: a shortcut, NES button (a ... right), or game button (l, r)");
 }
 
+static void tcp_audio(int id, const char *line)
+{
+    (void)line;
+    rab_stats a;
+    bool fed;
+    uint64_t stalls;
+    const double fill = audio_observe(&a, &fed, &stalls);
+    char f[640];
+    snprintf(f, sizeof f,
+        "\"device\":%s,\"rate\":%d,\"device_rate\":%d,\"queued_ms\":%.2f,\"fed\":%s,"
+        "\"pushed\":%llu,\"pulled\":%llu,\"underruns\":%llu,\"overflow_drops\":%llu,"
+        "\"concealed_events\":%llu,\"concealed_frames\":%llu,\"stall_silences\":%llu,\"correction\":%.6f",
+        s_audio_dev ? "true" : "false", s_audio_rate, s_audio_device_rate, fill, fed ? "true" : "false",
+        (unsigned long long)a.pushed_frames, (unsigned long long)a.pulled_frames,
+        (unsigned long long)a.underrun_events, (unsigned long long)a.overflow_drops,
+        (unsigned long long)a.stretch_events, (unsigned long long)a.stretch_frames,
+        (unsigned long long)stalls, a.last_correction);
+    cyc_tcp_ok(id, f);
+}
+
 static void tcp_headroom(int id, const char *line)
 {
     (void)line;
@@ -885,6 +1053,23 @@ static void tcp_state(int id, const char *line)
     cyc_tcp_ok(id, f);
 }
 
+/* One bug-report file from the replay recorder (cyc_replay_report): the
+ * newest segments, the machine now, the picture and an optional "text". */
+static void tcp_replay_report(int id, const char *line)
+{
+    char text[1024] = "", path[1400], q[1500], f[1600];
+    cyc_tcp_str(line, "text", text, sizeof(text));
+    int w, h;
+    const uint32_t *pic = picture(&w, &h);
+    if (!cyc_replay_report(pic, (unsigned)w, (unsigned)h, text, path, sizeof(path))) {
+        cyc_tcp_err(id, "replay_report: replay recording is not running");
+        return;
+    }
+    cyc_tcp_quote(path, q, sizeof(q));
+    snprintf(f, sizeof(f), "\"path\":%s", q);
+    cyc_tcp_ok(id, f);
+}
+
 static void tcp_screenshot(int id, const char *line)
 {
     char layer[16] = "picture", path[1024];
@@ -893,7 +1078,7 @@ static void tcp_screenshot(int id, const char *line)
     if (!strcmp(layer, "picture")) {
         int w, h;
         const uint32_t *pic = picture(&w, &h);
-        if (!cyc_write_png(path, pic, w, h)) { cyc_tcp_err(id, "cannot write the file"); return; }
+        if (rp_png_write_argb(path, pic, w, h, w) != 0) { cyc_tcp_err(id, "cannot write the file"); return; }
         char q[1100], fl[1200];
         cyc_tcp_quote(path, q, sizeof(q));
         snprintf(fl, sizeof(fl), "\"path\":%s,\"size\":[%d,%d]", q, w, h);
@@ -1035,6 +1220,7 @@ static void tcp_write_ram(int id, const char *line)
     tcp_cheat_reply(id);
 }
 
+#if NESRECOMP_DEBUG_RINGS
 static void tcp_ring(int id, const char *line)
 {
     char path[1024];
@@ -1048,6 +1234,7 @@ static void tcp_ring(int id, const char *line)
     fclose(f);
     cyc_tcp_ok(id, NULL);
 }
+#endif
 
 static void tcp_state_file(int id, const char *line, bool save)
 {
@@ -1214,7 +1401,7 @@ static void review_cancel_step(void) {
 static void tcp_pause(int id,const char *line) {
     (void)line;if(!review_control_allowed(id))return;
     review_cancel_step();s_review_paused=true;
-    if(s_audio_dev){SDL_PauseAudioDevice(s_audio_dev,1);SDL_ClearQueuedAudio(s_audio_dev);}
+    if(s_audio_dev){SDL_PauseAudioDevice(s_audio_dev,1);audio_silence();}
     review_status(id);
 }
 static void tcp_resume(int id,const char *line) {
@@ -1233,6 +1420,8 @@ static void tcp_step(int id,const char *line) {
     /* Reply after the final frame and audio producer complete. No wall-clock
      * deadline changes or terminates this finite requested workload. */
 }
+
+#endif /* NESRECOMP_DEBUG_TCP */
 
 /* Where native column 0 sits in the last picture() of width w: the game
  * compositor's declared origin (cyc_render.h), centered otherwise. */
@@ -1288,6 +1477,7 @@ static void zapper_mouse_frame(void)
     cyc_set_zapper(x, y, aiming && trigger);
 }
 
+#if NESRECOMP_DEBUG_TCP
 static void tcp_zapper(int id, const char *line)
 {
     CycZapperState gun;
@@ -1317,6 +1507,11 @@ static void tcp_zapper(int id, const char *line)
     cyc_tcp_ok(id, fields);
 }
 
+#if NESRECOMP_DEBUG_TCP
+static void tcp_interpolation(int id,const char *line) {
+    (void)line;char fields[512];cyc_interpolation_json(fields,sizeof fields);cyc_tcp_ok(id,fields);
+}
+#endif
 static void tcp_setup(void)
 {
     int port = s_tcp_port;
@@ -1338,7 +1533,10 @@ static void tcp_setup(void)
     cyc_tcp_register("step", "advance a paused runtime by frames (offline)", tcp_step);
     cyc_tcp_register("zapper", "aim x/y, trigger, mouse true; optional window_x/window_y", tcp_zapper);
     cyc_tcp_register("state", "frame, menu, drive, toast, HLE, disk save, bindings, build", tcp_state);
+    cyc_tcp_register("interpolation", "presentation-only interpolation status", tcp_interpolation);
     cyc_tcp_register("headroom", "cumulative device and guest cost counters", tcp_headroom);
+    cyc_tcp_register("replay_report", "one bug-report ZIP: the newest replay segments, the machine now, the picture; text (optional)", tcp_replay_report);
+    cyc_tcp_register("audio", "the audio bridge: queued_ms, rates, pushed/pulled frames, underruns, overflow drops, concealed stalls", tcp_audio);
     cyc_tcp_register("key", "hold an SDL key through the bindings: name, frames", tcp_key);
     cyc_tcp_register("pad", "hold virtual game controller buttons: buttons (a+start), frames", tcp_pad);
     cyc_tcp_register("action", "hold an action: name (a..right, disk, menu, ...), player, frames", tcp_action);
@@ -1349,7 +1547,10 @@ static void tcp_setup(void)
     cyc_tcp_register("read_ram", "CPU address space bytes: addr, len", tcp_read_ram);
     cyc_tcp_register("write_ram", "QA poke one RAM byte: addr, val", tcp_write_ram);
     cyc_tcp_register("cheat", "QA cheat: text \"POKE|HOLD|HOLD_MAX|HOLD_MIN addr[-last] byte [IF addr op byte]\" or \"UNHOLD addr|ALL\"; no text lists holds", tcp_cheat);
-    cyc_tcp_register("ring_dump", "the always-on event ring to a file: path, first, last", tcp_ring);
+#if NESRECOMP_DEBUG_RINGS
+    /* Development builds only: a player build has no event ring (cyc_ring.h). */
+    cyc_tcp_register("ring_dump", "the event ring to a file: path, first, last", tcp_ring);
+#endif
     cyc_tcp_register("save_state", "write a save state (cyc_state.h): path", tcp_save_state);
     cyc_tcp_register("load_state", "load a save state: path", tcp_load_state);
     cyc_tcp_register("video", "the presented width: mode stock|16:9|21:9|32:9|fit (optional)", tcp_video);
@@ -1383,6 +1584,8 @@ static void tcp_tick(void)
     for (int s = 0; s < CYC_SC_COUNT; ++s)
         if (s_sc_hold[s]) --s_sc_hold[s];
 }
+
+#endif /* NESRECOMP_DEBUG_TCP */
 
 /* ---- the dev build's drive bar (under the picture, never in it) ---- */
 
@@ -1486,7 +1689,7 @@ static void present_shot(long frame)
         const char *base = s_present_out, *dot = strrchr(base, '.');
         int stem = (int)(dot ? (size_t)(dot - base) : strlen(base));
         snprintf(path, sizeof(path), "%.*s_%05ld%s", stem, base, frame, dot ? dot : ".png");
-        if (!cyc_write_png(path, px, w, h)) fprintf(stderr, "cannot write %s\n", path);
+        if (rp_png_write_argb(path, px, w, h, w) != 0) fprintf(stderr, "cannot write %s\n", path);
     }
     free(px);
 }
@@ -1510,7 +1713,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     if(allow_gpu){
         w=256*hdpack_scale();h=240*hdpack_scale();
         if(!ensure_texture(w,h))return;
-        if(!s_hd_gpu_tried){s_hd_gpu=cyc_hd_gpu_create(s_ren,s_tex);s_hd_gpu_tried=true;
+        if(!s_hd_gpu_tried){s_hd_gpu=cyc_hd_gpu_create(s_ren,rp_sdl2_texture(s_pres));s_hd_gpu_tried=true;
             if(!s_hd_gpu)fprintf(stderr,"[HD GPU] unavailable; portable pack resolution %d\n",hdpack_scale());}
         if(s_hd_gpu){
             uint64_t begin=SDL_GetPerformanceCounter();
@@ -1555,17 +1758,18 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     (void)toast_title;
     (void)toast_body;
 #endif
-    if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);
+    if(!gpu_texture)rp_sdl2_upload(s_pres, pic, w * 4);
     SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
     SDL_RenderClear(s_ren);
     SDL_Rect dst = { 0, 0, w, h };
 #ifdef NESRECOMP_CYCLE_HDPACK
     if(gpu_texture){
-        SDL_SetTextureScaleMode(gpu_texture,s_set.linear_filter?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
+        /* already drawn at a multiple of the NES size: Sharp finishes it linearly */
+        SDL_SetTextureScaleMode(gpu_texture,s_set.linear_filter||s_set.sharp_filter?SDL_ScaleModeLinear:SDL_ScaleModeNearest);
         cyc_hd_gpu_present_begin(s_hd_gpu);
     }
 #endif
-    SDL_Texture *display_texture = gpu_texture ? gpu_texture : s_tex;
+    SDL_Texture *display_texture = gpu_texture ? gpu_texture : rp_sdl2_texture(s_pres);
     if (s_set.shader_path[0] && !s_shader_tried) {
         s_shader_tried = true;
         s_shader = cyc_shader_create(s_ren, s_set.shader_path);
@@ -1578,7 +1782,8 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #endif
     bool shader_drawn = allow_shader &&
         cyc_shader_draw(s_shader, s_win, s_ren, display_texture, &dst, s_set.linear_filter != 0);
-    if (!shader_drawn) SDL_RenderCopy(s_ren, display_texture, NULL, &dst);
+    if (!shader_drawn)
+        rp_sdl2_copy(s_pres, display_texture, NULL, &dst, w, h, gpu_texture ? 0 : sharp_factor());
     CycZapperState gun;
     if (s_emu_frame_active) gun = s_present_zapper;
     else cyc_zapper_state(&gun);
@@ -1605,6 +1810,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
 #ifdef CYC_WITH_RECOMP_UI
     cyc_ui_render();
 #endif
+#if NESRECOMP_DEBUG_TCP
     if (s_ui_shot_id >= 0) {
         /* the TCP server's `screenshot layer ui`: everything drawn this frame */
         int ow = 0, oh = 0;
@@ -1616,7 +1822,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         SDL_RenderGetViewport(s_ren, &viewport);
         SDL_RenderSetViewport(s_ren, NULL);
         bool ok = px && SDL_RenderReadPixels(s_ren, NULL, SDL_PIXELFORMAT_ARGB8888, px, ow * 4) == 0 &&
-                  cyc_write_png(s_ui_shot, px, ow, oh);
+                  rp_png_write_argb(s_ui_shot, px, ow, oh, ow) == 0;
         SDL_RenderSetViewport(s_ren, &viewport);
         free(px);
         char q[1100], fl[1200];
@@ -1626,6 +1832,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         else cyc_tcp_err(s_ui_shot_id, SDL_GetError());
         s_ui_shot_id = -1;
     }
+#endif
 }
 
 /* ---- in-between pictures (cyc_host_extras.h present_rate) ----
@@ -1789,8 +1996,11 @@ static void trace_shortcut(int sc, const CycInputFrame *in)
 {
     const CycBinding *b = &s_set.bind.shortcut[sc];
     const char *src = "?";
+#if NESRECOMP_DEBUG_TCP
     if (s_sc_hold[sc]) src = "tcp";
-    else if (b->key > 0 && b->key < in->key_count && in->keys[b->key]) src = SDL_GetScancodeName((SDL_Scancode)b->key);
+    else
+#endif
+    if (b->key > 0 && b->key < in->key_count && in->keys[b->key]) src = SDL_GetScancodeName((SDL_Scancode)b->key);
     else if (b->pad) src = "controller";
     uint32_t buttons = 0;
     for (int i = 0; i < in->pad_count; ++i) buttons |= in->pad_buttons[i];
@@ -1860,7 +2070,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         fprintf(stderr, "--uncapped requires a positive --exit-after frame limit\n");
         return 2;
     }
-    s_running=true;s_frames_done=(long)cyc_ring_frame;s_tex=NULL;s_pad_count=0;s_vpad_joy=NULL;
+    s_running=true;s_frames_done=(long)cyc_ring_frame;s_pres=NULL;s_tex_ok=false;s_pad_count=0;s_vpad_joy=NULL;
     /* a path names the game by its file's stem */
     char title[256];
     const char *base = title_in, *s1 = strrchr(title_in, '/'), *s2 = strrchr(title_in, '\\');
@@ -1887,11 +2097,13 @@ int cyc_sdl_main(const char *title_in, int scale)
             cyc_settings_profile(&s_set, s_extras->input_profile);
         }
     }
+#if NESRECOMP_DEBUG_TCP
     memset(s_key_hold, 0, sizeof s_key_hold);
     memset(s_pad_hold, 0, sizeof s_pad_hold);
     memset(s_act_hold, 0, sizeof s_act_hold);
     memset(s_game_hold, 0, sizeof s_game_hold);
     memset(s_sc_hold, 0, sizeof s_sc_hold);
+#endif
     if (scale > 0) s_set.window_scale = scale;
     s_fds = cyc_is_fds();
     s_set.bind.shortcut_off = s_fds ? 0u : (1u << CYC_SC_DISK);
@@ -1957,19 +2169,41 @@ int cyc_sdl_main(const char *title_in, int scale)
     s_have_menu = cyc_ui_init(s_win, s_ren, &host);
 #endif
 
-    /* Audio is queued as frames produce it; fast forward and the menu drop it. */
+    /* Audio: the machine's rate is fixed for the session (netplay boots the
+     * same one); the device may run at its own rate, and the bridge resamples
+     * and absorbs the drift between the two clocks (see s_audio_bridge). Heard
+     * frames are pushed as they finish; fast forward and the menu push nothing. */
+    const int machine_rate = (int)cyc_session_audio_rate(AUDIO_RATE);
     SDL_AudioSpec want = { 0 }, have;
-    want.freq = (int)cyc_session_audio_rate(AUDIO_RATE);
+    want.freq = machine_rate;
     want.format = AUDIO_S16SYS;
     want.channels = 1;
     want.samples = 1024;
-    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    want.callback = audio_callback;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
+    if (!dev) cyc_diagnostics_error("SDL audio: %s (continuing without sound)\n", SDL_GetError());
+    else {
+        rab_config bridge;
+        rab_config_defaults(&bridge);
+        bridge.delivery_profile = RECOMP_AUDIO_GENESIS;
+        bridge.channels = 1;
+        bridge.source_rate = machine_rate;
+        bridge.host_rate = have.freq;
+        s_audio_bridge = recomp_audio_create(&bridge);
+        if (!s_audio_bridge) {
+            cyc_diagnostics_error("audio bridge: cannot start for %d -> %d Hz (continuing without sound)\n",
+                                  machine_rate, have.freq);
+            SDL_CloseAudioDevice(dev);
+            dev = 0;
+        }
+    }
     s_audio_dev = dev;
-    s_audio_rate = dev ? have.freq : 0;
-    if (dev && cyc_audio_enable(have.freq)) SDL_PauseAudioDevice(dev, s_review_paused?1:0);
-    else if (!dev) cyc_diagnostics_error("SDL audio: %s (continuing without sound)\n", SDL_GetError());
-    cyc_diagnostics_note("audio device=%u driver=%s rate=%d game_controllers=%d", dev,
-        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", dev ? have.freq : 0, SDL_NumJoysticks());
+    s_audio_rate = dev ? machine_rate : 0;
+    s_audio_device_rate = dev ? have.freq : 0;
+    if (dev && cyc_audio_enable(machine_rate)) SDL_PauseAudioDevice(dev, s_review_paused?1:0);
+    cyc_diagnostics_note("audio device=%u driver=%s rate=%d device_rate=%d bridge=recomp-audio-core game_controllers=%d", dev,
+        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", s_audio_rate, s_audio_device_rate,
+        SDL_NumJoysticks());
 #ifdef NESRECOMP_NET
     if(cyc_net_boot()!=0)s_running=false;
     if(s_review_paused && nes_netplay_active()) {
@@ -1978,7 +2212,9 @@ int cyc_sdl_main(const char *title_in, int scale)
 #endif
 
     if (s_vpad_path && vpad_load(s_vpad_path)) vpad_attach();
+#if NESRECOMP_DEBUG_TCP
     tcp_setup();
+#endif
     open_pads();
     cyc_replay_set_config_path(s_set_path);
     cyc_replay_init(title);
@@ -2012,16 +2248,21 @@ int cyc_sdl_main(const char *title_in, int scale)
         cyc_state_ui_configure(s_set.rewind_enabled, s_set.rewind_depth, s_set.rewind_interval);
 #endif
         vpad_tick(s_frames_done);
+#if NESRECOMP_DEBUG_TCP
         cyc_tcp_poll();
         tcp_tick();
+#endif
         SDL_Event ev;
         bool open = menu_open();
         while (SDL_PollEvent(&ev)) {
             /* The fullscreen chord belongs to the window, including while
              * the runtime menu is open; it must not also accept a menu row. */
             if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) &&
-                ((ev.key.keysym.mod & KMOD_ALT) || s_key_hold[SDL_SCANCODE_LALT] ||
-                 s_key_hold[SDL_SCANCODE_RALT] || s_fullscreen_chord) &&
+                ((ev.key.keysym.mod & KMOD_ALT) || s_fullscreen_chord
+#if NESRECOMP_DEBUG_TCP
+                 || s_key_hold[SDL_SCANCODE_LALT] || s_key_hold[SDL_SCANCODE_RALT]
+#endif
+                ) &&
                 (ev.key.keysym.scancode == SDL_SCANCODE_RETURN || ev.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
                 continue;
             trace_input(&ev, open);
@@ -2082,6 +2323,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         CycInputState st;
         read_frame(&in);
         cyc_input_eval(&s_set.bind, &in, &st);
+#if NESRECOMP_DEBUG_TCP
         for (int p = 0; p < CYC_INPUT_PLAYERS; ++p)            /* TCP-held actions */
             for (int b = 0; b < CYC_INPUT_BUTTONS; ++b)
                 if (s_act_hold[p][b]) st.buttons[p] |= (uint8_t)(0x80 >> b);
@@ -2090,6 +2332,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                 if (s_game_hold[p][b]) st.game_buttons[p] |= 1u << b;
         for (int i = 0; i < CYC_SC_COUNT; ++i)
             if (s_sc_hold[i]) st.shortcut[i] = true;
+#endif
         bool edge[CYC_SC_COUNT];
         for (int i = 0; i < CYC_SC_COUNT; ++i) {
             edge[i] = st.shortcut[i] && !prev[i];
@@ -2136,7 +2379,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             time_t t = time(NULL);
             strftime(when, sizeof(when), "%Y%m%d_%H%M%S", localtime(&t));
             snprintf(name, sizeof(name), "%s/%s_%s_%02d.png", dir, stem, when, shot++ % 100);
-            if (cyc_write_png(name, pic, pw, ph)) {
+            if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) {
                 printf("saved %s\n", name);
                 note("Screenshot", strrchr(name, '/') + 1);
             } else {
@@ -2144,7 +2387,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             }
         }
         open = menu_open();
-        if (open && dev) SDL_ClearQueuedAudio(dev);
+        if (open) audio_silence();
         if (was_open && !open) {
             hold_input = true;
             s_zapper_release = true;
@@ -2177,6 +2420,8 @@ int cyc_sdl_main(const char *title_in, int scale)
         bool inactive = s_pause_unfocused && !s_hidden && !(SDL_GetWindowFlags(s_win) & SDL_WINDOW_INPUT_FOCUS);
         bool loading = false, fast = false;
         bool online=false,replay=false;
+        bool host_cost_frame = false;
+        uint64_t host_wait_ns = 0;
 #ifdef NESRECOMP_NET
         online=nes_netplay_active();
         if(online&&cyc_net_leaving()){s_running=false;break;}
@@ -2232,6 +2477,8 @@ int cyc_sdl_main(const char *title_in, int scale)
             s_pace_frame_start = SDL_GetPerformanceCounter();
             cyc_picture_unobserved(CYC_PICTURE_UNOBSERVED_HOST, fast && !s_uncapped &&
                 s_pace_frame_start - shown < frame_ticks / 2);
+            cyc_ring_host_frame_begin((uint64_t)(cyc_host_frame_seconds() * 1e9));
+            host_cost_frame = true;
             cyc_session_frame_begin();
             /* The last picture's remaining in-between pictures while this
              * frame runs on the emulation thread (see ib_present). */
@@ -2249,6 +2496,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                 cyc_run_frame();
             }
             s_ib.on = false;
+            cyc_ring_host_machine_done();
             s_pace_emu_done = SDL_GetPerformanceCounter();
             cyc_session_frame_end();
             s_pace_extras_done = SDL_GetPerformanceCounter();
@@ -2270,26 +2518,35 @@ int cyc_sdl_main(const char *title_in, int scale)
         }
         int16_t pcm[4096];
         size_t n;
+        /* Every sample still goes through the title's and the HD pack's
+         * mixers (they keep state). Heard audio goes to the bridge; anything
+         * else empties it at once, so silence stays silence and nothing from
+         * before is heard when sound returns. Resimulated netplay frames are
+         * not heard and do not silence the live frames around them. Audio
+         * never flows back into the machine. */
+        const bool heard = dev && !fast && !open && !inactive && !s_review_paused && s_set.audio_enabled;
+        if (!heard && !replay) audio_silence();
         while ((n = cyc_audio_read(pcm, 4096)) > 0) {
             cyc_session_audio_mix(pcm,n,(unsigned)s_audio_rate);
             audio_samples_produced += n;
-            /* Keep latency bounded: skip a frame's audio if ~100 ms are queued. */
-            if (replay || !dev || fast || open || inactive || s_review_paused || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)
+            if (replay || !heard)
                 continue;
             if (s_set.volume < 100)
                 for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);
-            SDL_QueueAudio(dev, pcm, (Uint32)(n * sizeof(int16_t)));
+            audio_push(pcm, n);
             audio_samples_queued += n;
         }
+#if NESRECOMP_DEBUG_TCP
         if(s_review_step_id>=0 && !s_review_steps) {
             review_status(s_review_step_id);s_review_step_id=-1;
         }
+#endif
 #ifdef NESRECOMP_NET
         /* Keep audio extras inside the completed simulation tick, matching
          * the headless host and any freshly captured live-tip baseline. */
         if(online)cyc_net_finish();
 #endif
-        if(replay){next=SDL_GetPerformanceCounter();continue;}
+        if(replay){if(host_cost_frame)cyc_ring_host_frame_end(0,true);next=SDL_GetPerformanceCounter();continue;}
 
         /* Keep guest deadlines independent of the display. A late picture is
          * dropped while the next guest frame catches up; every guest frame's
@@ -2298,7 +2555,9 @@ int cyc_sdl_main(const char *title_in, int scale)
          * presents rather than slowing guest execution. */
         Uint64 tnow = SDL_GetPerformanceCounter();
         bool unpaced = fast || s_uncapped;
-        renderer_vsync(s_set.vsync && !unpaced);
+        cyc_interpolation_window(s_win);
+        const bool high_refresh=s_extras && s_extras->present_phase && s_extras->present_rate;
+        renderer_vsync(s_set.vsync && !unpaced && !high_refresh);
         bool present = cyc_frame_present_due(tnow, next, frame_ticks, shown,
                                              s_vsync_active, unpaced || open || inactive);
         if (present && !(unpaced && s_vsync_active) &&
@@ -2315,6 +2574,7 @@ int cyc_sdl_main(const char *title_in, int scale)
              * hold creeps 0.2 ms a frame earlier, so a slow frame's delay
              * does not stay; it never waits more than half a frame. */
             static Uint64 s_pic_due;
+            const uint64_t host_present_wait_start = cyc_ring_host_clock_ns();
             const bool steady = s_extras && s_extras->present_from_snapshot && s_extras->present_rate &&
                                 !s_vsync_active && !unpaced && !loading && !open && !inactive;
             /* Never hold a picture past 80% of its frame: one slow frame (a
@@ -2333,6 +2593,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             shown = SDL_GetPerformanceCounter();
             /* from when this picture was handed over, so the hold itself adds nothing */
             s_pic_due = steady ? pace_before + frame_ticks - freq / 5000 : 0;   /* creeps 0.2 ms a frame earlier */
+            host_wait_ns += cyc_ring_host_clock_ns() - host_present_wait_start;
             {
                 /* CYC_PACING_LOG=FILE: when each picture is drawn and shown
                  * (ms from the frame's scheduled start), for pacing checks. */
@@ -2373,6 +2634,7 @@ int cyc_sdl_main(const char *title_in, int scale)
 #else
         (void)fps_mark; (void)native_mark; (void)cycles_mark; (void)frames;
 #endif
+        if (host_cost_frame) cyc_ring_host_frame_end(host_wait_ns,false);
         if (s_exit_after >= 0 && s_frames_done >= s_exit_after) s_running = false;
         if(pacing_log)fprintf(pacing_log,"%ld,%llu,%llu\n",s_frames_done,(unsigned long long)SDL_GetPerformanceCounter(),(unsigned long long)shown);
 
@@ -2443,15 +2705,31 @@ int cyc_sdl_main(const char *title_in, int scale)
     emu_stop();
     cyc_diagnostics_note("game loop ended; releasing SDL resources");
     save_settings();
+#if NESRECOMP_DEBUG_TCP
     cyc_tcp_stop();
+#endif
     cyc_replay_shutdown();
 #ifdef CYC_WITH_RECOMP_UI
     if (s_have_menu) cyc_ui_shutdown();
 #endif
-    if (dev) SDL_CloseAudioDevice(dev);
+    if (dev) {
+        rab_stats a; bool fed; uint64_t stalls;
+        audio_observe(&a, &fed, &stalls);
+        cyc_diagnostics_note("audio bridge: pushed=%llu pulled=%llu underruns=%llu overflow_drops=%llu concealed=%llu/%llu stall_silences=%llu",
+            (unsigned long long)a.pushed_frames, (unsigned long long)a.pulled_frames,
+            (unsigned long long)a.underrun_events, (unsigned long long)a.overflow_drops,
+            (unsigned long long)a.stretch_events, (unsigned long long)a.stretch_frames,
+            (unsigned long long)stalls);
+        SDL_CloseAudioDevice(dev);
+    }
+    recomp_audio_destroy(s_audio_bridge);   /* after the callback has stopped */
+    s_audio_bridge = NULL;
+    s_audio_fed = false;
+    memset(&s_audio_past, 0, sizeof(s_audio_past));
+    s_audio_stall_silences = 0;
     s_audio_dev = 0;
     s_audio_rate = 0;
-    s_audio_dev = 0;
+    s_audio_device_rate = 0;
     for (int i = 0; i < s_pad_count; ++i) {
         SDL_GameControllerClose(s_pads[i]);s_pads[i]=NULL;
     }
@@ -2464,7 +2742,9 @@ int cyc_sdl_main(const char *title_in, int scale)
 #endif
     cyc_shader_destroy(s_shader,false);s_shader=NULL;s_shader_tried=false;
     pointer_hidden(false);   /* the launcher and the desktop get the pointer back */
-    SDL_DestroyTexture(s_tex);
+    rp_sdl2_destroy(s_pres);   /* before its renderer */
+    s_pres = NULL;
+    s_tex_ok = false;
     SDL_DestroyRenderer(s_ren);
     SDL_DestroyWindow(s_win);
     SDL_Quit();

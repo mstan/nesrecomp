@@ -63,7 +63,8 @@ add_executable(cyc_hdpack_state_test tests/hdpack_state_selftest.c)
 add_test(NAME cyc_hdpack_state_test COMMAND cyc_hdpack_state_test)
 
 foreach(kind candidate reference)
-    add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c)
+    # hdpack_plan_probe.c includes runner/src/hdpack.c, which calls hdpack_audio_*.
+    add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c ../src/hdpack_audio.c)
     target_include_directories(cyc_hdpack_plan_${kind} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)
 endforeach()
@@ -116,7 +117,7 @@ if(SDL2_FOUND)
         add_executable(cyc_voxel_${kind}_test tests/voxel_retained_test.c)
         target_include_directories(cyc_voxel_${kind}_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
             ${CMAKE_CURRENT_SOURCE_DIR}/../include)
-        target_compile_definitions(cyc_voxel_${kind}_test PRIVATE NESRECOMP_CYCLE_PRESENTATION SDL_MAIN_HANDLED)
+        target_compile_definitions(cyc_voxel_${kind}_test PRIVATE SDL_MAIN_HANDLED)
         target_link_libraries(cyc_voxel_${kind}_test PRIVATE SDL2::SDL2)
         if(UNIX)
             target_link_libraries(cyc_voxel_${kind}_test PRIVATE m)
@@ -203,6 +204,9 @@ if(SDL2_FOUND)
         target_include_directories(${t} PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
             "${NESRECOMP_RECOMP_UI}/src" "${NESRECOMP_RECOMP_UI}/src/common")
         target_link_libraries(${t} PRIVATE SDL2::SDL2)
+        if(NESRECOMP_DISK_SOURCES)
+            target_compile_definitions(${t} PRIVATE CYC_TEST_DISK_PROVIDER=1)
+        endif()
         target_compile_definitions(${t} PRIVATE SDL_MAIN_HANDLED _CRT_SECURE_NO_WARNINGS
             "CYC_GAME_PASSWORD_SAVE=\"test-password.srm\"" "CYC_GAME_PASSWORD_SAVE_LABEL=\"Mantra\""
             "CYC_LAUNCHER_ROM_SHA256=\"ab00000000000000000000000000000000000000000000000000000000000001\"")
@@ -740,7 +744,8 @@ add_test(NAME cyc_prg_guards_test
 if(TARGET SDL2::SDL2)
     # Existing HD corpus, also consumed by the real resident renderer. Hosts
     # without a usable GL context skip this optional check; CPU tests still run.
-    add_executable(cyc_hdpack_gpu_test tests/hdpack_plan_probe.c tests/hdpack_gpu_probe.c cyc_hd_gpu.c cyc_hd_gpu_cache.c)
+    add_executable(cyc_hdpack_gpu_test tests/hdpack_plan_probe.c tests/hdpack_gpu_probe.c cyc_hd_gpu.c cyc_hd_gpu_cache.c
+        ../src/hdpack_audio.c)
     target_compile_definitions(cyc_hdpack_gpu_test PRIVATE CYC_WITH_SDL=1 NESRECOMP_HDPACK_GPU_PROBE=1 NESRECOMP_HDPACK_CACHE_PROBE=1)
     target_include_directories(cyc_hdpack_gpu_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/../include ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)
@@ -753,7 +758,7 @@ if(TARGET SDL2::SDL2)
     add_executable(cyc_voxel_profile_test tests/voxel_profile_test.c)
     target_include_directories(cyc_voxel_profile_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
         ${CMAKE_CURRENT_SOURCE_DIR}/../include)
-    target_compile_definitions(cyc_voxel_profile_test PRIVATE NESRECOMP_CYCLE_PRESENTATION SDL_MAIN_HANDLED)
+    target_compile_definitions(cyc_voxel_profile_test PRIVATE SDL_MAIN_HANDLED)
     target_link_libraries(cyc_voxel_profile_test PRIVATE SDL2::SDL2)
     if(MSVC)
         target_compile_options(cyc_voxel_profile_test PRIVATE /Gy /Gw)

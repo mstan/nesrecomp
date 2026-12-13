@@ -24,7 +24,7 @@ def png_read(path):
         if kind==b'IHDR':width,height,depth,mode,_,_,_=struct.unpack('>IIBBBBB',payload);assert depth==8 and mode==2
         if kind==b'IDAT':compressed.extend(payload)
     raw=zlib.decompress(compressed);stride=width*3
-    assert all(raw[y*(stride+1)]==0 for y in range(height)) # cyc_png.c emits RGB, filter 0.
+    assert all(raw[y*(stride+1)]==0 for y in range(height)) # rp_png_write_argb (recomp-presentation-core) emits RGB, filter 0.
     return width,height,[raw[y*(stride+1)+1:(y+1)*(stride+1)] for y in range(height)]
 
 

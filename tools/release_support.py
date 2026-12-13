@@ -3,10 +3,10 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import zipfile
+from build_record import cache_values, require_player_build, stage as stage_build_record
 
 
 def run(argv, **kwargs):
@@ -17,11 +17,6 @@ def run(argv, **kwargs):
 def digest(path):
     with Path(path).open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def cache_values(build):
-    return dict(re.findall(r'^([^:#=\r\n]+):[^=\r\n]+=([^\r\n]*)$',
-                           (Path(build) / 'CMakeCache.txt').read_text(), re.MULTILINE))
 
 
 def check_files(names):
@@ -54,14 +49,18 @@ def collect_licenses(stage, cache, project):
     for key, fallback, name in [('recomp_net_SOURCE_DIR', engine / 'lib/recomp-net', 'recomp-net'),
                                 ('retcomm_rbengine_SOURCE_DIR', engine / 'lib/retcomm-rbengine', 'retcomm-rbengine')]:
         notices[name + '-LICENSE.txt'] = Path(cache.get(key, str(fallback))) / 'LICENSE'
-    for provider in ('mod', 'persistence', 'input', 'diagnostics'):
+    if cache.get('libjuice_SOURCE_DIR'):
+        notices['libjuice-LICENSE.txt'] = Path(cache['libjuice_SOURCE_DIR']) / 'LICENSE'
+    # Every shared core is compiled into every program (cmake/NesSharedRuntime.cmake),
+    # so each notice is required; a missing one fails the copy below.
+    for provider in ('mod', 'persistence', 'input', 'diagnostics', 'audio', 'presentation'):
         directory = Path(cache.get('NESRECOMP_SHARED_CORE_ROOT', str(engine / 'external/shared-cores')))
-        notice = directory / ('recomp-' + provider + '-core') / 'LICENSE'
-        if notice.is_file():
-            notices['recomp-' + provider + '-core-LICENSE.txt'] = notice
+        notices['recomp-' + provider + '-core-LICENSE.txt'] = directory / ('recomp-' + provider + '-core') / 'LICENSE'
     dest = stage / 'licenses'
     dest.mkdir(exist_ok=True)
     for name, path in notices.items():
+        if not Path(path).is_file():
+            raise RuntimeError(f'Missing license: {path}')
         shutil.copy2(path, dest / name)
     return notices
 
@@ -89,9 +88,13 @@ def main():
     parser.add_argument('--build', required=True, type=Path)
     parser.add_argument('--project', required=True, type=Path)
     parser.add_argument('--licenses', action='store_true')
+    parser.add_argument('--build-record', metavar='TARGET')
     args = parser.parse_args()
+    require_player_build(cache_values(args.build))
     if args.licenses:
         collect_licenses(args.stage, cache_values(args.build), args.project)
+    if args.build_record:
+        stage_build_record(args.build, args.stage, args.build_record)
     check_files(p.relative_to(args.stage) for p in args.stage.rglob('*') if p.is_file())
 
 

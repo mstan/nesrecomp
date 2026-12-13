@@ -13,13 +13,11 @@ CMake target enables it.
 
 ## Title integration
 
-After `include(runner/runner.cmake)`, `add_executable()`, and -- when the game
-links the launcher -- `include(recomp-ui/recomp_ui.cmake)`:
+After `nesrecomp_add_cycle_game()` (`runner/cyc/project.cmake`; its `PLAYERS`
+sets the lobby seat ceiling and the seats the host routes, 2 to 4):
 
 ```cmake
-target_compile_definitions(MyGame PRIVATE
-    NESRECOMP_GAME_PLAYERS=4          # lobby seat ceiling (2..4)
-    NESRECOMP_INPUT_SEATS=4)          # seats the runner routes (2..4)
+nesrecomp_add_cycle_game(MyGame ROM "${NESRECOMP_ROM}" PLAYERS 4 ...)
 nesrecomp_enable_recomp_net(MyGame)   # recomp-net + retcomm-rbengine
 ```
 
@@ -43,16 +41,19 @@ backend (b688ca7 or later; SMB pins 9edc243).
    NMI, after every local source.
 2. **Session configuration.** Every setting a match may vary is a key
    (`nes_session_config.h`): `get`, `apply`, `restore`, optionally an `offer`
-   (what the host proposes; read it from the offline selection, since a match
-   commits no mods) and one `finalize` rule for cross-key exclusions. The
-   engine registers `widescreen`. Anything not registered cannot differ,
-   because a netplay launch commits no mods.
+   (what the host proposes, read from its selection before PLAY commits it)
+   and one `finalize` rule for cross-key exclusions. The engine registers
+   `widescreen` and `mods`: the identity of the committed mod set, so a match
+   runs the mods its peers agreed on and a peer whose set differs is refused
+   before frame 0. Anything not registered cannot differ.
 3. **Snapshot domain.** Architectural state a mod keeps outside guest RAM must
    be a mod save-state record (`mod_savestate.h`); it is then in the rollback
    snapshot and the digest automatically. Prove it with `NES_RB_PROBE` over
    the mod's scenes (0 divergences, 0 symmetry failures).
-4. **Local-only features.** `nes_mod_set_local_only()` still refuses an online
-   launch; use it only for a feature that genuinely cannot run networked.
+4. **Local-only features.** A plugin that genuinely cannot run networked calls
+   `nes_mod_register_local_only_plugin()` at construction; online sessions leave
+   its features out (logged, the player's selection kept). Nothing refuses a
+   session for a mod.
 
 ### Soft-return / rematch checklist
 

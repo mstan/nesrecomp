@@ -47,10 +47,7 @@ $configureArgs = @(
     "-DCMAKE_CXX_COMPILER=$cxxCompiler",
     "-DCMAKE_C_COMPILER_LAUNCHER=$ccache",
     "-DCMAKE_CXX_COMPILER_LAUNCHER=$ccache",
-    '-DCMAKE_EXE_LINKER_FLAGS=',
-    '-DNESRECOMP_ENABLE_TRACE=OFF',
-    '-DNESRECOMP_ENABLE_STACK_TRACKING=OFF',
-    '-DNESRECOMP_ENABLE_POSTMORTEM_RINGS=OFF'
+    '-DCMAKE_EXE_LINKER_FLAGS='
 )
 if ($FastValidation) {
     # Public-title regression checks exercise deterministic behavior rather
