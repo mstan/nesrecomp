@@ -7,7 +7,7 @@
  *   player 1 keyboard: Z = A, X = B, Backslash = Select, Return = Start, arrows
  *   controllers: A = A, X = B, Back = Select, Start, D-pad (and the left stick)
  *   Disk: D / LB   Menu: Escape / RB   Fast-forward: Tab / RT (held)
- *   Screenshot: F12 (the picture only, cyc_shot_NNNN.png)   Fullscreen: F11
+ *   Screenshot: F12 (the picture only, screenshots/<image>_<time>.png)   Fullscreen: F11
  *
  * Disk (FDS only, cyc_disk_action.h): the first press shows a toast with the
  * drive's state; each press while it is up swaps to the next side; after it
@@ -99,6 +99,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #define make_dir(p) _mkdir(p)
@@ -528,6 +529,7 @@ static void note(const char *title, const char *body)
     s_note_until = SDL_GetTicks64() + 2500;
     printf("[cyc state] f=%ld %s%s%s\n", s_frames_done, title, body && *body ? ": " : "", body ? body : "");
     fflush(stdout);
+    cyc_diagnostics_note("[input] f=%ld %s%s%s", s_frames_done, title, body && *body ? ": " : "", body ? body : "");
 }
 
 static void state_slot(char *out, size_t n)
@@ -1301,6 +1303,34 @@ static void tcp_mod_stats(int id, const char *line)
     cyc_tcp_ok(id, f);
 }
 
+/* Coverage while playing: where the CPU cycles went (recompiled code or the
+ * interpreter, split as cyc_run.h does) and, with --play-miss-log, the ROM
+ * instruction starts this run met on the interpreter for the first time, the
+ * latest first. A tool polls it to show whether a session still finds code. */
+static void tcp_coverage(int id, const char *line)
+{
+    (void)line;
+    char f[1200];
+    int at = snprintf(f, sizeof(f),
+                      "\"frame\":%ld,\"native\":%s,\"native_cycles\":%llu,\"interp_rom_cycles\":%llu,"
+                      "\"interp_ram_cycles\":%llu,\"interp_prg_ram_cycles\":%llu,\"interp_other_cycles\":%llu,"
+                      "\"logging\":%s,\"new_rom\":%u,\"recent\":[",
+                      s_frames_done, cyc_run_native ? "true" : "false",
+                      (unsigned long long)cyc_run_native_cycles, (unsigned long long)cyc_run_interp_rom_cycles,
+                      (unsigned long long)cyc_run_interp_ram_cycles, (unsigned long long)cyc_run_interp_prg_ram_cycles,
+                      (unsigned long long)cyc_run_interp_other_cycles, cyc_run_miss ? "true" : "false",
+                      cyc_run_miss_new);
+    unsigned n = cyc_run_miss_new < CYC_RUN_MISS_RECENT ? cyc_run_miss_new : CYC_RUN_MISS_RECENT;
+    for (unsigned k = 0; k < n && at < (int)sizeof(f) - 32; ++k) {
+        unsigned index = cyc_run_miss_recent[(cyc_run_miss_new - 1 - k) % CYC_RUN_MISS_RECENT], bank;
+        uint16_t addr;
+        cyc_run_miss_decode(index, &bank, &addr);
+        at += snprintf(f + at, sizeof(f) - (size_t)at, "%s\"%02X:%04X\"", k ? "," : "", bank, addr);
+    }
+    snprintf(f + at, sizeof(f) - (size_t)at, "]");
+    cyc_tcp_ok(id, f);
+}
+
 #ifdef CYC_WITH_RECOMP_UI
 /* Offline QA: one Mods feature on/off as the runtime menu's row does it: the
  * provider's feature_enable, a commit for the running image (which persists
@@ -1526,6 +1556,7 @@ static void tcp_setup(void)
     cyc_tcp_register("video", "the presented width: mode stock|16:9|21:9|32:9|fit (optional)", tcp_video);
     cyc_tcp_register("window_size", "resize the window (Fit follows its drawable): w, h", tcp_window_size);
     cyc_tcp_register("mod_stats", "hook sites, isolated calls, compositor counts", tcp_mod_stats);
+    cyc_tcp_register("coverage", "native/interpreted cycles; new ROM code met this run (--play-miss-log)", tcp_coverage);
 #ifdef CYC_WITH_RECOMP_UI
     cyc_tcp_register("mod_feature", "a Mods feature on/off as the menu does: package, feature, enabled", tcp_mod_feature);
 #endif
@@ -1896,6 +1927,89 @@ static void emu_stop(void)
     s_emu_thread = NULL;
 }
 
+/* ---- input trace (diagnostics log) ----
+ * Records the inputs that can open the menu, the state panels or load a state
+ * (function and control keys, every controller button, triggers and sticks
+ * past half travel, mouse clicks, focus changes) so a report of the game
+ * "doing things by itself" shows what it received. Capped per session. */
+static int s_trace_left = 4000;
+static bool trace_states_open(void)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    return cyc_state_ui_is_open();
+#else
+    return false;
+#endif
+}
+static void trace_input(const SDL_Event *ev, bool open)
+{
+    if (s_trace_left <= 0) return;
+    char what[160] = "";
+    switch (ev->type) {
+    case SDL_KEYDOWN: {
+        SDL_Scancode sc = ev->key.keysym.scancode;
+        if (ev->key.repeat) return;
+        bool control = (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) || sc == SDL_SCANCODE_ESCAPE ||
+                       sc == SDL_SCANCODE_TAB || sc == SDL_SCANCODE_BACKSPACE;
+        bool menu_key = open || trace_states_open();
+        if (!control && !menu_key) return;   /* gameplay keys stay out of the log */
+        snprintf(what, sizeof(what), "key %s%s", SDL_GetScancodeName(sc), menu_key ? " (menu open)" : "");
+        break;
+    }
+    case SDL_CONTROLLERBUTTONDOWN:
+        snprintf(what, sizeof(what), "pad %d button %s%s", (int)ev->cbutton.which,
+                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)ev->cbutton.button),
+                 open || trace_states_open() ? " (menu open)" : "");
+        break;
+    case SDL_CONTROLLERAXISMOTION: {
+        static int8_t past[8][SDL_CONTROLLER_AXIS_MAX];
+        int pad = (int)(ev->caxis.which & 7), ax = ev->caxis.axis;
+        if (ax < 0 || ax >= SDL_CONTROLLER_AXIS_MAX) return;
+        int v = ev->caxis.value;
+        int8_t now = v > 16384 ? 1 : v < -16384 ? -1 : 0;
+        if (now == past[pad][ax]) return;
+        past[pad][ax] = now;
+        if (!now) return;
+        snprintf(what, sizeof(what), "pad %d axis %s %d", (int)ev->caxis.which,
+                 SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)ax), v);
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN:
+        snprintf(what, sizeof(what), "mouse button %d at %d,%d%s%s", ev->button.button, ev->button.x, ev->button.y,
+                 ev->button.which == SDL_TOUCH_MOUSEID ? " (touch)" : "", open || trace_states_open() ? " (menu open)" : "");
+        break;
+    case SDL_CONTROLLERDEVICEADDED: snprintf(what, sizeof(what), "controller added %d", (int)ev->cdevice.which); break;
+    case SDL_CONTROLLERDEVICEREMOVED: snprintf(what, sizeof(what), "controller removed %d", (int)ev->cdevice.which); break;
+    case SDL_WINDOWEVENT:
+        if (ev->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) snprintf(what, sizeof(what), "window focus gained");
+        else if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST) snprintf(what, sizeof(what), "window focus lost");
+        else return;
+        break;
+    default: return;
+    }
+    --s_trace_left;
+    cyc_diagnostics_note("[input] f=%ld %s%s", s_frames_done, what, s_trace_left ? "" : " (trace limit reached)");
+}
+
+/* The source of a shortcut that just fired: its key, its controller binding, or TCP. */
+static void trace_shortcut(int sc, const CycInputFrame *in)
+{
+    const CycBinding *b = &s_set.bind.shortcut[sc];
+    const char *src = "?";
+#if NESRECOMP_DEBUG_TCP
+    if (s_sc_hold[sc]) src = "tcp";
+    else
+#endif
+    if (b->key > 0 && b->key < in->key_count && in->keys[b->key]) src = SDL_GetScancodeName((SDL_Scancode)b->key);
+    else if (b->pad) src = "controller";
+    uint32_t buttons = 0;
+    for (int i = 0; i < in->pad_count; ++i) buttons |= in->pad_buttons[i];
+    int lt = in->pad_count ? in->pad_axes[0][SDL_CONTROLLER_AXIS_TRIGGERLEFT] : 0;
+    int rt = in->pad_count ? in->pad_axes[0][SDL_CONTROLLER_AXIS_TRIGGERRIGHT] : 0;
+    cyc_diagnostics_note("[input] f=%ld shortcut %s from %s (pad buttons 0x%X, triggers %d/%d)",
+                         s_frames_done, cyc_shortcut_key(sc), src, (unsigned)buttons, lt, rt);
+}
+
 /* ---- the loop ---- */
 
 static void menu_nav_key(const SDL_KeyboardEvent *k)
@@ -2151,6 +2265,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                 ) &&
                 (ev.key.keysym.scancode == SDL_SCANCODE_RETURN || ev.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
                 continue;
+            trace_input(&ev, open);
 #ifdef CYC_WITH_RECOMP_UI
             cyc_ui_process_event(&ev);
 #endif
@@ -2222,6 +2337,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         for (int i = 0; i < CYC_SC_COUNT; ++i) {
             edge[i] = st.shortcut[i] && !prev[i];
             prev[i] = st.shortcut[i];
+            if (edge[i]) trace_shortcut(i, &in);
         }
         uint64_t now = now_ms();
         if (edge[CYC_SC_MENU] && s_have_menu && !(open && !menu_open())) {
@@ -2245,11 +2361,30 @@ int cyc_sdl_main(const char *title_in, int scale)
         }
 #endif
         if (edge[CYC_SC_SCREENSHOT]) {
-            char name[64];
+            /* screenshots/<image>_<date>_<time>.png beside the executable: one
+             * per press, never overwriting an earlier session's */
+            char dir[1100], name[1400], stem[512], when[32];
             int pw, ph;
             const uint32_t *pic = picture(&pw, &ph);
-            snprintf(name, sizeof(name), "cyc_shot_%04d.png", shot++);
-            if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) printf("saved %s\n", name);
+            const char *base = s_image, *s1 = strrchr(s_image, '/'), *s2 = strrchr(s_image, '\\');
+            if (s1 && s1 + 1 > base) base = s1 + 1;
+            if (s2 && s2 + 1 > base) base = s2 + 1;
+            snprintf(stem, sizeof(stem), "%s", *base ? base : "game");
+            char *dot = strrchr(stem, '.');
+            if (dot && dot != stem) *dot = 0;
+            char *base_path = SDL_GetBasePath();
+            if (base_path) { snprintf(dir, sizeof(dir), "%sscreenshots", base_path); SDL_free(base_path); }
+            else exe_path(dir, sizeof(dir), "screenshots");
+            make_dir(dir);
+            time_t t = time(NULL);
+            strftime(when, sizeof(when), "%Y%m%d_%H%M%S", localtime(&t));
+            snprintf(name, sizeof(name), "%s/%s_%s_%02d.png", dir, stem, when, shot++ % 100);
+            if (rp_png_write_argb(name, pic, pw, ph, pw) == 0) {
+                printf("saved %s\n", name);
+                note("Screenshot", strrchr(name, '/') + 1);
+            } else {
+                note("Screenshot", "cannot write the file");
+            }
         }
         open = menu_open();
         if (open) audio_silence();

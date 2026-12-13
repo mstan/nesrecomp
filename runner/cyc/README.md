@@ -1257,7 +1257,7 @@ the keyboard and every controller. Defaults (the nesrecomp NES layout):
 | Disk (FDS only) | D | LB |
 | Menu | Escape | RB |
 | Fast-forward (held) | Tab | RT |
-| Screenshot (the picture, `cyc_shot_NNNN.png`) | F12 | - |
+| Screenshot (the picture, `screenshots/<image>_<date>_<time>_NN.png` beside the executable) | F12 | - |
 | Save state / load state (`saves/<image>.state`) | F8 / F9 | - |
 | Fullscreen | F11 or Alt+Enter | - |
 
@@ -1388,7 +1388,11 @@ is selected. Player packaging refuses `ON`.
 `read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump` (development builds: the player program has no event ring), `save_state` / `load_state` (path), `video` (the
 presented width and mode, optionally setting the mode), `window_size` (w, h:
 Fit follows the new drawable), `mod_stats` (hook sites, isolated calls,
-compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
+compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `coverage` (CPU cycles native / interpreted from ROM,
+RAM, PRG RAM and elsewhere; with `--play-miss-log`, `new_rom` = distinct ROM
+instruction starts met on the interpreter for the first time this run and
+`recent` = the latest of them as `BB:AAAA`, newest first: a tool polls it to
+show whether a played session still finds code to seed), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
 nothing reaches a desktop; `tools/cyc/test_cyc_window.py` (CTest
 `cyc_window_run`) drives production and dev windows that way.
 

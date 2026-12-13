@@ -81,7 +81,21 @@ extern "C" void cyc_ui_process_event(const SDL_Event *ev)
 {
     if (!s_ready) return;
     ImGui::SetCurrentContext(s_ctx);
-    ImGui_ImplSDL2_ProcessEvent(ev);
+    // The picture's SDL_RenderSetLogicalSize makes SDL rewrite mouse event
+    // coordinates into the 256x240 logical space, but the menu is drawn over
+    // the whole window: a click at window (1000,900) arrived as (250,225) and
+    // hit another row, and hover jumped between the scaled position and the
+    // real one ImGui polls each frame. Give ImGui the window coordinates.
+    if (ev->type == SDL_MOUSEMOTION || ev->type == SDL_MOUSEBUTTONDOWN || ev->type == SDL_MOUSEBUTTONUP) {
+        SDL_Event fixed = *ev;
+        int x = 0, y = 0;
+        SDL_GetMouseState(&x, &y);
+        if (ev->type == SDL_MOUSEMOTION) { fixed.motion.x = x; fixed.motion.y = y; }
+        else { fixed.button.x = x; fixed.button.y = y; }
+        ImGui_ImplSDL2_ProcessEvent(&fixed);
+    } else {
+        ImGui_ImplSDL2_ProcessEvent(ev);
+    }
     cyc_state_ui_event(ev);
 }
 
