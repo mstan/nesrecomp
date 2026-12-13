@@ -406,6 +406,7 @@ static void note(const char *title, const char *body)
     s_note_until = SDL_GetTicks64() + 2500;
     printf("[cyc state] f=%ld %s%s%s\n", s_frames_done, title, body && *body ? ": " : "", body ? body : "");
     fflush(stdout);
+    cyc_diagnostics_note("[input] f=%ld %s%s%s", s_frames_done, title, body && *body ? ": " : "", body ? body : "");
 }
 
 static void state_slot(char *out, size_t n)
@@ -1719,6 +1720,86 @@ static void emu_stop(void)
     s_emu_thread = NULL;
 }
 
+/* ---- input trace (diagnostics log) ----
+ * Records the inputs that can open the menu, the state panels or load a state
+ * (function and control keys, every controller button, triggers and sticks
+ * past half travel, mouse clicks, focus changes) so a report of the game
+ * "doing things by itself" shows what it received. Capped per session. */
+static int s_trace_left = 4000;
+static bool trace_states_open(void)
+{
+#ifdef CYC_WITH_RECOMP_UI
+    return cyc_state_ui_is_open();
+#else
+    return false;
+#endif
+}
+static void trace_input(const SDL_Event *ev, bool open)
+{
+    if (s_trace_left <= 0) return;
+    char what[160] = "";
+    switch (ev->type) {
+    case SDL_KEYDOWN: {
+        SDL_Scancode sc = ev->key.keysym.scancode;
+        if (ev->key.repeat) return;
+        bool control = (sc >= SDL_SCANCODE_F1 && sc <= SDL_SCANCODE_F12) || sc == SDL_SCANCODE_ESCAPE ||
+                       sc == SDL_SCANCODE_TAB || sc == SDL_SCANCODE_BACKSPACE;
+        bool menu_key = open || trace_states_open();
+        if (!control && !menu_key) return;   /* gameplay keys stay out of the log */
+        snprintf(what, sizeof(what), "key %s%s", SDL_GetScancodeName(sc), menu_key ? " (menu open)" : "");
+        break;
+    }
+    case SDL_CONTROLLERBUTTONDOWN:
+        snprintf(what, sizeof(what), "pad %d button %s%s", (int)ev->cbutton.which,
+                 SDL_GameControllerGetStringForButton((SDL_GameControllerButton)ev->cbutton.button),
+                 open || trace_states_open() ? " (menu open)" : "");
+        break;
+    case SDL_CONTROLLERAXISMOTION: {
+        static int8_t past[8][SDL_CONTROLLER_AXIS_MAX];
+        int pad = (int)(ev->caxis.which & 7), ax = ev->caxis.axis;
+        if (ax < 0 || ax >= SDL_CONTROLLER_AXIS_MAX) return;
+        int v = ev->caxis.value;
+        int8_t now = v > 16384 ? 1 : v < -16384 ? -1 : 0;
+        if (now == past[pad][ax]) return;
+        past[pad][ax] = now;
+        if (!now) return;
+        snprintf(what, sizeof(what), "pad %d axis %s %d", (int)ev->caxis.which,
+                 SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)ax), v);
+        break;
+    }
+    case SDL_MOUSEBUTTONDOWN:
+        snprintf(what, sizeof(what), "mouse button %d at %d,%d%s%s", ev->button.button, ev->button.x, ev->button.y,
+                 ev->button.which == SDL_TOUCH_MOUSEID ? " (touch)" : "", open || trace_states_open() ? " (menu open)" : "");
+        break;
+    case SDL_CONTROLLERDEVICEADDED: snprintf(what, sizeof(what), "controller added %d", (int)ev->cdevice.which); break;
+    case SDL_CONTROLLERDEVICEREMOVED: snprintf(what, sizeof(what), "controller removed %d", (int)ev->cdevice.which); break;
+    case SDL_WINDOWEVENT:
+        if (ev->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) snprintf(what, sizeof(what), "window focus gained");
+        else if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST) snprintf(what, sizeof(what), "window focus lost");
+        else return;
+        break;
+    default: return;
+    }
+    --s_trace_left;
+    cyc_diagnostics_note("[input] f=%ld %s%s", s_frames_done, what, s_trace_left ? "" : " (trace limit reached)");
+}
+
+/* The source of a shortcut that just fired: its key, its controller binding, or TCP. */
+static void trace_shortcut(int sc, const CycInputFrame *in)
+{
+    const CycBinding *b = &s_set.bind.shortcut[sc];
+    const char *src = "?";
+    if (s_sc_hold[sc]) src = "tcp";
+    else if (b->key > 0 && b->key < in->key_count && in->keys[b->key]) src = SDL_GetScancodeName((SDL_Scancode)b->key);
+    else if (b->pad) src = "controller";
+    uint32_t buttons = 0;
+    for (int i = 0; i < in->pad_count; ++i) buttons |= in->pad_buttons[i];
+    int lt = in->pad_count ? in->pad_axes[0][SDL_CONTROLLER_AXIS_TRIGGERLEFT] : 0;
+    int rt = in->pad_count ? in->pad_axes[0][SDL_CONTROLLER_AXIS_TRIGGERRIGHT] : 0;
+    cyc_diagnostics_note("[input] f=%ld shortcut %s from %s (pad buttons 0x%X, triggers %d/%d)",
+                         s_frames_done, cyc_shortcut_key(sc), src, (unsigned)buttons, lt, rt);
+}
+
 /* ---- the loop ---- */
 
 static void menu_nav_key(const SDL_KeyboardEvent *k)
@@ -1943,6 +2024,7 @@ int cyc_sdl_main(const char *title_in, int scale)
                  s_key_hold[SDL_SCANCODE_RALT] || s_fullscreen_chord) &&
                 (ev.key.keysym.scancode == SDL_SCANCODE_RETURN || ev.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
                 continue;
+            trace_input(&ev, open);
 #ifdef CYC_WITH_RECOMP_UI
             cyc_ui_process_event(&ev);
 #endif
@@ -2012,6 +2094,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         for (int i = 0; i < CYC_SC_COUNT; ++i) {
             edge[i] = st.shortcut[i] && !prev[i];
             prev[i] = st.shortcut[i];
+            if (edge[i]) trace_shortcut(i, &in);
         }
         uint64_t now = now_ms();
         if (edge[CYC_SC_MENU] && s_have_menu && !(open && !menu_open())) {

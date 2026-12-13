@@ -1,6 +1,7 @@
 #include "recomp_persistence/atomic_file.h"
 #include "cyc_state_ui.h"
 #include "cyc_ui.h"
+#include "cyc_diagnostics.h"
 #include "retcomm_rbengine/snap_ring.h"
 #include "recomp_net/rnet_sha1.h"
 #include "imgui.h"
@@ -64,6 +65,7 @@ void announce(const char *text) {
     message = text;
     std::printf("[cyc states] f=%ld %s\n", host.frames_done ? host.frames_done() : 0, text);
     std::fflush(stdout);
+    cyc_diagnostics_note("[input] f=%ld states panel: %s", host.frames_done ? host.frames_done() : 0L, text);
 }
 fs::path path_for(int slot) {
     fs::path base = fs::u8path(slot_base);
