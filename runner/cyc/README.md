@@ -1680,13 +1680,14 @@ exactly, headless, later. The window records rolling **segments** from power-on
 back. It works for every cycle title (NES carts and FDS) and needs no game
 code.
 
-**Owner.** Recording is on by default. When something odd happens (a black
-pause screen, a wrong sprite), quit the game normally (a kill can lose the last
-100 ms) and zip the newest `<title>-replay-<date>-<pid>-*` files from the
-`diagnostics` folder beside the executable (`%LOCALAPPDATA%\NESRecomp\diagnostics`
-when that is read-only) together with the session's `nesrecomp-*.log`: every
-`.cycreplay`, `.cycreplay.state`, `.cycreplay.config.ini` and `.cycreplay.mods.toml`
-of the session. Or ask the running game for one file: the TCP command
+**Player.** Replay capture is on by default. After an offline gameplay problem,
+quit normally and share the newest replay ZIP in the diagnostics folder beside
+the executable (%LOCALAPPDATA%/NESRecomp/diagnostics if read-only). The ZIP
+contains the retained segments, checkpoints, available settings, mod selections
+and session log. These can contain local paths and save data. If a crash or
+disk error prevents finalization, keep the .partial directory and matching log.
+The reader accepts a ZIP directly or the loose files from earlier releases.
+Or ask the running game for one file: the TCP command
 `replay_report` writes `bug-report-<stem>-NNNNNNNNNNNN.zip` beside the segments
 with the newest six segments and their checkpoints, the machine now and the
 picture (the two newest reports are kept). The files hold no ROM bytes. They do
@@ -1707,7 +1708,7 @@ catalog without the package, and a build without `MODS`, record. See
 **Developer.**
 
 ```
-python -I tools/cyc/replay_diagnostic.py <diagnostics folder | segment> --exe Game.exe --rom "Game.nes" \
+python -I tools/cyc/replay_diagnostic.py <replay ZIP | diagnostics folder | segment> --exe Game.exe --rom "Game.nes" \
        [--segment N] [--until N] [--screenshot-every K] [--check] [--work-dir NEW]
 ```
 
@@ -1734,7 +1735,7 @@ picture, hardware, CPU registers, cycle count) after the frame. The trace hash
 is not recorded (it only runs for `--hash-out`).
 A state load or rewind, a mod or FDS HLE selection change, a view-mode change,
 any skipped frame or machine replaced under the recorder, and online play end
-the segment and start a new one with a fresh checkpoint; 600 frames end one
+the segment and start a new one with a fresh checkpoint; 600 NTSC or 500 PAL frames end one
 too. Online play is **not** recorded (the rollback session owns the machine);
 recording is paused with a log line and resumes with a new segment. The header
 carries the program identity, region, FDS HLE plan, extra scanlines, the committed

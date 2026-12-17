@@ -3,7 +3,8 @@
  * host, and what headless playback of it needs (tools/cyc/replay_diagnostic.py).
  *
  * The window records, from power-on, rolling SEGMENTS of play. A segment is a
- * pure continuous run of the machine:
+ * pure continuous run of the machine. The .partial recovery folder is
+ * published as one <stem>.zip on normal shutdown. Inside it:
  *
  *   <stem>-NNNNNN.cycreplay          text: header, then per frame the inputs the
  *                                    machine consumed and the state hashes after
@@ -17,7 +18,7 @@
  * Anything that is not "the same machine running the next frame" ends the
  * segment and starts a new one with a fresh checkpoint: a save-state load or
  * rewind, a mod or FDS HLE selection change, a skipped frame, a netplay
- * session. A segment also ends after CYC_REPLAY_SEGMENT_FRAMES frames. So
+ * session. A segment also ends after 600 NTSC or 500 PAL frames. So
  * playback never has to reconstruct a machine: each segment replays alone.
  *
  * Record lines (hex unless noted), in execution order. All of a frame's lines
@@ -79,6 +80,10 @@ extern "C" {
 #define CYC_REPLAY_SEGMENTS       360
 #define CYC_REPLAY_HISTORY_BYTES  (256u * 1024u * 1024u)
 #define CYC_REPLAY_QUEUE_BYTES    (16u * 1024u * 1024u)
+
+/* Shared SDL recorder archive, UTF-8 paths. */
+bool cyc_archive_begin(const char *root, char *name, size_t capacity, char *folder, size_t size);
+bool cyc_archive_finish(const char *folder, const char *stem, unsigned first, unsigned last, const char *log);
 
 /* CYC_EV_REPLAY addr codes (cyc_ring.h): value = segment, length = frame. */
 enum {

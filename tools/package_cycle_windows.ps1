@@ -157,6 +157,9 @@ try {
     # so each notice is required; a missing one fails below.
     foreach ($provider in 'mod','persistence','input','diagnostics','audio','presentation') {
         $providerRoot = Cache-Path 'NESRECOMP_SHARED_CORE_ROOT' (Join-Path $EngineRoot 'external/shared-cores')
+        if ($provider -eq 'persistence') {
+            $licenses['zlib-LICENSE.txt'] = Join-Path $providerRoot 'recomp-persistence-core/third_party/zlib/LICENSE'
+        }
         $licenses["recomp-$provider-core-LICENSE.txt"] = Join-Path $providerRoot "recomp-$provider-core/LICENSE"
     }
     # These are the fonts in recomp-ui's runtime manifest. The notices include
@@ -202,7 +205,7 @@ Save states are specific to this build.
 $GameNotes
 "@
     if ($startupDiagnostics) {
-        $readme += "`r`nStartup logs and crash dumps are automatic. After a failure, send the diagnostics folder beside the executable. See DIAGNOSTICS.md; Collect-Diagnostics.cmd also captures Windows loader failures.`r`n"
+        $readme += "`r`nFor offline gameplay issues, quit normally and send the newest replay ZIP in diagnostics. Startup logs and crash dumps are automatic. See DIAGNOSTICS.md; Collect-Diagnostics.cmd also captures Windows loader failures.`r`n"
     }
     if ($ReadmeText) { $readme = $ReadmeText }
     if ($PackagePurpose -eq 'private-review') { $readme = "PRIVATE REVIEW - optimized developer build; not for publication.`r`n`r`n" + $readme }

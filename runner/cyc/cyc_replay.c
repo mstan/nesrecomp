@@ -120,7 +120,7 @@ static const char *const WHY_NAME[] = { "", "start", "segment length", "frames s
 static struct {
     bool enabled, failed, started, suspended, mod_paused;   /* enabled: armed (not forced off by the environment) */
     RecompDiagSession *session;
-    char stem[1300], name[200], dir[1100], title[64], path[1400];
+    char stem[1300], name[200], dir[1100], recovery[1320], title[64], path[1600];
     unsigned oldest_seen;              /* the oldest segment not yet reported evicted */
     unsigned segment_frames;
     size_t limit;
@@ -255,7 +255,7 @@ bool cyc_replay_init(const char *title)
         return false;
     }
     memset(&S, 0, sizeof(S));
-    S.segment_frames = CYC_REPLAY_SEGMENT_FRAMES;
+    S.segment_frames = cyc_region() == CYC_REGION_PAL ? 500 : CYC_REPLAY_SEGMENT_FRAMES;
     S.limit = CYC_REPLAY_HISTORY_BYTES;
     const char *v = getenv("NESRECOMP_REPLAY_HISTORY_MIB");
     if (v && *v) {
@@ -267,7 +267,7 @@ bool cyc_replay_init(const char *title)
     if (v && *v) {
         char *end;
         unsigned long n = strtoul(v, &end, 10);
-        if (!*end && n >= 2 && n <= CYC_REPLAY_SEGMENT_FRAMES) S.segment_frames = (unsigned)n;
+        if (!*end && n >= 2 && n <= S.segment_frames) S.segment_frames = (unsigned)n;
     }
     size_t t = 0;
     for (const char *c = title ? title : "game"; *c && t + 1 < sizeof(S.title); ++c)
@@ -299,9 +299,14 @@ static bool start_recorder(void)
     char stamp[32];
     if (!tm || !strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", tm)) strcpy(stamp, "session");
     snprintf(S.name, sizeof(S.name), "%s-replay-%s-%ld", S.title, stamp, replay_pid());
+    if (!cyc_archive_begin(S.dir, S.name, sizeof S.name, S.recovery, sizeof S.recovery)) {
+        cyc_diagnostics_error("[replay] cannot create the session recovery folder");
+        S.enabled = false;
+        return false;
+    }
     snprintf(S.stem, sizeof(S.stem), "%s/%s", S.dir, S.name);
     RecompDiagSessionOptions o;
-    recomp_diag_session_streaming_profile(&o, S.dir, S.name);
+    recomp_diag_session_streaming_profile(&o, S.recovery, S.name);
     o.extension = ".cycreplay";
     o.segment_frames = S.segment_frames;
     o.history_segments = CYC_REPLAY_SEGMENTS;
@@ -313,6 +318,7 @@ static bool start_recorder(void)
         const char *why = session ? recomp_diag_session_error(session) : "out of memory";
         cyc_diagnostics_error("[replay] could not start the replay session: %s", why ? why : "unknown error");
         free(S.ev); recomp_diag_session_destroy(session); S.ev = NULL; S.enabled = false;
+        cyc_archive_finish(S.recovery, S.name, 0, 0, NULL);
         return false;
     }
     S.session = session;
@@ -325,8 +331,7 @@ static bool start_recorder(void)
     cyc_fds_change_hook = on_drive;
     S.started = true;
     char msg[1500];
-    snprintf(msg, sizeof(msg), "[replay] recording to %s-NNNNNN.cycreplay (background writer; one hour or %u MiB of checkpoints; "
-             "attach every segment and sidecar, or ask for one bug-report file: TCP replay_report)", S.stem, (unsigned)(S.limit >> 20));
+    snprintf(msg, sizeof(msg), "[replay] recording to %s.zip (up to one hour or %u MiB of checkpoints, finalized on quit)", S.stem, (unsigned)(S.limit >> 20));
     printf("%s\n", msg);
     fflush(stdout);
     cyc_diagnostics_note("%s", msg);
@@ -573,6 +578,7 @@ void cyc_replay_shutdown(void)
     end_segment();
     RecompDiagSession *session = S.session;
     const unsigned segments = segment_number();
+    const unsigned oldest = recomp_diag_session_oldest_segment(session);
     S.session = NULL;
     if (session) {
         const char *e = recomp_diag_session_destroy(session);
@@ -595,6 +601,10 @@ void cyc_replay_shutdown(void)
             fprintf(stderr, "[replay] %s; the last frames may be missing\n", e);
             cyc_diagnostics_error("[replay] %s; the last frames may be missing\n", e);
         }
+        if (e || S.failed || !cyc_archive_finish(S.recovery, S.name, oldest, segments, cyc_diagnostics_log_path()))
+            cyc_diagnostics_error("[replay] could not finalize ZIP. Recovery files in %s\n", S.recovery);
+        else if (segments)
+            cyc_diagnostics_note("[replay] saved %s.zip", S.stem);
     }
     free(S.ev);
     S.ev = NULL;

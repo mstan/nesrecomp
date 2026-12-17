@@ -11,7 +11,7 @@ mismatch.
 
   replay_diagnostic.py CAPTURE --exe GAME.exe --rom ROM [options]
 
-CAPTURE is one segment (.cycreplay), or a folder / a session stem, in which
+CAPTURE is a replay ZIP, one segment (.cycreplay), or a folder / session stem, in which
 case the newest session's segments are replayed one after another (each from
 its own checkpoint). Without --exe/--rom, --check only inspects the files.
 
@@ -41,6 +41,8 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
+import zipfile
 
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BUTTONS = [('A', 0x80), ('B', 0x40), ('SELECT', 0x20), ('START', 0x10),
@@ -155,6 +157,33 @@ class Segment:
     @property
     def last_frame(self):
         return self.inputs[-1][0] if self.inputs else self.first_frame - 1
+
+
+def unpack_session(source, dest, only=None):
+    """Read only flat replay members into a private, empty directory."""
+    try:
+        with zipfile.ZipFile(source) as archive:
+            total = 0
+            stem = None
+            for info in archive.infolist():
+                name = info.filename
+                if not re.fullmatch(r'[a-zA-Z0-9-]+\.cycreplay(?:\.state|\.config\.ini|\.mods\.toml)?', name):
+                    continue
+                match = SEGMENT_RE.fullmatch(name.partition('.cycreplay')[0] + '.cycreplay')
+                if not match:
+                    continue
+                if stem is not None and match['stem'] != stem:
+                    raise CaptureError('expected one session per replay ZIP')
+                stem = match['stem']
+                if only is not None and int(match['n']) != only:
+                    continue
+                total += info.file_size
+                if total > 1024 ** 3 or len(name) > 225:
+                    raise CaptureError('replay ZIP exceeds the supported size')
+                with archive.open(info) as src, (dest / name).open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise CaptureError(f'cannot read {source.name}: {exc}') from exc
 
 
 def find_segments(target, only=None):
@@ -399,13 +428,31 @@ def main():
     if args.until is not None and args.until <= 0:
         ap.error('--until must be positive')
     args.capture = args.capture.resolve()      # the host runs in another directory
+    source = args.capture
+    if source.is_dir():
+        newest = max((*source.glob('*-replay-*.zip'), *source.glob('*.cycreplay')),
+                     key=lambda p: p.stat().st_mtime_ns, default=None)
+        if newest and newest.suffix == '.zip':
+            source = newest
+    if source.is_file() and source.suffix.lower() == '.zip':
+        with tempfile.TemporaryDirectory(prefix='nes-replay-') as tmp:
+            try:
+                unpack_session(source, Path(tmp), args.segment)
+            except CaptureError as e:
+                print(e, file=sys.stderr)
+                return 2
+            return run_capture(args, ap, Path(tmp), source.parent)
+    return run_capture(args, ap, source, None)
+
+
+def run_capture(args, ap, source, output):
     try:
-        paths = find_segments(args.capture, args.segment)
+        paths = find_segments(source, args.segment)
         segments = [Segment(p) for p in paths]
     except CaptureError as e:
         print(e, file=sys.stderr)
         return 2
-    print(f'{len(segments)} segment(s) from {paths[0].parent}')
+    print(f'{len(segments)} segment(s) from {args.capture}')
     for seg in segments:
         print(' ', describe(seg))
         if not seg.state_path.is_file():
@@ -417,7 +464,7 @@ def main():
     if not args.exe or not args.rom:
         ap.error('replaying requires --exe and --rom (or use --check)')
     args.exe, args.rom = args.exe.resolve(strict=True), args.rom.resolve(strict=True)
-    work = args.work_dir.resolve() if args.work_dir else paths[0].parent / time.strftime('replay-%Y%m%d-%H%M%S')
+    work = args.work_dir.resolve() if args.work_dir else (output or paths[0].parent) / time.strftime('replay-%Y%m%d-%H%M%S')
     try:
         work.mkdir(parents=True, exist_ok=False)
     except FileExistsError:

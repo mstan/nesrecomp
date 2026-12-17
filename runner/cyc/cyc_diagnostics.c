@@ -46,6 +46,14 @@
 #endif
 
 static FILE *s_log;
+static char s_log_path[16384];
+
+const char *cyc_diagnostics_log_path(void)
+{
+    if (!s_log) return NULL;
+    fflush(s_log);
+    return s_log_path;
+}
 static int s_saved_out = -1, s_saved_err = -1;
 static bool s_exit_registered, s_exiting, s_err_redirected;
 static uint64_t s_frame, s_cycles;
@@ -188,6 +196,8 @@ static int open_log(void)
         if (swprintf(log_path, 4096, L"%ls.log", base) < 0 ||
             swprintf(s_dump_path, 4096, L"%ls.dmp", base) < 0) return -1;
         int fd = _wopen(log_path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !WideCharToMultiByte(CP_UTF8, 0, log_path, -1, s_log_path, sizeof s_log_path, NULL, NULL))
+            s_log_path[0] = 0;
         if (fd >= 0 || (override && *override)) return fd;
     }
     return -1;
@@ -240,6 +250,7 @@ static int open_log(void)
     int npath = snprintf(path, sizeof(path), "%s/nesrecomp-%04d%02d%02d-%02d%02d%02d-%ld-%u.log", folder,
         utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec, (long)getpid(), s_session);
     if (npath < 0 || npath >= (int)sizeof(path)) return -1;
+    snprintf(s_log_path, sizeof s_log_path, "%s", path);
     return open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
 }
 #endif

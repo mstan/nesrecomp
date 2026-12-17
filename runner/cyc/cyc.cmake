@@ -14,7 +14,7 @@
 # FDS drive bar and the dev keys (F1-F4, F6+ HLE toggles, coverage in the
 # title). Production builds have neither; their HLE options are in the menu.
 #
-# The runtime is C11. Only the oracle and the recomp-ui glue are C++.
+# The runtime is C11. The replay archive, oracle and recomp-ui glue use C++.
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NesSharedRuntime.cmake")
 
@@ -261,6 +261,19 @@ function(nesrecomp_cyc_enable_sdl target)
         "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/src/sdl2.c")
     target_compile_definitions(${target} PRIVATE CYC_WITH_GLSL)
     target_compile_definitions(${target} PRIVATE CYC_WITH_SDL)
+    # Reuse the persistence provider's zlib. Keep its Z_PREFIX and include
+    # directory local to this writer, away from the game and other libraries.
+    if(NOT TARGET nes_replay_archive)
+        add_library(nes_replay_archive STATIC ${NESRECOMP_CYC_DIR}/cyc_replay_archive.cpp)
+        target_compile_features(nes_replay_archive PRIVATE cxx_std_17)
+        if(TARGET recomp_persistence_zlib)
+            target_link_libraries(nes_replay_archive PRIVATE recomp_persistence_zlib)
+        else()
+            find_package(ZLIB 1.2.9 REQUIRED)
+            target_link_libraries(nes_replay_archive PRIVATE ZLIB::ZLIB)
+        endif()
+    endif()
+    target_link_libraries(${target} PRIVATE nes_replay_archive)
     if((NESRECOMP_DEV_UI OR SDLOPT_DEV_UI) AND NOT SDLOPT_NO_DEV_UI)
         target_compile_definitions(${target} PRIVATE CYC_DEV_UI)
         set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_DEV_UI TRUE)
@@ -350,7 +363,7 @@ save_compatibility = \"stock\"
 ${targets}[[feature]]
 id = \"replay-capture\"
 name = \"Replay capture\"
-description = \"Records the last hour of play (inputs and checkpoints, no ROM) in the diagnostics folder beside the program. To report a bug, quit the game, then zip the newest <game>-replay-* files there together with the session .log. Turn off to stop recording; it takes effect at once.\"
+description = \"Records up to an hour of offline play. Quit normally and share the newest replay ZIP in the diagnostics folder. Includes inputs, checkpoints, settings and logs, which may contain save data and local paths. Turn off to stop recording.\"
 group = \"Developer\"
 default_enabled = true
 

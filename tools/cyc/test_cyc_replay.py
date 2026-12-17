@@ -187,11 +187,15 @@ class Window:
         self.sock.close()
         rc = self.proc.wait()
         self.log.close()
+        # Keep the editable segment fixtures below, including mutation cases.
+        for archive in self.rec.glob('*-replay-*.zip'):
+            rd.unpack_session(archive, self.rec)
+            archive.rename(self.out / archive.name)
         return rc
 
 
 def segments(rec):
-    return sorted(rec.glob('*-replay-*.cycreplay'))
+    return sorted([*rec.glob('*-replay-*.cycreplay'), *rec.glob('*.partial/*.cycreplay')])
 
 
 def run_tool(args, work, expect):
@@ -501,7 +505,7 @@ def mod_feature(w, on):
 
 
 def snapshot(rec):
-    return {p.name: p.stat().st_size for p in sorted(rec.glob('*')) if p.is_file()} if rec.exists() else {}
+    return {p.name: p.stat().st_size for p in sorted(rec.glob('*.partial/*')) if p.is_file()} if rec.exists() else {}
 
 
 def settle(rec):
