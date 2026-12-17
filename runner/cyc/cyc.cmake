@@ -221,6 +221,9 @@ function(nesrecomp_cyc_add_oracle target)
         # The ported core keeps C#'s implicit narrowing conversions.
         target_compile_options(${target} PRIVATE /W3 /wd4244 /wd4267 /wd4305 /wd4838 /wd4309 /bigobj)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        # The same implicit narrowings are errors under clang's -Wc++11-narrowing.
+        target_compile_options(${target} PRIVATE -Wno-c++11-narrowing -Wno-narrowing)
     endif()
 endfunction()
 
