@@ -334,6 +334,13 @@ function(nesrecomp_cyc_enable_recomp_ui target)
     endif()
 endfunction()
 
+# Titles can supply a plain TOML author name for generated packages.
+if(NOT DEFINED NESRECOMP_MOD_AUTHOR)
+    set(NESRECOMP_MOD_AUTHOR "NESRecomp")
+elseif(NESRECOMP_MOD_AUTHOR STREQUAL "" OR NESRECOMP_MOD_AUTHOR MATCHES "[\"\\\\\r\n]|[$]<")
+    message(FATAL_ERROR "NESRECOMP_MOD_AUTHOR must be a plain author name")
+endif()
+
 # The framework's replay-capture package (cyc_replay.h): the Mods feature "Replay
 # capture" (group Developer), ON by default - the one deliberate exception to
 # docs/MOD_PACKAGES.md "built-in features default to disabled". It targets one
@@ -354,7 +361,7 @@ function(nesrecomp_cyc_stage_replay_package target game_id rom_crc32)
 id = \"nesrecomp.developer.replay\"
 version = \"1.0.0\"
 name = \"Replay Capture\"
-author = \"NESRecomp\"
+author = \"${NESRECOMP_MOD_AUTHOR}\"
 description = \"Keeps a rolling recording of your play so a bug can be reproduced exactly. Files stay on your computer.\"
 license = \"MIT\"
 resolver = \"declarative\"
@@ -384,6 +391,7 @@ function(nesrecomp_cyc_stage_interpolation_package target game_id rom_crc32)
         string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
     endforeach()
     file(READ "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in" manifest)
+    string(REPLACE "@MOD_AUTHOR@" "${NESRECOMP_MOD_AUTHOR}" manifest "${manifest}")
     string(REPLACE "@TARGETS@" "${targets}" manifest "${manifest}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in")
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.interpolation/1.0.0/manifest.toml" CONTENT "${manifest}")
@@ -407,7 +415,7 @@ function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options
 id = \"nesrecomp.widescreen\"
 version = \"1.0.0\"
 name = \"Widescreen\"
-author = \"NESRecomp\"
+author = \"${NESRECOMP_MOD_AUTHOR}\"
 description = \"Shows more of the game to the sides. Turn it off for the original 4:3 picture.\"
 license = \"MIT\"
 resolver = \"declarative\"
@@ -462,7 +470,7 @@ function(nesrecomp_cyc_stage_chat_package target game_id rom_crc32)
 id = \"nesrecomp.twitch-chat\"
 version = \"1.0.0\"
 name = \"Twitch Chat\"
-author = \"NESRecomp\"
+author = \"${NESRECOMP_MOD_AUTHOR}\"
 description = \"Optional Twitch chat overlay and chat-driven game effects.\"
 license = \"MIT\"
 resolver = \"declarative\"
