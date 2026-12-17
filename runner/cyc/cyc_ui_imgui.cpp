@@ -116,7 +116,19 @@ extern "C" void cyc_ui_render(void)
     cyc_state_ui_render();
     if (s_game_extras && s_game_extras->ui_render) s_game_extras->ui_render(s_game_extras->ctx);
     ImGui::Render();
+    /* HiDPI (macOS Retina): ImGui lays out in window points while the
+     * renderer draws in pixels. The SDL_Renderer backend scales only the clip
+     * rectangles by FramebufferScale unless a render scale is set, which drew
+     * the menu at half size in the top-left with its rows clipped away. Let
+     * SDL scale geometry and clips alike (the backend then leaves clips as
+     * they are); SDL_RenderSetLogicalSize below puts the picture's scale back. */
+    float sx = 1.0f, sy = 1.0f;
+    SDL_RenderGetScale(s_ren, &sx, &sy);
+    const ImVec2 fb = io.DisplayFramebufferScale;
+    const bool hidpi = fb.x > 0.0f && fb.y > 0.0f && (fb.x != 1.0f || fb.y != 1.0f);
+    if (hidpi) SDL_RenderSetScale(s_ren, fb.x, fb.y);
     ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), s_ren);
+    if (hidpi) SDL_RenderSetScale(s_ren, sx, sy);
     SDL_RenderSetLogicalSize(s_ren, lw, lh);
     SDL_RenderSetViewport(s_ren, &viewport);
     SDL_SetRenderDrawBlendMode(s_ren, SDL_BLENDMODE_NONE);
