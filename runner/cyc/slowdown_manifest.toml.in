@@ -1,0 +1,20 @@
+format_version = 1
+id = "nesrecomp.slowdown"
+version = "1.0.0"
+name = "Reduce slowdown"
+author = "@MOD_AUTHOR@"
+description = "Helps the game keep up when many objects are active."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "stock"
+
+@TARGETS@[[feature]]
+id = "slowdown"
+name = "Reduce slowdown"
+description = "Give the game more time to finish busy frames without speeding up the music. Turn off for the original console timing."
+group = "Gameplay"
+default_enabled = true
+
+[[plugin]]
+feature = "slowdown"
+id = "nesrecomp.slowdown"

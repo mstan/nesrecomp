@@ -95,6 +95,36 @@ void cyc_session_print_options(FILE *f)
 
 /* ---- mods ---- */
 
+#ifdef CYC_SLOWDOWN_LINES
+/* Mod activation precedes cartridge power-on. Remember the choice first,
+ * then apply it at the same frame boundaries as the other session options.
+ * Online restores keep the timing profile settled by cyc_net. */
+static bool s_reduce_slowdown, s_online;
+static int s_budget_override = -1;
+
+void cyc_session_override_budget(int lines) { s_budget_override = lines; }
+
+static void stock_budget(void) { s_reduce_slowdown = false; }
+static void extended_budget(void) { s_reduce_slowdown = true; }
+
+NES_MOD_CONSTRUCTOR(register_slowdown)
+{
+    if (!nes_mod_register_reset_callback(stock_budget) ||
+        !nes_mod_register_activation_plugin("nesrecomp.slowdown", extended_budget))
+        fprintf(stderr, "[Mods] Could not register Reduce slowdown\n");
+}
+
+static bool apply_budget(void)
+{
+    unsigned lines = s_budget_override >= 0 ? (unsigned)s_budget_override :
+                     s_reduce_slowdown ? CYC_SLOWDOWN_LINES : 0;
+    if (cyc_extra_scanlines() == lines) return true;
+    if (cyc_set_extra_scanlines(lines)) return true;
+    fprintf(stderr, "[Mods] Reduce slowdown needs a compatible cartridge\n");
+    return false;
+}
+#endif
+
 static bool s_mods;
 uint32_t cyc_session_mods_revision;   /* bumped when the mod selection is (re)activated */
 
@@ -133,6 +163,9 @@ bool cyc_session_mods_start(const char *image_path, bool online, char *err, size
 {
     cyc_diagnostics_sync();
     cyc_diagnostics_note("starting selected mod plugins");
+#ifdef CYC_SLOWDOWN_LINES
+    s_online = online;
+#endif
 #if NESRECOMP_ENABLE_MODS
     if (!s_mods) return true;
 #if defined(CYC_MULTI_IMAGE)
@@ -163,6 +196,9 @@ void cyc_session_mods_reapply(void)
     cyc_diagnostics_sync();
 #if NESRECOMP_ENABLE_MODS
     if (s_mods) nes_mod_runtime_activate_plugins_c();
+#ifdef CYC_SLOWDOWN_LINES
+    if (s_mods && !s_online) apply_budget();
+#endif
     cyc_replay_mods_applied();
 #endif
     ++cyc_session_mods_revision;
@@ -195,6 +231,9 @@ bool cyc_session_start(void)
     }
     if (!cyc_session_prepare_options()) return false;
     const CycHostExtras *x = cyc_session_extras();
+#ifdef CYC_SLOWDOWN_LINES
+    if (s_mods && !apply_budget()) return false;
+#endif
     if (x && x->power_on) x->power_on(x->ctx);
     s_options_prepared = false; /* the next boot may prepare its own offer */
     cyc_render_frame_done();
@@ -250,6 +289,9 @@ void cyc_session_frame_end(void)
 void cyc_session_state_loaded(void)
 {
     const CycHostExtras *x=cyc_session_extras();
+#ifdef CYC_SLOWDOWN_LINES
+    if (s_mods && !s_online) apply_budget();
+#endif
     if(x&&x->state_loaded)x->state_loaded(x->ctx);
     cyc_render_frame_done();
 }

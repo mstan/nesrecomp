@@ -77,7 +77,7 @@ nesrecomp_map_build_paths(
     "${NESRECOMP_SHARED_CORE_ROOT}" "shared-cores")
 
 function(nesrecomp_add_cycle_game target)
-    cmake_parse_arguments(CYC "HEADLESS;NO_RECOMP_UI;MODS;HD_PACKS;TWITCH_CHAT;WIDESCREEN;INTERPOLATION" "ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;RECOMPILER;BIOS;BOXART;GAME_ID;PLAYERS;ZAPPER_PORT;REGION;PASSWORD_SAVE;PASSWORD_SAVE_LABEL;WIDESCREEN_OPTIONS"
+    cmake_parse_arguments(CYC "HEADLESS;NO_RECOMP_UI;MODS;HD_PACKS;TWITCH_CHAT;WIDESCREEN;INTERPOLATION" "ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;RECOMPILER;BIOS;BOXART;GAME_ID;PLAYERS;ZAPPER_PORT;REGION;PASSWORD_SAVE;PASSWORD_SAVE_LABEL;WIDESCREEN_OPTIONS;SLOWDOWN_LINES"
         "HOST_EXTRAS" ${ARGN})
     if(CYC_UNPARSED_ARGUMENTS OR NOT CYC_ROM)
         message(FATAL_ERROR "nesrecomp_add_cycle_game requires ROM; unknown arguments: ${CYC_UNPARSED_ARGUMENTS}")
@@ -377,6 +377,13 @@ function(nesrecomp_add_cycle_game target)
         nesrecomp_cyc_stage_widescreen_package(${target} "${CYC_GAME_ID}" "${_nes_mod_crcs}" "${_nes_ws_options}")
     elseif(CYC_WIDESCREEN_OPTIONS)
         message(FATAL_ERROR "WIDESCREEN_OPTIONS needs WIDESCREEN")
+    endif()
+    if(DEFINED CYC_SLOWDOWN_LINES)
+        if(NOT _nes_mods OR NOT CYC_SLOWDOWN_LINES MATCHES "^[1-9][0-9]?[0-9]?$" OR CYC_SLOWDOWN_LINES GREATER 262)
+            message(FATAL_ERROR "SLOWDOWN_LINES requires mods and an integer from 1 to 262")
+        endif()
+        target_compile_definitions(${target} PRIVATE CYC_SLOWDOWN_LINES=${CYC_SLOWDOWN_LINES})
+        nesrecomp_cyc_stage_feature_package(${target} "${CYC_GAME_ID}" "${_nes_mod_crcs}" slowdown)
     endif()
     if(CYC_INTERPOLATION AND _nes_mods)
         target_compile_definitions(${target} PRIVATE CYC_ENGINE_INTERPOLATION=1)

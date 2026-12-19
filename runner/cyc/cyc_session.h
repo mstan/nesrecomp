@@ -60,6 +60,10 @@ bool cyc_session_prepare_options(void);
 /* After power-on, before the first frame: bind hook plugins and invoke the
  * game's power_on. False: do not run. */
 bool cyc_session_start(void);
+#ifdef CYC_SLOWDOWN_LINES
+/* A developer command-line selection takes precedence across restores. */
+void cyc_session_override_budget(int lines);
+#endif
 /* Before every frame: the game's frame_begin. */
 void cyc_session_frame_begin(void);
 void cyc_session_input(uint8_t buttons[2]);

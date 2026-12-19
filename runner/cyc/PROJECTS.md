@@ -36,7 +36,14 @@ cartridge storage without touching their personal saves. The title must seal
 every enhancement setting it permits online. SMB1 carries the first binding;
 its separate-machine/WAN qualification is still pending.
 
-MMC1 and MMC3 projects can opt into extra CPU time with `cyc_set_extra_scanlines(128)`
+MMC1, UxROM and MMC3 games with mods can declare `SLOWDOWN_LINES 128` in
+`nesrecomp_add_cycle_game` after checking the game's frame wait and audio.
+The engine stages **Gameplay > Reduce slowdown**, enabled by default. Use a
+budget of 1 to 262 lines. Off restores stock timing. Offline state loads keep
+the current choice. Online play uses the negotiated timing profile. Existing
+titles with a custom timing plugin should use only one provider.
+
+The same extra time is available directly with `cyc_set_extra_scanlines(128)`
 between frames, or with the host's `--extra-scanlines 128` option. Zero restores
 stock timing. This enhancement adds blank scanlines before NMI and pauses APU
 clocks during those lines; the window continues at the normal frame rate. Keep

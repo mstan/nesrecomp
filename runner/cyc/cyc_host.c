@@ -1712,6 +1712,9 @@ session_restart:
     fds_save_powered_on();
     cyc_state_set_host(&HOST_STATE);
     if (present_w > 0) cyc_video_window_resized(present_w, present_h);
+#ifdef CYC_SLOWDOWN_LINES
+    cyc_session_override_budget(extra_scanlines);
+#endif
     if (!cyc_session_start()) return 2;
     if (extra_scanlines >= 0 && !cyc_set_extra_scanlines((unsigned)extra_scanlines)) {
         fprintf(stderr, "--extra-scanlines requires an MMC1, UxROM or MMC3 cartridge\n"); return 2;

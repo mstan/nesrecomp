@@ -386,23 +386,25 @@ id = \"nesrecomp.replay-capture\"
 ")
 endfunction()
 
-# The engine's Widescreen mod (cyc_widescreen.h) for a title that passes
-# WIDESCREEN: on by default, Aspect = Fit to screen (default), 16:9, 21:9,
-# 32:9; off is 4:3. A title's own extra choices come from options_file
-# ([[option]] blocks for feature "widescreen"), appended as they are.
 function(nesrecomp_cyc_stage_interpolation_package target game_id rom_crc32)
+    nesrecomp_cyc_stage_feature_package(${target} "${game_id}" "${rom_crc32}" interpolation)
+endfunction()
+
+function(nesrecomp_cyc_stage_feature_package target game_id rom_crc32 feature)
     set(targets "")
     foreach(crc IN LISTS rom_crc32)
         string(TOLOWER "${crc}" crc)
         string(APPEND targets "[[target]]\ngame_id = \"${game_id}\"\nrom_crc32 = \"${crc}\"\n\n")
     endforeach()
-    file(READ "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in" manifest)
+    file(READ "${NESRECOMP_CYC_DIR}/${feature}_manifest.toml.in" manifest)
     string(REPLACE "@MOD_AUTHOR@" "${NESRECOMP_MOD_AUTHOR}" manifest "${manifest}")
     string(REPLACE "@TARGETS@" "${targets}" manifest "${manifest}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NESRECOMP_CYC_DIR}/interpolation_manifest.toml.in")
-    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.interpolation/1.0.0/manifest.toml" CONTENT "${manifest}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NESRECOMP_CYC_DIR}/${feature}_manifest.toml.in")
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${target}>/mods/packages/nesrecomp.${feature}/1.0.0/manifest.toml" CONTENT "${manifest}")
 endfunction()
 
+# The engine's Widescreen mod accepts additional [[option]] blocks for
+# feature "widescreen" from the title's options file.
 function(nesrecomp_cyc_stage_widescreen_package target game_id rom_crc32 options_file)
     # One [[target]] per image the build carries (multi-image builds list several).
     set(targets "")
