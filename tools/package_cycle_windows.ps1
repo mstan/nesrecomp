@@ -70,6 +70,7 @@ if ($cache -match '(?m)^NESRECOMP_ENGINE_PATH:STRING=lle\r?$') { throw 'Refusing
 if ($cache -match '(?m)^NESRECOMP_DEV_UI:BOOL=ON\r?$') { throw 'Refusing to package a diagnostic build (NESRECOMP_DEV_UI).' }
 # The debug rings are a debug tool; a player package never has them (cyc.cmake).
 if ($PackagePurpose -eq 'player') {
+    if ($cache -match '(?m)^RECOMP_DIAGNOSTICS_REVIEW:[^=]+=(?i:ON|TRUE|YES|1)\r?$') { throw 'Refusing to package a developer review build.' }
     if ($cache -match '(?m)^NESRECOMP_DEBUG_RINGS:STRING=ON\r?$') { throw 'Refusing to package a build with the debug rings (NESRECOMP_DEBUG_RINGS=ON).' }
     if ($cache -match '(?m)^NESRECOMP_DEBUG_TCP:STRING=ON\r?$') { throw 'Refusing to package a build with debug TCP (NESRECOMP_DEBUG_TCP=ON).' }
     if ($cache -match '(?m)^recomp_net_SOURCE_DIR:' -and

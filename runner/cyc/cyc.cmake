@@ -274,6 +274,12 @@ function(nesrecomp_cyc_enable_sdl target)
         endif()
     endif()
     target_link_libraries(${target} PRIVATE nes_replay_archive)
+    # The pinned diagnostics provider rejects review in a player build.
+    if(TARGET recomp-diagnostics-core::review)
+        target_link_libraries(${target} PRIVATE recomp-diagnostics-core::review)
+        set_property(SOURCE "${NESRECOMP_CYC_DIR}/cyc_sdl.c" APPEND PROPERTY
+                     COMPILE_DEFINITIONS NESRECOMP_PANEL_REVIEW=1)
+    endif()
     if((NESRECOMP_DEV_UI OR SDLOPT_DEV_UI) AND NOT SDLOPT_NO_DEV_UI)
         target_compile_definitions(${target} PRIVATE CYC_DEV_UI)
         set_property(TARGET ${target} PROPERTY NESRECOMP_CYC_DEV_UI TRUE)

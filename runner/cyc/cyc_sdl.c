@@ -1556,6 +1556,131 @@ static void tcp_tick(void)
 
 #endif /* NESRECOMP_DEBUG_TCP */
 
+#ifdef NESRECOMP_PANEL_REVIEW
+#include "recomp_diagnostics/review_server.h"
+
+/* The panel polls on the window thread between completed machine frames.
+ * Use the same restore path as the in-game menu, including title callbacks. */
+static const char *panel_scene;
+
+static void panel_status(void *ctx, RecompReviewStatus *out)
+{
+    (void)ctx;
+    out->frame = s_frames_done;
+    out->paused = s_review_paused;
+    out->scene = panel_scene;
+    out->phase = !s_review_paused ? "running" :
+        !strcmp(panel_scene, "restored") ? "ready" : "paused";
+    out->scripted_input = false;
+}
+
+static bool panel_pause(void *ctx, char *err, size_t size)
+{
+    (void)ctx;
+    if (!states_available()) {
+        snprintf(err, size, "Review requires offline play");
+        return false;
+    }
+#if NESRECOMP_DEBUG_TCP
+    review_cancel_step();
+#endif
+    s_review_paused = true;
+    if (s_audio_dev) {
+        SDL_PauseAudioDevice(s_audio_dev, 1);
+        audio_silence();
+    }
+    return true;
+}
+
+static bool panel_resume(void *ctx, char *err, size_t size)
+{
+    (void)ctx;
+    if (!states_available() || !strcmp(panel_scene, "failed")) {
+        snprintf(err, size, "Prepare a valid offline scene first");
+        return false;
+    }
+#if NESRECOMP_DEBUG_TCP
+    review_cancel_step();
+    for (int i = 0; i < SDL_NUM_SCANCODES; ++i)
+        if (s_key_hold[i]) push_key((SDL_Scancode)i, false);
+    for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX; ++b)
+        if (s_pad_hold[b] && s_vpad_joy) SDL_JoystickSetVirtualButton(s_vpad_joy, b, 0);
+    memset(s_key_hold, 0, sizeof s_key_hold);
+    memset(s_pad_hold, 0, sizeof s_pad_hold);
+    memset(s_act_hold, 0, sizeof s_act_hold);
+    memset(s_game_hold, 0, sizeof s_game_hold);
+    memset(s_sc_hold, 0, sizeof s_sc_hold);
+#endif
+    s_review_paused = false;
+    if (s_audio_dev) SDL_PauseAudioDevice(s_audio_dev, 0);
+    return true;
+}
+
+static bool panel_prepare(void *ctx, const char *id, const char *mode,
+                          const char *args, char *err, size_t size)
+{
+    (void)id; (void)mode;
+    char path[4096];
+    panel_scene = "failed";
+    if (!panel_pause(ctx, err, size)) return false;
+    if (recomp_review_json_string(args, "state", path, sizeof path) != 1 || !path[0]) {
+        snprintf(err, size, "Expected a current-build state path");
+        return false;
+    }
+    if (!load_state_from(path, err, size)) return false;
+    panel_scene = "restored";
+    return true;
+}
+
+static bool panel_capture(void *ctx, const char *path, const char *view,
+                          char *err, size_t size)
+{
+    (void)ctx; (void)view;
+    int w, h;
+    const uint32_t *argb = picture(&w, &h);
+    unsigned char *rgba = malloc((size_t)w * h * 4);
+    if (!rgba || SDL_ConvertPixels(w, h, SDL_PIXELFORMAT_ARGB8888, argb, w * 4,
+                                   SDL_PIXELFORMAT_RGBA32, rgba, w * 4) != 0) {
+        free(rgba);
+        snprintf(err, size, "Cannot convert the presented frame");
+        return false;
+    }
+    bool ok = recomp_review_write_png_rgba(path, w, h, rgba, w * 4, err, size);
+    free(rgba);
+    return ok;
+}
+
+static void panel_quit(void *ctx) { (void)ctx; request_quit(); }
+
+static RecompReviewServer *panel_start(void)
+{
+    static const RecompReviewConfig config = {
+        .engine = "nesrecomp",
+        .build_json = "{\"purpose\":\"developer\""
+#ifdef CYC_BUILD_VERSION
+                      ",\"version\":\"" CYC_BUILD_VERSION "\""
+#endif
+#ifdef CYC_BUILD_REVISION
+                      ",\"revision\":\"" CYC_BUILD_REVISION "\""
+#endif
+                      "}",
+        .prepare = "in_process", .restart = "reprepare",
+        .status = panel_status, .prepare_case = panel_prepare,
+        .pause = panel_pause, .resume = panel_resume,
+        .capture_png = panel_capture, .request_quit = panel_quit
+    };
+    if (!states_available() || s_vpad_path || cyc_host_window_scripted()) return NULL;
+    char error[512] = {0};
+    RecompReviewServer *server = recomp_review_create_from_env(&config, error, sizeof error);
+    if (server) {
+        panel_scene = "none";
+        panel_pause(NULL, error, sizeof error);
+    }
+    if (*error) cyc_diagnostics_error("Review: %s\n", error);
+    return server;
+}
+#endif
+
 /* ---- the dev build's drive bar (under the picture, never in it) ---- */
 
 #ifdef CYC_DEV_UI
@@ -2104,6 +2229,9 @@ int cyc_sdl_main(const char *title_in, int scale)
     open_pads();
     cyc_replay_set_config_path(s_set_path);
     cyc_replay_init(title);
+#ifdef NESRECOMP_PANEL_REVIEW
+    RecompReviewServer *panel = panel_start();
+#endif
 
     char disk_hint[64];
     const double frame_seconds = cyc_host_frame_seconds();
@@ -2132,6 +2260,10 @@ int cyc_sdl_main(const char *title_in, int scale)
     while (s_running) {
 #ifdef CYC_WITH_RECOMP_UI
         cyc_state_ui_configure(s_set.rewind_enabled, s_set.rewind_depth, s_set.rewind_interval);
+#endif
+#ifdef NESRECOMP_PANEL_REVIEW
+        recomp_review_poll(panel);
+        if (!s_running) break;
 #endif
         vpad_tick(s_frames_done);
 #if NESRECOMP_DEBUG_TCP
@@ -2572,6 +2704,10 @@ int cyc_sdl_main(const char *title_in, int scale)
     save_settings();
 #if NESRECOMP_DEBUG_TCP
     cyc_tcp_stop();
+#endif
+#ifdef NESRECOMP_PANEL_REVIEW
+    recomp_review_destroy(panel);
+    if (panel) s_review_paused = false;
 #endif
     cyc_replay_shutdown();
 #ifdef CYC_WITH_RECOMP_UI

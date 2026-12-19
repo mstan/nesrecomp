@@ -450,3 +450,18 @@ The Twitch chat overlay is opt-in per title. Add `TWITCH_CHAT` to
 `nesrecomp_add_cycle_game` to stage its default-off package; without the keyword
 the package is not staged, so it never appears on the Mods page and cannot be
 activated.
+
+## Desktop review
+
+For an optimized developer build with the shared QA panel, pass
+`-DRECOMP_DIAGNOSTICS_BUILD_PURPOSE=developer -DRECOMP_DIAGNOSTICS_REVIEW=ON`
+and select the release optimization profile. Keep player builds on the defaults.
+The panel opens its loopback connection only after Play, for an offline game
+with a panel endpoint and live input. A virtual pad script or window replay
+is a separate input owner and cannot run a panel session.
+
+Use a gameplay scenario with `"prepare": {"state": "D:/review/area.cycstate"}`
+and a state from this build and cartridge. Restart reloads that state.
+Preparation pauses simulation and audio. A failed restore stays paused and
+reports the error. Capture saves the composed game picture at its current
+logical width. A normal start without a panel endpoint uses no review server.

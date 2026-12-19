@@ -621,6 +621,7 @@ static void disk_tick(long frame) {
 
 /* Replay the existing NES-pad/disk route through normal SDL presentation.
  * The desktop loop still owns session input, rendering and audio production. */
+bool cyc_host_window_scripted(void) { return window_scripted_input; }
 bool cyc_host_window_replay(long frame, uint8_t *buttons, size_t count)
 {
     if (!window_scripted_input) return false;
