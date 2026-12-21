@@ -6,6 +6,8 @@
  * inside a group (SMT twins share a core). In the group with the most cores
  * (at least 2), the emulation thread gets the first CPU of the second core;
  * the main thread gets every other CPU of the group except that core's twin.
+ * With cores of different speeds (Linux cpu_capacity, big.LITTLE), the
+ * emulation thread gets the last CPU of the fastest kind instead.
  * Other threads (audio, the GPU driver) are left alone.
  */
 #define _GNU_SOURCE
@@ -54,13 +56,14 @@ static void plan(void)
     CPU_ZERO(&allowed);
     if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return;
 
-    int cpu[MAX_CPUS], l3[MAX_CPUS], core[MAX_CPUS], n = 0;
+    int cpu[MAX_CPUS], l3[MAX_CPUS], core[MAX_CPUS], cap[MAX_CPUS], n = 0;
     for (int c = 0; c < MAX_CPUS; ++c) {
         if (!CPU_ISSET(c, &allowed)) continue;
         int pkg = read_int("/sys/devices/system/cpu/cpu%d/topology/physical_package_id", c);
         int cid = read_int("/sys/devices/system/cpu/cpu%d/topology/core_id", c);
         int cache = read_int("/sys/devices/system/cpu/cpu%d/cache/index3/id", c);
         cpu[n] = c;
+        cap[n] = read_int("/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
         core[n] = cid < 0 ? c : (pkg < 0 ? 0 : pkg) * 65536 + cid;   /* unknown: every CPU its own core */
         l3[n] = cache < 0 ? (pkg < 0 ? 0 : pkg) : (pkg < 0 ? 0 : pkg) * 65536 + cache;
         ++n;
@@ -93,6 +96,15 @@ static void plan(void)
         if (first_core < 0) { first_core = core[i]; continue; }
         if (core[i] != first_core) { emu_core = core[i]; emu_cpu = cpu[i]; break; }
     }
+    int top = -1, low = -1;
+    for (int i = 0; i < n; ++i) {
+        if (l3[i] != best_l3 || cap[i] < 0) continue;
+        if (cap[i] > top) top = cap[i];
+        if (low < 0 || cap[i] < low) low = cap[i];
+    }
+    if (top > low)
+        for (int i = 0; i < n; ++i)
+            if (l3[i] == best_l3 && cap[i] == top) { emu_core = core[i]; emu_cpu = cpu[i]; }
     CPU_ZERO(&s_emu_set);
     CPU_ZERO(&s_main_set);
     CPU_SET(emu_cpu, &s_emu_set);

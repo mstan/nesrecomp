@@ -6,7 +6,8 @@
  * thread. Left to the scheduler, both can end up taking turns on one core
  * (Contra at 240: bursts of frames where the emulation only ran after the
  * pictures were drawn, ~18-22 ms instead of ~9, and the picture rate fell to
- * 120). cyc_affinity_pin() gives the emulation thread a core of its own and
+ * 120). cyc_affinity_pin() gives the emulation thread a core of its own (of
+ * the fastest kind, when Linux reports cores of different capacity) and
  * keeps the main thread on the other cores that share its L3 cache.
  *
  * Linux only for now (elsewhere it does nothing). CYC_PIN=0 turns it off.
