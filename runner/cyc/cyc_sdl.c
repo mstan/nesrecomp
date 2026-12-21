@@ -480,6 +480,22 @@ static bool renderer_synced(void)
     return s_ren && SDL_GetRendererInfo(s_ren, &info) == 0 && (info.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
 }
 
+/* Display lock: when the window's display refreshes a whole number of times
+ * (n) per machine frame (cyc_frame_lock_refreshes: NTSC at 60, 120 or 240 Hz,
+ * PAL at 50 or 100 Hz), VSync paces the machine and every frame is
+ * shown for exactly n refreshes: its own picture and n-1 in-between pictures
+ * (or repeats). The machine then runs at refresh/n (NTSC 0.16% slower; the
+ * audio bridge's rate control absorbs it), and no picture is doubled or
+ * dropped as the timer and the display drift apart. Returns n, or 0.
+ * NESRECOMP_DISPLAY_LOCK=0 turns it off. */
+static int display_lock_n(double frame_seconds, double *period_seconds)
+{
+    SDL_DisplayMode mode;
+    const int display = s_win ? SDL_GetWindowDisplayIndex(s_win) : -1;
+    if (display < 0 || SDL_GetCurrentDisplayMode(display, &mode) != 0) return 0;
+    return cyc_frame_lock_refreshes(frame_seconds, mode.refresh_rate, period_seconds);
+}
+
 static uint64_t now_ms(void) { return SDL_GetTicks64(); }
 static long     frames_done(void) { return s_frames_done; }
 static void     request_quit(void) { s_running = false; }
@@ -1938,7 +1954,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
  * frame runs on the emulation thread, so a frame that takes most of its
  * 16.6 ms to emulate still gets evenly spaced pictures. */
 static struct {
-    bool   on;
+    bool   on, lock;   /* lock: VSync spaces the pictures (display_lock_n) */
     Uint64 origin, step, frame_ticks, i, draw;
 } s_ib;
 static FILE *cyc_pacing_log_file;
@@ -1956,13 +1972,13 @@ static void ib_present(Uint64 deadline, const char *toast_title, const char *toa
             if (pl) fprintf(pl, " [%llu later]", (unsigned long long)s_ib.i);
             return;                               /* during the next frame, if at all */
         }
-        if (t < at) {
+        if (!s_ib.lock && t < at) {
             Uint32 wait_ms = (Uint32)((at - t) * 1000 / freq);
             if (wait_ms > 1) SDL_Delay(wait_ms - 1);
             while ((t = SDL_GetPerformanceCounter()) < at) {}
         }
         double phase = (double)(s_ib.i * s_ib.step) / (double)s_ib.frame_ticks;
-        s_extras->present_phase(s_extras->ctx, phase);
+        if (s_extras && s_extras->present_phase) s_extras->present_phase(s_extras->ctx, phase);
         show(false, toast_title, toast_body);
 #ifdef NESRECOMP_CYCLE_HDPACK
         if(s_gpu_picture)cyc_hd_gpu_present_end(s_hd_gpu);
@@ -1976,7 +1992,7 @@ static void ib_present(Uint64 deadline, const char *toast_title, const char *toa
         s_ib.draw = s_ib.draw ? (s_ib.draw * 7 + d) / 8 : d;
         s_ib.i++;
     }
-    s_ib.on = false;
+    s_ib.on = s_ib.lock = false;
 }
 
 /* The emulation thread: runs one machine frame (cyc_run_frame) when told,
@@ -2243,6 +2259,8 @@ int cyc_sdl_main(const char *title_in, int scale)
     FILE *pacing_log=pacing_path&&*pacing_path?fopen(pacing_path,"wb"):NULL;
     if(pacing_log){setvbuf(pacing_log,NULL,_IOFBF,65536);fprintf(pacing_log,"frequency,%llu,seconds,%.12f\n",(unsigned long long)freq,frame_seconds);}
     const Uint64 frame_ticks = (Uint64)(frame_seconds * (double)freq);
+    const char *lock_env = getenv("NESRECOMP_DISPLAY_LOCK");
+    bool lock_allowed = !(lock_env && lock_env[0] == '0');
     Uint64 next = SDL_GetPerformanceCounter();
     Uint64 fps_mark = next, shown = 0;
     const Uint64 measurement_start = next;
@@ -2490,9 +2508,10 @@ int cyc_sdl_main(const char *title_in, int scale)
                 SDL_SemWait(s_emu_done);
                 s_emu_frame_active = false;
             } else {
+                if (s_ib.on && s_ib.lock) ib_present(~(Uint64)0, toast_title, toast_body);
                 cyc_run_frame();
             }
-            s_ib.on = false;
+            s_ib.on = s_ib.lock = false;
             cyc_ring_host_machine_done();
             s_pace_emu_done = SDL_GetPerformanceCounter();
             cyc_session_frame_end();
@@ -2554,7 +2573,11 @@ int cyc_sdl_main(const char *title_in, int scale)
         bool unpaced = fast || s_uncapped;
         cyc_interpolation_window(s_win);
         const bool high_refresh=s_extras && s_extras->present_phase && s_extras->present_rate;
-        renderer_vsync(s_set.vsync && !unpaced && !high_refresh);
+        double lock_seconds = 0;
+        const int lock_n = lock_allowed && s_vsync_supported && s_set.vsync && !unpaced && !online &&
+                           !open && !inactive && !loading && !s_review_paused
+                           ? display_lock_n(frame_seconds, &lock_seconds) : 0;
+        renderer_vsync(s_set.vsync && !unpaced && (!high_refresh || lock_n));
         bool present = cyc_frame_present_due(tnow, next, frame_ticks, shown,
                                              s_vsync_active, unpaced || open || inactive);
         if (present && !(unpaced && s_vsync_active) &&
@@ -2640,13 +2663,41 @@ int cyc_sdl_main(const char *title_in, int scale)
             continue;
         }
         next += frame_ticks;
+        if (lock_n && s_vsync_active) {
+            /* Display lock (display_lock_n): the rest of this frame's n
+             * pictures, each held by VSync for one refresh, are presented
+             * while the next frame runs (parallel_frame), or just before it.
+             * The floor, 1/64 under the locked period, only matters if a
+             * present does not wait for the panel; two seconds of that and
+             * the lock is off for the session. */
+            static Uint64 s_lock_mark;
+            static int s_lock_unsynced;
+            const Uint64 lock_ticks = (Uint64)(lock_seconds * (double)freq);
+            s_ib.on = s_ib.lock = true;
+            s_ib.origin = shown;
+            s_ib.step = lock_ticks / (Uint64)lock_n;
+            s_ib.frame_ticks = lock_ticks;
+            s_ib.i = 1;
+            const Uint64 floor_at = s_lock_mark + lock_ticks - lock_ticks / 64;
+            tnow = SDL_GetPerformanceCounter();
+            if (s_lock_mark && tnow < floor_at && floor_at - tnow < lock_ticks) {
+                s_lock_unsynced = floor_at - tnow > lock_ticks / 4 ? s_lock_unsynced + 1 : 0;
+                cyc_frame_wait_until(&frame_wait, floor_at, freq);
+            } else s_lock_unsynced = 0;
+            if (s_lock_unsynced * lock_seconds > 2.0) {
+                cyc_diagnostics_note("display lock: presents do not wait for VSync; using the timer");
+                lock_allowed = false;
+            }
+            s_lock_mark = next = SDL_GetPerformanceCounter();
+            continue;
+        }
         /* In-between pictures (cyc_host_extras.h present_rate). They are
          * presentation only and give way to the next machine frame: the
          * ones that begin before it now, the rest during it (ib_present).
          * Counted from the moment this frame's picture appeared (shown); with
          * VSync on, a present waits for the monitor, so from the frame's
          * scheduled start instead. */
-        s_ib.on = false;
+        s_ib.on = s_ib.lock = false;
         if (s_extras && s_extras->present_phase && s_extras->present_rate && !open && !inactive && !loading &&
             !s_uncapped && next > tnow) {
             const Uint64 start = next - frame_ticks;

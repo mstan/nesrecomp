@@ -49,6 +49,16 @@ int main(void)
         display(rates[i], 50.0069779683, false);
         display(rates[i], 60.0988, true);
     }
+    /* Display lock: whole multiples within 0.5% only. */
+    double period = 0;
+    CHECK(cyc_frame_lock_refreshes(1 / 60.0988, 60, &period) == 1);
+    CHECK(cyc_frame_lock_refreshes(1 / 60.0988, 120, &period) == 2 && period == 2 / 120.0);
+    CHECK(cyc_frame_lock_refreshes(1 / 60.0988, 240, &period) == 4);
+    CHECK(cyc_frame_lock_refreshes(1 / 50.0069779683, 100, &period) == 2);
+    CHECK(!cyc_frame_lock_refreshes(1 / 60.0988, 144, &period));
+    CHECK(!cyc_frame_lock_refreshes(1 / 60.0988, 75, &period));
+    CHECK(!cyc_frame_lock_refreshes(1 / 50.0069779683, 60, &period));
+    CHECK(!cyc_frame_lock_refreshes(1 / 60.0988, 0, &period));
     /* Presentation remains responsive even when guest work cannot catch up. */
     CHECK(!cyc_frame_present_due(90000, 0, 16639, 85000, true, false));
     CHECK(cyc_frame_present_due(190000, 0, 16639, 85000, true, false));

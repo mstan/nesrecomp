@@ -9,6 +9,15 @@ High Refresh Rate is enabled by default and matches the display up to 360 FPS;
 an existing saved on/off choice is preserved.
 High-refresh output releases VSync without changing the saved VSync choice.
 Display matching follows the game window's monitor.
+When that monitor refreshes a whole number of times per machine frame (within
+0.5%: NTSC at 60, 120 or 240 Hz, PAL at 50 or 100 Hz) and the saved VSync
+choice is on, VSync instead paces the machine, whether or not High Refresh
+Rate is on: each frame is shown for exactly that many refreshes and simulation
+runs at the display's rate (NTSC 0.16% slower), so no picture is repeated or
+dropped as the clocks drift. The audio bridge's rate control absorbs the
+difference. Netplay, fast-forward and menus keep the timer, and so does a
+driver whose presents do not wait for VSync. `NESRECOMP_DISPLAY_LOCK=0` turns
+it off.
 
 `cyc_interpolation.h` consumes two completed scenes and retains a third capture
 slot. A title supplies camera positions, background pixels with a 64-pixel
