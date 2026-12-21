@@ -94,6 +94,9 @@
 #include "cyc_state_ui.h"
 #include "recomp_runtime_ui.h"
 #include "recomp_launcher.h"
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#include "recomp_camera.h"
+#endif
 #endif
 
 #include <stdio.h>
@@ -2289,13 +2292,19 @@ int cyc_sdl_main(const char *title_in, int scale)
             if (ev.type == SDL_CONTROLLERDEVICEREMOVED ||
                 (!open && !s_review_paused && (!s_pause_unfocused || s_hidden || (SDL_GetWindowFlags(s_win) & SDL_WINDOW_INPUT_FOCUS)))) {
                 int player = -1;
-                if (ev.type == SDL_CONTROLLERAXISMOTION) {
+                int device = -1;
+                if (ev.type == SDL_CONTROLLERAXISMOTION || ev.type == SDL_CONTROLLERBUTTONDOWN ||
+                    ev.type == SDL_CONTROLLERBUTTONUP) {
+                    device = ev.type == SDL_CONTROLLERAXISMOTION ? ev.caxis.which : ev.cbutton.which;
                     CycInputFrame ef; CycInputState es;
                     read_frame(&ef); cyc_input_eval(&s_set.bind, &ef, &es);
                     for (int p = 0; p < CYC_INPUT_PLAYERS; ++p)
-                        if (es.player_pad[p] >= 0 && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(s_pads[es.player_pad[p]])) == ev.caxis.which)
+                        if (es.player_pad[p] >= 0 && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(s_pads[es.player_pad[p]])) == device)
                             player = p;
                 }
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+                recomp_camera_event(&ev, player == 0 ? device : -1);
+#endif
 #ifdef NESRECOMP_NET
                 if(!nes_netplay_active())
 #endif
@@ -2405,10 +2414,16 @@ int cyc_sdl_main(const char *title_in, int scale)
             toast_title = s_note_title;
             toast_body = s_note_body;
         }
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+        if (!toast_title && !open && recomp_camera_indicator()) {
+            toast_title = recomp_camera_indicator();
+            toast_body = "";
+        }
+#endif
         s_toast_up = toast_title != NULL;
         if (s_toast_up) {
-            snprintf(s_toast_title, sizeof(s_toast_title), "%s", tt);
-            snprintf(s_toast_body, sizeof(s_toast_body), "%s", tb);
+            snprintf(s_toast_title, sizeof(s_toast_title), "%s", toast_title);
+            snprintf(s_toast_body, sizeof(s_toast_body), "%s", toast_body ? toast_body : "");
         }
 #ifdef CYC_WITH_RECOMP_UI
         cyc_ui_set_toast(toast_title, toast_body);
