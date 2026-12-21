@@ -298,6 +298,10 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     gi.widescreen_supported = 0;
     (void)extras;
     gi.config_path = settings_path;
+#if defined(RECOMP_LAUNCHER_HAS_CAMERA_ZOOM) && defined(CYC_GAME_CAMERA_FEATURE)
+    gi.camera_zoom_feature = CYC_GAME_CAMERA_FEATURE;
+    gi.camera_zoom_pixel_base = CYC_GAME_CAMERA_BASE;
+#endif
     char *base = SDL_GetBasePath();
 #ifdef CYC_GAME_PASSWORD_SAVE
     /* --config must not redirect an existing mantra away from the executable. */
