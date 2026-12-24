@@ -106,15 +106,14 @@ def main():
                             for dy in range(2):
                                 actual=rows[y*2+dy][(x*2+dx)*3:(x*2+dx)*3+3];expected=bytes([80+80*bank,((x+5)%8*2+dx)*9,((y+3)%8*2+dy)*9])
                                 assert actual==expected,(hdname,x,y,list(actual),list(expected),'background tile offset/bank')
-                    # Four OAM objects cover all H/V flip combinations.
+                    # Four OAM objects cover all H/V flip combinations. The art fills
+                    # the whole cell, also where the native sprite pixel is transparent.
                     height=16 if sprite16 else 8
                     for i in range(4):
                         for ox in range(8):
                             for oy in (1,height-2):
                                 source_x=7-ox if i&1 else ox;source_y=height-1-oy if i&2 else oy
-                                tile=1 if not sprite16 else source_y//8;pattern=PATTERNS[tile];row=source_y&7
-                                value=((pattern[row]>>(7-source_x))&1)|(((pattern[row+8]>>(7-source_x))&1)<<1)
-                                if not value:continue
+                                row=source_y&7
                                 x=16+i*24+ox;y=32+oy
                                 for dx in range(2):
                                     for dy in range(2):

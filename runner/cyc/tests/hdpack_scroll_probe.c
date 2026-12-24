@@ -32,6 +32,7 @@ int hdpack_audio_define(int m,unsigned a,unsigned t,const char *d,const char *f)
 int hdpack_audio_validate_sources(void) { abort(); }
 uint32_t hw_cart_mmc5_chr_index(uint16_t a) { (void)a;abort(); }
 uint16_t hw_cart_nt_a10(uint16_t a) { (void)a;abort(); }
+uint8_t cyc_mod_peek(uint16_t a) { return (uint8_t)(a>>8); }
 int cyc_video_width(void) { abort(); }
 const uint32_t *cyc_frame_argb(void) { abort(); }
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
@@ -103,7 +104,20 @@ int main(void) {
     eval_backgrounds_for_frame();
     CHECK(s_nact==0 && s_band_mid==0 && s_band_fg==0 && s_hud_rows==0,
           "empty active table clears stale bands and HUD");
+    /* ppuMemoryCheck reads the picture memory; memoryCheck outside work RAM the
+     * cartridge. */
+    static uint8_t chr[8192];hw_cart.chr=chr;hw_cart.chr_ram=true;hw_cart.chr_len=sizeof chr;chr[0x123]=0x5a;
+    hw_cart.mapper=0;ppu.ciram[0x10a]=0xc4;ppu.palette[0]=0x0f;ppu.palette[1]=0x21;ppu.palette[0x13]=0x33;
+    HdCond ppu_check={0};ppu_check.type=CT_MEM_CHECK_CONST;ppu_check.mask=255;ppu_check.op=OP_EQ;ppu_check.is_ppu=1;
+    const uint32_t cases[][2]={{0x210a,0xc4},{0x0123,0x5a},{0x3f01,0x21},{0x3f10,0x0f},{0x3f13,0x33}};
+    for(int i=0;i<5;++i) {
+        ppu_check.operandA=cases[i][0];ppu_check.operandB=cases[i][1];
+        CHECK(cond_eval(&ppu_check,0,0,NULL)==1,"ppuMemoryCheckConstant reads PPU memory");
+        ppu_check.operandB^=1;CHECK(cond_eval(&ppu_check,0,0,NULL)==0,"ppuMemoryCheckConstant compares");
+    }
+    ppu_check.is_ppu=0;ppu_check.operandA=0x6500;ppu_check.operandB=0x65;
+    CHECK(cond_eval(&ppu_check,0,0,NULL)==1,"memoryCheck reads cartridge memory");
     if(failures)return 1;
-    puts("PASS: native HD background pages, alternatives, split scrolling and empty-table reset");
+    puts("PASS: native HD background pages, alternatives, split scrolling, empty-table reset and memory conditions");
     return 0;
 }

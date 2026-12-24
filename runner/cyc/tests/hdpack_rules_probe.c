@@ -1,0 +1,174 @@
+/* HD pack rules as Mesen applies them, from manifest text to picture. Each case
+ * states its literal expected colors and runs through the direct compositor,
+ * the layered plan and the published jobs. No ROM, pack or image file. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#define NESRECOMP_GAME_NO_HDPACK 1
+#define NESRECOMP_HDPACK_LAYER_PLANS 1
+#define NESRECOMP_HDPACK_JOBS_REFERENCE 1 /* hdpack_upscale stays independent of the jobs */
+#include "../../src/hdpack.c"
+
+uint8_t g_ram[0x800], g_ppuscroll_x, g_ppuscroll_y, g_ppuctrl;
+uint64_t g_frame_count;
+
+/* Images by name: a sheet of 8x8 cells of one color each, or a full layer. */
+#define RED 0xffff0000u
+#define GREEN 0xff00ff00u
+#define BLUE 0xff0000ffu
+#define WHITE 0xffffffffu
+#define BACKDROP 0xff101010u
+#define BG_NATIVE 0xff202020u
+#define SP_NATIVE 0xff303030u
+#define NATIVE 0xff404040u
+unsigned char *stbi_load(const char *p,int *w,int *h,int *c,int n) {
+    (void)c;(void)n;
+    const char *name=strrchr(p,'/')+1;
+    static const uint32_t cells[]={RED,GREEN,BLUE,0,WHITE};
+    int layer=!strncmp(name,"layer",5);
+    if(!layer && strcmp(name,"cells.png"))return NULL;
+    *w=layer?256:40;*h=layer?240:8;
+    unsigned char *out=malloc((size_t)*w**h*4);assert(out);
+    for(int y=0;y<*h;y++)for(int x=0;x<*w;x++) {
+        uint32_t color=layer?(0xff000000u|(uint32_t)atoi(name+5)):cells[x/8];
+        unsigned char *q=out+(y**w+x)*4;q[0]=color>>16&255;q[1]=color>>8&255;q[2]=color&255;q[3]=color>>24;
+    }
+    return out;
+}
+void stbi_image_free(void *p) { free(p); }
+const char *stbi_failure_reason(void) { return "not in this fixture"; }
+
+#define TILE_A "000102030405060708090A0B0C0D0E0F"
+#define TILE_B "101112131415161718191A1B1C1D1E1F"
+#define TILE_C "202122232425262728292A2B2C2D2E2F"
+static uint8_t bytes[3][16];
+static uint32_t native[256*240],direct[256*240],planned[256*240],rendered[256*240];
+
+static void load(const char *rules) {
+    hdpack_unload();
+    snprintf(s_dir,sizeof s_dir,"pack");s_is_chr_ram=1;
+    register_builtin_conds();
+    char text[4096];snprintf(text,sizeof text,"<ver>108\n<scale>1\n<img>cells.png\n%s",rules);
+    for(char *line=strtok(text,"\n");line;line=strtok(NULL,"\n")) {
+        char one[512];snprintf(one,sizeof one,"%s",line);parse_line(one);
+    }
+    finalize_backgrounds();build_key_groups();
+    s_native_w=256;s_pixels=calloc(256*240,sizeof *s_pixels);
+    s_sprites=calloc(256*240*HD_PIXEL_SPRITES,sizeof *s_sprites);assert(s_pixels&&s_sprites);
+    s_active=1;s_opt_debug=s_opt_hide_orig=0;
+    for(int i=0;i<256*240;i++){native[i]=NATIVE;s_pixels[i].backdrop=BACKDROP;}
+}
+static HdPixel *background(int x,int y,int tile,int opaque) {
+    HdPixel *p=&s_pixels[y*256+x];p->bg_has=1;p->bg_opaque=(uint8_t)opaque;p->bg_index=-1;p->bg_t16=bytes[tile];
+    p->bg_p0=0x0f;p->bg_p1=1;p->bg_p2=2;p->bg_p3=3;p->bg_argb=opaque?BG_NATIVE:BACKDROP;return p;
+}
+static uint32_t sprites_used;
+static HdSprite *sprite(int x,int y,int tile,int opaque,int behind) {
+    HdPixel *p=&s_pixels[y*256+x];
+    if(!p->sp_count)p->sp_first=sprites_used;
+    assert(p->sp_first+p->sp_count==sprites_used);
+    HdSprite *sp=&s_sprites[sprites_used++];p->sp_count++;memset(sp,0,sizeof *sp);
+    sp->index=-1;sp->t16=bytes[tile];sp->p1=0x11;sp->p2=0x12;sp->p3=0x13;sp->argb=SP_NATIVE;
+    sp->opaque=(uint8_t)opaque;sp->behind=(uint8_t)behind;return sp;
+}
+static int failures;
+static void expect(int x,int y,uint32_t color,const char *what) {
+    int at=y*256+x;
+    if(direct[at]!=color || planned[at]!=color || rendered[at]!=color) {
+        fprintf(stderr,"FAIL %s: direct %08x planned %08x jobs %08x expected %08x\n",
+                what,(unsigned)direct[at],(unsigned)planned[at],(unsigned)rendered[at],(unsigned)color);++failures;
+    }
+}
+static void render(void) {
+    hdpack_invalidate_conditions();
+    s_use_render_plan=0;hdpack_upscale(native,256,direct);
+    s_use_render_plan=1;hdpack_upscale(native,256,planned);
+    const HdJobFrame *f=hdpack_prepare_jobs(native,256);assert(f);
+    assert(!hdpack_render_jobs(f,1,rendered,256));hdpack_jobs_release(f);
+    sprites_used=0;
+}
+#define T(cell,tile,palette,cond) cond "<tile>0," tile "," palette "," #cell ",0,1,N\n"
+#define BG "0F010203"
+#define SP "FF111213"
+
+int main(void) {
+    for(int k=0;k<3;k++)for(int i=0;i<16;i++)bytes[k][i]=(uint8_t)(k*16+i);
+
+    load(T(0,TILE_A,SP,"") T(24,TILE_B,SP,"") T(8,TILE_A,BG,""));
+    background(0,0,0,1);sprite(0,0,0,0,0);
+    background(1,0,0,1);sprite(1,0,1,1,0);
+    background(2,0,0,1);sprite(2,0,2,1,0);
+    background(3,0,0,1);sprite(3,0,2,0,0);
+    background(4,0,0,1);sprite(4,0,1,1,0);sprite(4,0,0,1,0);
+    sprite(5,0,1,1,0);
+    render();
+    expect(0,0,RED,"art shows where the native sprite pixel is transparent");
+    expect(1,0,GREEN,"fully transparent art removes the sprite");
+    expect(2,0,SP_NATIVE,"a sprite without a rule keeps its original color");
+    expect(3,0,GREEN,"a transparent sprite pixel without a rule draws nothing");
+    expect(4,0,RED,"the next sprite shows through removed art");
+    expect(5,0,BACKDROP,"removed sprite art does not leave the native pixel under it");
+    expect(6,0,NATIVE,"an unrecorded pixel keeps the native picture");
+
+    load(T(24,TILE_A,BG,"") T(0,TILE_A,SP,"") T(16,TILE_B,SP,"") T(8,TILE_B,BG,"")
+         "<background>layer5.png,1,0,0,5\n");
+    background(0,0,0,1);background(1,0,2,0);background(2,0,2,1);
+    background(3,0,0,1);sprite(3,0,0,1,1);
+    background(4,0,1,1);sprite(4,0,0,1,1);
+    background(5,0,1,1);sprite(5,0,0,1,1);sprite(5,0,1,1,0);
+    background(6,0,1,1);sprite(6,0,1,1,0);sprite(6,0,0,1,1);
+    background(7,0,1,1);sprite(7,0,0,0,1);sprite(7,0,1,1,0);
+    render();
+    expect(0,0,0xff000005,"fully transparent background art shows the layer under it");
+    expect(1,0,0xff000005,"an unmatched transparent background pixel shows the layer under it");
+    expect(2,0,BG_NATIVE,"an unmatched opaque background pixel keeps its color");
+    expect(3,0,RED,"a behind-background sprite covers priority 0-9 layers");
+    expect(4,0,GREEN,"a behind-background sprite is under the background art");
+    expect(5,0,GREEN,"an opaque behind-background sprite masks later front sprites");
+    expect(6,0,BLUE,"an earlier front sprite is not masked");
+    expect(7,0,BLUE,"a transparent behind-background pixel masks nothing");
+
+    load(T(0,TILE_A,SP,"") T(24,TILE_A,BG,"")
+         "<background>layer15.png,1,0,0,15\n");
+    background(0,0,0,1);sprite(0,0,0,1,1);background(1,0,0,1);sprite(1,0,0,1,0);
+    render();
+    expect(0,0,0xff00000f,"priority 10-19 layers cover behind-background sprites");
+    expect(1,0,RED,"front sprites cover priority 10-19 layers");
+
+    load("<condition>yes,memoryCheckConstant,20,==,0\n<condition>no,memoryCheckConstant,20,==,1\n"
+         T(0,TILE_A,BG,"[no]") T(8,TILE_A,BG,"") T(16,TILE_A,BG,"[yes]")
+         T(0,TILE_B,BG,"[missing&no]") T(16,TILE_B,BG,"[missing&yes]")
+         "<tile>0," TILE_C "," BG ",0,0,1,N\n<tile>0," TILE_C ",0F040506,8,0,1,Y\n[no]<tile>0," TILE_B ",0F040506,8,0,1,Y\n"
+         "[missing&yes&hmirror]<background>layer25.png,1,0,0,25,0,239\n");
+    s_disable_orig=1;
+    background(0,1,0,1);background(1,1,1,1);
+    background(2,1,2,1)->bg_p3=9;background(3,1,2,1);background(4,1,1,1)->bg_p3=9;
+    render();
+    expect(0,1,GREEN,"the first passing rule in manifest order wins");
+    expect(1,1,BLUE,"an undefined condition name is ignored, not the rule");
+    expect(2,1,GREEN,"a default tile covers other palettes");
+    expect(3,1,RED,"a tile's own rule precedes the default tile");
+    expect(4,1,BACKDROP,"a default tile keeps its conditions");
+    expect(9,0,0xff000019,"a layer ignores undefined and per-tile conditions");
+
+    load("<condition>left,originPositionCheckX,==,8\n<condition>top,originPositionCheckY,==,16\n"
+         "<condition>near,spriteNearby,8,0," TILE_B "," SP "\n"
+         T(0,TILE_A,SP,"[left&top]") T(8,TILE_A,SP,"[bgpriority]") T(16,TILE_A,SP,"[sppalette2]") T(32,TILE_A,SP,"")
+         T(0,TILE_C,SP,"[near]"));
+    HdSprite *sp=sprite(9,17,0,1,0);sp->ox=1;sp->oy=1;
+    sp=sprite(10,17,0,1,0);sp->ox=5;sp->oy=6;sp->hm=sp->vm=1;
+    sp=sprite(11,17,0,1,0);sp->ox=5;sp->oy=1;
+    sprite(12,17,0,1,1);sprite(13,17,0,1,0)->palette=2;
+    sprite(40,17,2,1,0);sprite(48,17,0,1,0);sprite(48,17,1,0,0);
+    render();
+    expect(9,17,RED,"a sprite's origin comes from its own offset");
+    expect(10,17,RED,"a flipped sprite's origin counts from the other edge");
+    expect(11,17,WHITE,"another origin does not match");
+    expect(12,17,GREEN,"bgpriority");expect(13,17,BLUE,"sppalette2");
+    expect(40,17,RED,"spriteNearby finds a sprite under another, transparent or not");
+    hdpack_unload();
+    if(failures)return 1;
+    puts("PASS: HD pack rules match Mesen in the direct, layered and published compositors");
+    return 0;
+}

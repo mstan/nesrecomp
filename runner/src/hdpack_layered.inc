@@ -12,8 +12,7 @@ typedef struct HdTilePlan {
  * picture, while position/nearby/mirror gates still use each actual pixel. */
 typedef struct HdKeyGroup {
     HdKey key;
-    HdTilePlan *first, *plan;
-    HdTile *alias, *fallback;
+    HdTilePlan *first, *last, *plan;
     uint64_t epoch;
     struct HdKeyGroup *next;
 } HdKeyGroup;
@@ -24,8 +23,7 @@ static int        s_use_render_plan;
 static uint64_t   s_plan_epoch;
 typedef struct {
     HdKey key;
-    HdKeyGroup *group;
-    HdTile *alias;
+    HdKeyGroup *group;      /* the key's own rules, else the wildcard palette's */
     int valid;
 } HdLookup;
 #define HD_LOOKUP_SIZE 1024
@@ -43,15 +41,14 @@ static HdKeyGroup *key_group(const HdKey *key, uint32_t hash, int create) {
 }
 
 static void prepare_tile_plan(HdKeyGroup *g) {
-    g->epoch = s_plan_epoch; g->plan = NULL; g->fallback = NULL;
+    g->epoch = s_plan_epoch; g->plan = NULL;
     HdTilePlan **tail = &g->plan;
     for (HdTilePlan *p = g->first; p; p = p->key_next) {
         HdTile *t = p->tile;
-        if (!t->ncond) { if (!g->fallback) g->fallback = t; continue; }
         int pass = 1;
         for (int i = 0; i < t->ncond; ++i) {
             if (!t->conds[i]->use_cache) continue;
-            int v = cond_eval(t->conds[i], 0, 0, NULL, 0);
+            int v = cond_eval(t->conds[i], 0, 0, NULL);
             if (t->neg[i]) v = !v;
             if (!v) { pass = 0; break; }
         }
@@ -64,70 +61,66 @@ static void prepare_tile_plan(HdKeyGroup *g) {
     *tail = NULL;
 }
 
-static HdTile *find_tile_planned(const HdKey *k, int x, int y, HdPixel *cur, int is_sprite) {
+static HdTile *find_tile_planned(const HdKey *k, int x, int y, const HdMatch *cur) {
 #if defined(NESRECOMP_HDPACK_PLAN_REFERENCE) && NESRECOMP_HDPACK_PLAN_REFERENCE
-    return find_tile(k, x, y, cur, is_sprite);
+    return find_tile(k, x, y, cur);
 #else
-    if (!s_groups_ready) return find_tile(k, x, y, cur, is_sprite);
+    if (!s_groups_ready) return find_tile(k, x, y, cur);
     uint32_t hash = key_hash(k);
     HdLookup *entry = &s_lookup[hash & (HD_LOOKUP_SIZE - 1)];
     if (!entry->valid || !key_eq(&entry->key, k)) {
         entry->key = *k; entry->valid = 1;
         entry->group = key_group(k, hash, 0);
-        HdKey wildcard = *k; wildcard.palette = 0xffffffffu;
-        HdKeyGroup *alias = key_group(&wildcard, key_hash(&wildcard), 0);
-        entry->alias = alias ? alias->alias : NULL;
+        if (!entry->group) {
+            HdKey wildcard = *k; wildcard.palette = 0xffffffffu;
+            entry->group = key_group(&wildcard, key_hash(&wildcard), 0);
+        }
     }
     HdKeyGroup *g = entry->group;
-    if (!g) return entry->alias;
+    if (!g) return NULL;
     if (g->epoch != s_plan_epoch) prepare_tile_plan(g);
     for (HdTilePlan *p = g->plan; p; p = p->plan_next) {
         HdTile *t = p->tile;
         int pass = 1;
         for (int i = 0; i < t->ncond; ++i) {
             if (t->conds[i]->use_cache) continue;
-            int v = cond_eval(t->conds[i], x, y, cur, is_sprite);
+            int v = cond_eval(t->conds[i], x, y, cur);
             if (t->neg[i]) v = !v;
             if (!v) { pass = 0; break; }
         }
         if (pass) return t;
     }
-    return g->fallback ? g->fallback : entry->alias;
+    return NULL;
 #endif
 }
 
+static int group_add(const HdKey *key, HdTile *t) {
+    HdKeyGroup *g = key_group(key, key_hash(key), 1);
+    HdTilePlan *p = g ? (HdTilePlan *)calloc(1, sizeof(*p)) : NULL;
+    if (!p) { s_groups_ready = 0; return 0; }
+    p->tile = t;
+    if (g->last) g->last->key_next = p; else g->first = p;
+    g->last = p;
+    for (int k = 0; k < t->ncond; ++k)
+        if (!t->conds[k]->use_cache) ++p->dynamic_conds;
+    return 1;
+}
 static void build_key_groups(void) {
-    for (int i = 0; i < s_all_count && s_groups_ready; ++i) {
-        HdTile *t = s_all[i];
-        HdKeyGroup *g = key_group(&t->key, key_hash(&t->key), 1);
-        if (!g) break;
-        HdTilePlan *p = (HdTilePlan *)calloc(1, sizeof(*p));
-        if (!p) { s_groups_ready = 0; break; }
-        p->tile = t; p->key_next = g->first; g->first = p;
-        for (int k = 0; k < t->ncond; ++k)
-            if (!t->conds[k]->use_cache) ++p->dynamic_conds;
-    }
+    /* A rule keyed by the wildcard palette itself is in the alias table too. */
+    for (int i = 0; i < s_all_count && s_groups_ready; ++i)
+        if (s_all[i]->key.palette != 0xffffffffu) group_add(&s_all[i]->key, s_all[i]);
     for (int i = 0; i < HD_NBUCKETS && s_groups_ready; ++i)
-        for (HdAlias *a = s_alias_buckets[i]; a && s_groups_ready; a = a->next) {
-            HdKeyGroup *g = key_group(&a->key, key_hash(&a->key), 1);
-            if (g && !g->alias) g->alias = a->tile;
-        }
+        for (HdAlias *a = s_alias_buckets[i]; a && s_groups_ready; a = a->next)
+            group_add(&a->key, a->tile);
 }
 
-static HdTile *match_layer_planned(int is_sprite, int32_t tile_index, const uint8_t *t16,
-                                  uint8_t p0, uint8_t p1, uint8_t p2, uint8_t p3,
-                                  int x, int y, HdPixel *cur) {
-    HdKey k; memset(&k, 0, sizeof(k));
-    k.is_chr_ram = s_is_chr_ram;
-    if (s_is_chr_ram) { if (t16) memcpy(k.tile16, t16, 16); }
-    else k.tile_index = tile_index;
-    if (s_version < 100)
-        k.palette = ((uint32_t)p1 << 16) | ((uint32_t)p2 << 8) | p3;
-    else if (is_sprite)
-        k.palette = 0xff000000u | ((uint32_t)p1 << 16) | ((uint32_t)p2 << 8) | p3;
-    else
-        k.palette = ((uint32_t)p0 << 24) | ((uint32_t)p1 << 16) | ((uint32_t)p2 << 8) | p3;
-    return find_tile_planned(&k, x, y, cur, is_sprite);
+static HdTile *match_bg_planned(const HdPixel *p, int x, int y) {
+    HdMatch cur; HdKey k = bg_key(p, &cur);
+    return find_tile_planned(&k, x, y, &cur);
+}
+static HdTile *match_sprite_planned(const HdSprite *sp, int x, int y) {
+    HdMatch cur; HdKey k = sprite_key(sp, &cur);
+    return find_tile_planned(&k, x, y, &cur);
 }
 
 static void blend_bg_rows(uint32_t *dst, int hd_w, const HdBg *b, int first_y, int s) {
@@ -162,37 +155,40 @@ static void upscale_planned(const uint32_t *native_fb, int native_w, uint32_t *h
     for (int y = 0; y < 240; ++y)
         for (int x = 0; x < native_w; ++x) {
             int i = y * native_w + x;
-            HdPixel *p = &s_pixels[i];
-            fill_block(hd_buf + (long)(y * s) * hd_w + (long)x * s,
-                       hd_w, p->bg_has ? p->backdrop : native_fb[i], s);
+            const HdPixel *p = &s_pixels[i];
+            fill_block(hd_buf + (long)(y * s) * hd_w + (long)x * s, hd_w,
+                       p->bg_has || p->sp_count ? p->backdrop : native_fb[i], s);
         }
-    for (int i = 0; i < s_band_mid; ++i)
+    for (int i = 0; i < s_band_behind; ++i)
         blend_bg_rows(hd_buf, hd_w, s_actbg[i], s_hud_rows, s);
     for (int y = 0; y < 240; ++y)
         for (int x = 0; x < native_w; ++x) {
-            HdPixel *p = &s_pixels[y * native_w + x];
-            if (!p->bg_has) continue;
+            const HdPixel *p = &s_pixels[y * native_w + x];
+            const HdSprite *sprites = s_sprites + p->sp_first;
             uint32_t *dst = hd_buf + (long)(y * s) * hd_w + (long)x * s;
-            HdTile *t = match_layer_planned(0, p->bg_index, p->bg_t16,
-                                    p->bg_p0, p->bg_p1, p->bg_p2, p->bg_p3, x, y, p);
-            if (t && !t->fully_transparent)
-                blit_over(dst, hd_w, t, p->bg_ox, p->bg_oy, 0, 0, s);
-            else if (s_opt_debug) fill_block(dst, hd_w, 0xffff00ffu, s);
-            else if (!hide_orig) fill_block(dst, hd_w, p->bg_argb, s);
+            for (int k = p->sp_count - 1; k >= 0; --k)
+                if (sprites[k].behind)
+                    draw_sprite(dst, hd_w, &sprites[k], match_sprite_planned(&sprites[k], x, y), s);
+        }
+    for (int i = s_band_behind; i < s_band_mid; ++i)
+        blend_bg_rows(hd_buf, hd_w, s_actbg[i], s_hud_rows, s);
+    for (int y = 0; y < 240; ++y)
+        for (int x = 0; x < native_w; ++x) {
+            const HdPixel *p = &s_pixels[y * native_w + x];
+            if (p->bg_has)
+                draw_bg_tile(hd_buf + (long)(y * s) * hd_w + (long)x * s, hd_w, p,
+                             match_bg_planned(p, x, y), hide_orig, s);
         }
     for (int i = s_band_mid; i < s_band_fg; ++i)
         blend_bg_rows(hd_buf, hd_w, s_actbg[i], 0, s);
     for (int y = 0; y < 240; ++y)
         for (int x = 0; x < native_w; ++x) {
-            HdPixel *p = &s_pixels[y * native_w + x];
-            if (!p->sp_has) continue;
+            const HdPixel *p = &s_pixels[y * native_w + x];
+            const HdSprite *sprites = s_sprites + p->sp_first;
             uint32_t *dst = hd_buf + (long)(y * s) * hd_w + (long)x * s;
-            HdTile *t = match_layer_planned(1, p->sp_index, p->sp_t16,
-                                    0, p->sp_p1, p->sp_p2, p->sp_p3, x, y, p);
-            if (t && !t->fully_transparent)
-                blit_over(dst, hd_w, t, p->sp_ox, p->sp_oy, p->sp_hm, p->sp_vm, s);
-            else if (s_opt_debug) fill_block(dst, hd_w, 0xff00ffffu, s);
-            else if (!s_opt_hide_orig) fill_block(dst, hd_w, p->sp_argb, s);
+            for (int k = front_sprite_end(p, sprites) - 1; k >= 0; --k)
+                if (!sprites[k].behind)
+                    draw_sprite(dst, hd_w, &sprites[k], match_sprite_planned(&sprites[k], x, y), s);
         }
     for (int i = s_band_fg; i < s_nact; ++i)
         blend_bg_rows(hd_buf, hd_w, s_actbg[i], 0, s);

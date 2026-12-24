@@ -21,25 +21,25 @@ static void check_page_cache(void)
      * extents exercise metadata/ROI admission without allocating that image. */
     uint32_t source=0xff123456;
     HdJobImage images[3]={{&source,8,8,255},{&source,8,8,255},{&source,8,8,255}};
-    HdJobPixel pixels[4]={{0}};
+    HdJobPixel pixels[4]={{0}};HdJobSprite sprites[2]={{0}};
     HdJobBackground bg={2,0,0,255,0};
     HdJobFrame f={0};f.pack_generation=1;f.width=f.height=f.source_scale=1;
-    f.image_count=3;f.images=images;f.pixels=pixels;f.backgrounds=&bg;
-    pixels[0].flags=HD_JOB_IMAGE|(HD_JOB_IMAGE<<HD_JOB_SP_SHIFT);
-    pixels[0].bg_image=0;pixels[0].sp_image=1;
+    f.image_count=3;f.images=images;f.pixels=pixels;f.backgrounds=&bg;f.sprites=sprites;f.sprite_count=2;
+    pixels[0].flags=HD_JOB_IMAGE;pixels[0].bg_image=0;pixels[0].sp_front=1;
+    sprites[0].flags=HD_JOB_IMAGE;sprites[0].image=1;
     HdGpuPageCache c={0};uint32_t slot;bool upload;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.page_count==3 && c.needed_count==2);
     assert(cyc_hd_gpu_cache_reserve(&c,0,&slot,&upload) && upload && slot==0);
     assert(cyc_hd_gpu_cache_reserve(&c,1,&slot,&upload) && upload && slot==1);
     assert(cyc_hd_gpu_cache_reserve(&c,1,&slot,&upload) && !upload && slot==1);
-    pixels[0].flags=HD_JOB_IMAGE;pixels[0].bg_image=2;
+    pixels[0].flags=HD_JOB_IMAGE;pixels[0].bg_image=2;pixels[0].sp_front=0;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(cyc_hd_gpu_cache_reserve(&c,2,&slot,&upload) && upload && slot==0);
     assert(c.page_slots[0]==HD_GPU_PAGE_ABSENT && c.page_slots[1]==1);
     /* Page1 is older than page2, but the entire new needed set protects it
      * before page0 is reserved (page0 is deliberately first in needed_ids). */
-    pixels[0].flags=HD_JOB_IMAGE|(HD_JOB_IMAGE<<HD_JOB_SP_SHIFT);pixels[0].bg_image=0;
+    pixels[0].flags=HD_JOB_IMAGE;pixels[0].bg_image=0;pixels[0].sp_behind=1;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.needed_ids[0]==0 && c.needed_ids[1]==1);
     assert(cyc_hd_gpu_cache_reserve(&c,0,&slot,&upload) && upload && slot==0);
@@ -62,20 +62,28 @@ static void check_page_cache(void)
     assert(c.tick>c.slot_count && c.tick<UINT64_MAX);
     assert(!cyc_hd_gpu_cache_prepare(&c,&f,2049,1000000));
     assert(!cyc_hd_gpu_cache_prepare(&c,&f,2,11));
+    /* A pixel's sprite run must lie inside the frame's list, at most four long. */
+    f.background_count=f.under_end=f.mid_end=0;
+    pixels[0].sp_first=2;assert(!cyc_hd_gpu_cache_prepare(&c,&f,3,1000000));
+    pixels[0].sp_first=0;pixels[0].sp_behind=UINT32_MAX;assert(!cyc_hd_gpu_cache_prepare(&c,&f,3,1000000));
+    pixels[0].sp_behind=3;pixels[0].sp_front=2;assert(!cyc_hd_gpu_cache_prepare(&c,&f,3,1000000));
+    pixels[0].sp_behind=pixels[0].sp_front=1;sprites[1].flags=HD_JOB_NATIVE;
+    assert(!cyc_hd_gpu_cache_prepare(&c,&f,3,1000000));
+    sprites[1].flags=0;assert(cyc_hd_gpu_cache_prepare(&c,&f,3,1000000));
     cyc_hd_gpu_cache_destroy(&c);
     assert(!c.image_meta && !c.page_slots && !c.slot_pages && !c.needed_count);
 
     images[0]=(HdJobImage){&source,9216,3072,255};
     images[1]=(HdJobImage){&source,512,512,255};
     memset(pixels,0,sizeof pixels);f.image_count=2;f.width=f.height=1;f.source_scale=64;
-    pixels[0].flags=(HD_JOB_IMAGE<<HD_JOB_SP_SHIFT)|HD_JOB_HMIRROR|HD_JOB_VMIRROR;
-    pixels[0].sp_image=1;pixels[0].sp_uv=2u<<8;
+    sprites[0]=(HdJobSprite){1,2u<<8,0,HD_JOB_IMAGE|HD_JOB_HMIRROR|HD_JOB_VMIRROR};
+    pixels[0].sp_front=1;
     bg=(HdJobBackground){0,2,3,255,0};f.background_count=f.under_end=f.mid_end=1;
     ++f.pack_generation;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.page_count==72*24+16 && c.needed_count==2);
     assert(c.needed[73] && c.needed[72*24+7]);
-    pixels[0].flags&=~(uint32_t)HD_JOB_VMIRROR;
+    sprites[0].flags&=~(uint32_t)HD_JOB_VMIRROR;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.needed_count==2 && c.needed[72*24+7]);
     /* Signed clipping and the HUD exclusion affect only under-backgrounds. */
@@ -158,6 +166,7 @@ static void tile(int key,int palette,int variant,int def,HdCond *a,HdCond *b,int
 static void setup(int ram,int version,int scale) {
     s_active=1;s_is_chr_ram=ram;s_version=version;s_scale=scale;s_native_w=17;
     s_pixels=calloc(17*240,sizeof(*s_pixels));assert(s_pixels);
+    s_sprites=calloc(17*240*HD_PIXEL_SPRITES,sizeof(*s_sprites));assert(s_sprites);
     HdCond *mem=condition(CT_MEM_CHECK_CONST,1);mem->operandA=0x20;mem->operandB=3;
     HdCond *pos=condition(CT_POS_X,0);pos->op=OP_GT;pos->operandA=7;
     HdCond *origin=condition(CT_ORIGIN_Y,0);origin->op=OP_GE;origin->operandA=32;
@@ -175,11 +184,18 @@ static void setup(int ram,int version,int scale) {
         tile(k,sp,7,0,flip,NULL,0);tile(k,sp,8,0,NULL,NULL,0);
         tile(k,sp,9,0,pos,mem,0);
     }
-    /* Wildcard fallback intentionally keeps the reference's alias rule even
-     * when its defining tile's conditional gate fails. */
+    HdCond *behind=condition(CT_BG_PRIORITY,0),*palette=condition(CT_SPRITE_PALETTE,0);palette->operandA=2;
+    HdCond *spnear=condition(CT_SPRITE_NEARBY,0);spnear->x=2;spnear->y=-1;
+    spnear->ignore_palette=1;spnear->tile_index=ram?-1:4;memcpy(spnear->tile16,patterns[0],16);
+    for(int k=0;k<2;k++) {
+        int sp=version<100?0x212223:(int)0xff212223u;
+        tile(k,sp,11,0,behind,NULL,0);tile(k,sp,12,0,palette,behind,1);tile(k,sp,13,0,spnear,NULL,0);
+    }
+    /* A key without rules of its own uses the wildcard's, under their gates. */
     tile(0,0x12345678,10,1,mem,NULL,1);
-    s_bg_count=6;s_bgs=calloc(6,sizeof(*s_bgs));
-    s_bg_sorted=calloc(6,sizeof(*s_bg_sorted));s_actbg=calloc(6,sizeof(*s_actbg));
+    static const int priorities[]={0,19,20,29,30,39,5};
+    s_bg_count=7;s_bgs=calloc(7,sizeof(*s_bgs));
+    s_bg_sorted=calloc(7,sizeof(*s_bg_sorted));s_actbg=calloc(7,sizeof(*s_actbg));
     s_bgimg_count=4;s_bgimgs=calloc(4,sizeof(*s_bgimgs));
     assert(s_bgs&&s_bg_sorted&&s_actbg&&s_bgimgs);
     for(int i=0;i<3;i++) {
@@ -195,8 +211,7 @@ static void setup(int ram,int version,int scale) {
     /* Failed source loads remain cached, but referencing backgrounds are
      * absent. This shared asset failure must not disable the valid jobs. */
     s_bgimgs[1]=calloc(1,sizeof(*s_bgimgs[1]));assert(s_bgimgs[1]);
-    static const int priorities[]={0,19,20,29,30,39};
-    for(int i=0;i<6;i++) {
+    for(int i=0;i<7;i++) {
         HdBg *b=&s_bgs[i];s_bg_sorted[i]=b;b->img=s_bgimgs[i%3?(i%3)+1:0];
         b->priority=priorities[i];b->brightness=i%3==0?350:i%3==1?100:255;
         b->blend=i%3;b->left=i-3;b->top=i==5?0:i*7-15;
@@ -207,6 +222,7 @@ static void setup(int ram,int version,int scale) {
             assert(b->conds&&b->neg);b->conds[0]=mem;
         }
     }
+    qsort(s_bg_sorted,7,sizeof *s_bg_sorted,bg_priority_cmp);
     s_use_render_plan=1;build_key_groups();
 }
 
@@ -256,16 +272,25 @@ int main(void) {
             g_frame_count=(unsigned)q/3;g_ram[0x20]=q%4;
             g_ppuscroll_x=(uint8_t)(q*17);g_ppuscroll_y=(uint8_t)(q*31);g_ppuctrl=q&3;
             s_disable_orig=q&1;s_opt_debug=q%5==0;s_opt_hide_orig=q%3==0;
+            uint32_t used=0;
             for(int y=0;y<240;y++)for(int x=0;x<17;x++) {
                 int i=y*17+x,k=(x/5+y/7+q)%3;HdPixel *p=&s_pixels[i];
                 memset(p,0,sizeof(*p));native[i]=0xff402010u+(unsigned)i;
-                p->bg_has=(x+y+q)%11!=0;p->sp_has=(x*3+y+q)%5==0;
-                p->bg_index=p->sp_index=k+4;p->bg_t16=p->sp_t16=patterns[k];
+                p->bg_has=(x+y+q)%11!=0;p->bg_opaque=(x+2*y+q)%4!=0;
+                p->bg_index=k+4;p->bg_t16=patterns[k];
                 p->bg_p0=(q%4==2)?0x20:0x0f;p->bg_p1=1;p->bg_p2=2;p->bg_p3=3;
-                p->sp_p1=0x11;p->sp_p2=0x12;p->sp_p3=0x13;
-                p->bg_ox=p->sp_ox=x&7;p->bg_oy=p->sp_oy=y&7;
-                p->sp_hm=(q+x)&1;p->sp_vm=(q+y)&1;
-                p->backdrop=0xff112233;p->bg_argb=0xff678901;p->sp_argb=0xffabcdef;
+                p->bg_ox=x&7;p->bg_oy=y&7;
+                p->backdrop=0xff112233;p->bg_argb=0xff678901;
+                /* Zero to four sprites, both priorities, with and without a
+                 * native color, matched and unmatched. */
+                p->sp_first=used;p->sp_count=(uint8_t)((x*3+y+q)%5==0?1+(x+y/3+q)%4:0);
+                for(int n=0;n<p->sp_count;n++) {
+                    HdSprite *sp=&s_sprites[used++];int m=x+y*3+n*5+q;memset(sp,0,sizeof *sp);
+                    sp->index=(k+n)%3+4;sp->t16=patterns[(k+n)%3];sp->argb=0xffabcdefu-(unsigned)n*0x1020u;
+                    int base=m&2?0x10:0x20;sp->p1=(uint8_t)(base+1);sp->p2=(uint8_t)(base+2);sp->p3=(uint8_t)(base+3);
+                    sp->ox=(uint8_t)((x+n)&7);sp->oy=(uint8_t)((y+n*2)&7);sp->palette=(uint8_t)(m/3&3);
+                    sp->hm=(q+x+n)&1;sp->vm=(q+y)&1;sp->behind=m%3==0;sp->opaque=m%4!=0;
+                }
             }
             hdpack_invalidate_conditions();
             s_groups_ready=q%7!=0; /* allocation-failure reference fallback */

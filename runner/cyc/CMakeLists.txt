@@ -75,6 +75,16 @@ add_test(NAME cyc_hdpack_plans COMMAND ${Python3_EXECUTABLE}
     --reference $<TARGET_FILE:cyc_hdpack_plan_reference>
     --candidate $<TARGET_FILE:cyc_hdpack_plan_candidate>)
 
+# Mesen's rule semantics with literal expected pictures, and the frame state the
+# conditions and background layers read.
+add_executable(cyc_hdpack_rules_test tests/hdpack_rules_probe.c ../src/hdpack_audio.c)
+add_executable(cyc_hdpack_scroll_test tests/hdpack_scroll_probe.c cyc_render.c)
+foreach(kind rules scroll)
+    target_include_directories(cyc_hdpack_${kind}_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)
+    add_test(NAME cyc_hdpack_${kind} COMMAND cyc_hdpack_${kind}_test)
+endforeach()
+
 # Every cartridge board source; each test that links the boards uses this list.
 set(CYC_TEST_BOARD_SOURCES hw_mapper.c vendor/emu2413/emu2413.c ${NESRECOMP_DISK_SOURCES})
 if(NOT NESRECOMP_DISK_SOURCES)

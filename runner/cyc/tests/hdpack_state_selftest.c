@@ -13,6 +13,7 @@
 static int active;
 int hdpack_active(void){return active;}
 int hdpack_scale(void){return active?2:1;}
+#include "../../include/hdpack.h"
 #include "../cyc_hdpack_state.inc"
 
 static int validate_checked(unsigned part,const uint8_t *buf,int len) {
@@ -76,8 +77,14 @@ int main(void) {
         const size_t fixed[]={0,1,7,8,9,15,16};
         for(unsigned trial=0;trial<42;trial++) {
             size_t pos=trial<7?fixed[trial]:trial==7?size-1:(trial*2654435761u)%size;
-            memset(data,0,size);data[pos]=1;
-            int full=save_part(part,buf,1024*1024);assert(full==(int)(sizeof(HdStateHeader)+size));
+            int full;
+            /* Any nonzero byte but an ill-formed sprite reference round-trips. */
+            for(;;pos=(pos+1)%size) {
+                memset(data,0,size);data[pos]=1;
+                full=save_part(part,buf,1024*1024);
+                if(validate_checked(part,buf,full))break;
+            }
+            assert(full==(int)(sizeof(HdStateHeader)+size));
             assert(!memcmp(buf+sizeof(HdStateHeader),data,size));assert(validate_checked(part,buf,full));
             memcpy(expected,data,size);memset(data,0x7f,size);
             assert(load_checked(part,buf,full));assert(!memcmp(data,expected,size));
@@ -87,11 +94,19 @@ int main(void) {
         /* Active records retain the original complete format, even if zero. */
         active=1;memset(data,0,size);
         int full=save_part(part,buf,1024*1024);assert(full==(int)(sizeof(HdStateHeader)+size));
-        HdStateHeader h;memcpy(&h,buf,sizeof h);assert(h.version==2 && h.active==1);
+        HdStateHeader h;memcpy(&h,buf,sizeof h);assert(h.version==4 && h.active==1);
         assert(load_checked(part,buf,full));
         check_epoch_free_save(part,buf,full,again,1024*1024);
         active=0;assert(!load_checked(part,buf,full));
     }
+    static const struct {uint8_t sp[HD_PIXEL_SPRITES];bool ok;} refs[]={
+        {{0x80},true},{{0x80,0xbf,0x89,0x92},true},{{0x3f},false},{{0,0x80},false},{{0x80,0,0x80},false},{{0xc0},false}};
+    active=1;
+    for(unsigned i=0;i<sizeof refs/sizeof refs[0];i++) {
+        memset(recorded,0,sizeof recorded);memcpy(recorded[17].sp,refs[i].sp,sizeof refs[i].sp);
+        int n=save_part(0,buf,1024*1024);assert(validate_checked(0,buf,n)==(refs[i].ok?1:0));
+    }
+    memset(recorded,0,sizeof recorded);
     printf("HD state exact_payload_roundtrips=210 full_bytes=%zu compact_bytes=%zu saved_bytes=%zu\n",full_total,compact_total,full_total-compact_total);
     free(buf);free(again);free(expected);return 0;
 }

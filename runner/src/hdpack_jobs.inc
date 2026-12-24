@@ -15,7 +15,8 @@ typedef struct HdOwnedJobFrame {
     HdJobPack *pack;
     HdJobPixel *pixels;
     HdJobBackground *backgrounds;
-    size_t pixel_capacity, background_capacity;
+    HdJobSprite *sprites;
+    size_t pixel_capacity, background_capacity, sprite_capacity;
     struct HdOwnedJobFrame *next;
 } HdOwnedJobFrame;
 
@@ -50,6 +51,7 @@ static void hd_jobs_unload(void)
         HdOwnedJobFrame *next = s_job_free->next;
         free(s_job_free->pixels);
         free(s_job_free->backgrounds);
+        free(s_job_free->sprites);
         free(s_job_free);
         s_job_free = next;
     }
@@ -120,7 +122,7 @@ void hdpack_jobs_release(const HdJobFrame *frame)
     if (s_job_free_count < 2) {
         owned->next = s_job_free; s_job_free = owned; ++s_job_free_count;
     } else {
-        free(owned->pixels); free(owned->backgrounds); free(owned);
+        free(owned->pixels); free(owned->backgrounds); free(owned->sprites); free(owned);
     }
 }
 
@@ -148,19 +150,49 @@ fail:
     hdpack_jobs_release(&owned->frame); return NULL;
 }
 
-static HdTile *job_match(int sprite, HdPixel *p, int x, int y)
+static HdTile *job_match_bg(const HdPixel *p, int x, int y)
 {
 #if defined(NESRECOMP_HDPACK_LAYER_PLANS) && NESRECOMP_HDPACK_LAYER_PLANS
-    if (s_use_render_plan)
-        return sprite ? match_layer_planned(1, p->sp_index, p->sp_t16, 0,
-                         p->sp_p1, p->sp_p2, p->sp_p3, x, y, p)
-                      : match_layer_planned(0, p->bg_index, p->bg_t16, p->bg_p0,
-                         p->bg_p1, p->bg_p2, p->bg_p3, x, y, p);
+    if (s_use_render_plan) return match_bg_planned(p, x, y);
 #endif
-    return sprite ? match_layer(1, p->sp_index, p->sp_t16, 0,
-                     p->sp_p1, p->sp_p2, p->sp_p3, x, y, p)
-                  : match_layer(0, p->bg_index, p->bg_t16, p->bg_p0,
-                     p->bg_p1, p->bg_p2, p->bg_p3, x, y, p);
+    return match_bg(p, x, y);
+}
+
+static HdTile *job_match_sprite(const HdSprite *sp, int x, int y)
+{
+#if defined(NESRECOMP_HDPACK_LAYER_PLANS) && NESRECOMP_HDPACK_LAYER_PLANS
+    if (s_use_render_plan) return match_sprite_planned(sp, x, y);
+#endif
+    return match_sprite(sp, x, y);
+}
+
+/* Resolve one sprite. Returns 0 when it draws nothing, 1 when something under
+ * it may show, 2 when it covers the whole pixel. */
+static int job_sprite(HdJobSprite *out, const HdSprite *sp, int x, int y)
+{
+    HdTile *t = job_match_sprite(sp, x, y);
+    if (t) {
+        if (t->fully_transparent) return 0;
+        out->image = t->job_image; out->color = 0;
+        out->uv = sp->ox | ((uint32_t)sp->oy << 8);
+        out->flags = HD_JOB_IMAGE | (sp->hm ? HD_JOB_HMIRROR : 0) | (sp->vm ? HD_JOB_VMIRROR : 0);
+        return t->has_transparent ? 1 : 2;
+    }
+    if (!sp->opaque || (!s_opt_debug && s_opt_hide_orig)) return 0;
+    out->image = HD_JOB_NO_IMAGE; out->uv = 0; out->flags = HD_JOB_SOLID;
+    out->color = s_opt_debug ? 0xff00ffffu : sp->argb;
+    return 2;
+}
+
+static int job_sprites_reserve(HdOwnedJobFrame *owned, size_t count)
+{
+    if (count <= owned->sprite_capacity) return 1;
+    size_t capacity = owned->sprite_capacity ? owned->sprite_capacity * 2 : 4096;
+    while (capacity < count) capacity *= 2;
+    HdJobSprite *next = (HdJobSprite *)realloc(owned->sprites, capacity * sizeof(*next));
+    if (!next) return 0;
+    owned->sprites = next; owned->sprite_capacity = capacity;
+    return 1;
 }
 
 static int native_area_valid(HdNativeArea area, unsigned w, unsigned h)
@@ -171,7 +203,7 @@ static int native_area_valid(HdNativeArea area, unsigned w, unsigned h)
 const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, int native_w,
                                                        HdNativeArea area)
 {
-    if (!s_active || !native || !s_pixels || native_w <= 0 ||
+    if (!s_active || !native || !s_pixels || !s_sprites || native_w <= 0 ||
         native_w != s_native_w || s_scale <= 0 || s_scale > 64 ||
         (size_t)native_w > SIZE_MAX / 240 / sizeof(HdJobPixel) ||
         !native_area_valid(area, (unsigned)native_w, 240)) return NULL;
@@ -209,6 +241,7 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
         out->image = b->img->job_image;
         out->offset_x = (int32_t)ox; out->offset_y = (int32_t)oy;
         out->brightness = job_brightness(b->brightness); out->blend = (uint32_t)b->blend;
+        if (i < s_band_behind) ++f->behind_end;
         if (i < s_band_mid) ++f->under_end;
         if (i < s_band_fg) ++f->mid_end;
     }
@@ -222,44 +255,64 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
     int hide_bg = s_disable_orig || s_opt_hide_orig;
     for (int y = 0; y < 240; ++y) for (int x = 0; x < native_w; ++x) {
         size_t at = (size_t)y * (unsigned)native_w + (unsigned)x;
-        HdPixel *p = &s_pixels[at]; HdJobPixel *j = &owned->pixels[at];
-        j->base = p->bg_has ? p->backdrop : native[at];
-        j->bg_image = j->sp_image = HD_JOB_NO_IMAGE;
-        j->bg_uv = j->sp_uv = j->bg_color = j->sp_color = j->flags = 0;
-        if ((p->bg_has && (p->bg_ox >= 8 || p->bg_oy >= 8)) ||
-            (p->sp_has && (p->sp_ox >= 8 || p->sp_oy >= 8))) goto fail;
-        /* Resolve the visible sprite first; an opaque replacement/solid
-         * sprite makes background matching unobservable at every subpixel. */
-        HdTile *sp = p->sp_has ? job_match(1, p, x, y) : NULL;
-        if (sp && !sp->fully_transparent) {
-            j->sp_image = sp->job_image;
-            j->sp_uv = p->sp_ox | ((uint32_t)p->sp_oy << 8);
-            j->flags |= HD_JOB_IMAGE << HD_JOB_SP_SHIFT;
-            if (p->sp_hm) j->flags |= HD_JOB_HMIRROR;
-            if (p->sp_vm) j->flags |= HD_JOB_VMIRROR;
-        } else if (p->sp_has && (s_opt_debug || !s_opt_hide_orig)) {
-            j->sp_color = s_opt_debug ? 0xff00ffffu : p->sp_argb;
-            j->flags |= HD_JOB_SOLID << HD_JOB_SP_SHIFT;
-        }
-        int hidden = ((j->flags >> HD_JOB_SP_SHIFT) & HD_JOB_MODE_MASK) == HD_JOB_SOLID ||
-                     (sp && !sp->fully_transparent && !sp->has_transparent);
-        if (p->bg_has && !hidden) {
-            HdTile *bg = job_match(0, p, x, y);
-            if (bg && !bg->fully_transparent) {
-                j->bg_image = bg->job_image;
-                j->bg_uv = p->bg_ox | ((uint32_t)p->bg_oy << 8);
-                j->flags |= HD_JOB_IMAGE << HD_JOB_BG_SHIFT;
-            } else if (s_opt_debug || !hide_bg) {
-                j->bg_color = s_opt_debug ? 0xffff00ffu : p->bg_argb;
-                j->flags |= HD_JOB_SOLID << HD_JOB_BG_SHIFT;
+        const HdPixel *p = &s_pixels[at]; HdJobPixel *j = &owned->pixels[at];
+        j->base = p->bg_has || p->sp_count ? p->backdrop : native[at];
+        j->bg_image = HD_JOB_NO_IMAGE;
+        j->bg_uv = j->bg_color = j->flags = 0;
+        j->sp_first = f->sprite_count; j->sp_behind = j->sp_front = 0;
+        if (p->bg_has && (p->bg_ox >= 8 || p->bg_oy >= 8)) goto fail;
+        /* Resolve front to back: an opaque replacement/solid sprite makes
+         * everything under it unobservable at every subpixel. */
+        const HdSprite *sprites = s_sprites + p->sp_first;
+        HdJobSprite front[HD_PIXEL_SPRITES], behind[HD_PIXEL_SPRITES];
+        int hidden = 0;
+        if (p->sp_count) {
+            if (p->sp_count > HD_PIXEL_SPRITES) goto fail;
+            for (int k = 0; k < p->sp_count; ++k)
+                if (sprites[k].ox >= 8 || sprites[k].oy >= 8) goto fail;
+            int end = front_sprite_end(p, sprites);
+            for (int k = 0; k < end && !hidden; ++k) {
+                if (sprites[k].behind) continue;
+                int result = job_sprite(&front[j->sp_front], &sprites[k], x, y);
+                j->sp_front += result != 0; hidden = result == 2;
             }
         }
+        if (p->bg_has && !hidden) {
+            HdTile *bg = job_match_bg(p, x, y);
+            if (bg) {
+                if (!bg->fully_transparent) {
+                    j->bg_image = bg->job_image;
+                    j->bg_uv = p->bg_ox | ((uint32_t)p->bg_oy << 8);
+                    j->flags = HD_JOB_IMAGE;
+                    hidden = !bg->has_transparent;
+                }
+            } else if (s_opt_debug || (!hide_bg && p->bg_opaque)) {
+                j->bg_color = s_opt_debug ? 0xffff00ffu : p->bg_argb;
+                j->flags = HD_JOB_SOLID;
+                hidden = 1;
+            }
+        }
+        for (int k = 0; k < p->sp_count && !hidden; ++k) {
+            if (!sprites[k].behind) continue;
+            int result = job_sprite(&behind[j->sp_behind], &sprites[k], x, y);
+            j->sp_behind += result != 0; hidden = result == 2;
+        }
+        uint32_t count = j->sp_behind + j->sp_front;
+        if (count) {
+            if (!job_sprites_reserve(owned, (size_t)f->sprite_count + count)) goto fail;
+            HdJobSprite *out = owned->sprites + f->sprite_count;
+            for (uint32_t k = j->sp_behind; k; --k) *out++ = behind[k - 1];
+            for (uint32_t k = j->sp_front; k; --k) *out++ = front[k - 1];
+            f->sprite_count += count;
+        }
     }
+    f->sprites = owned->sprites;
     for (unsigned y = area.y0; y < area.y1; ++y) for (unsigned x = area.x0; x < area.x1; ++x) {
         const size_t at = (size_t)y * (unsigned)native_w + x;
         HdJobPixel *j = &owned->pixels[at];
         j->base = native[at];
         j->flags = HD_JOB_NATIVE;
+        j->sp_behind = j->sp_front = 0;
     }
     if (!++s_job_serial) ++s_job_serial;
     f->serial = s_job_serial;
@@ -347,6 +400,25 @@ static int job_tile_block(const HdJobFrame *f, unsigned scale, uint32_t *dst,
     return 0;
 }
 
+static int job_sprite_blocks(const HdJobFrame *f, unsigned scale, uint32_t *out, size_t pitch,
+                             int front)
+{
+    for (uint32_t y = 0; y < f->height; ++y) for (uint32_t x = 0; x < f->width; ++x) {
+        const HdJobPixel *j = &f->pixels[(size_t)y * f->width + x];
+        uint32_t count = front ? j->sp_front : j->sp_behind;
+        if (!count) continue;
+        if (j->sp_behind > HD_JOB_PIXEL_SPRITES || j->sp_front > HD_JOB_PIXEL_SPRITES - j->sp_behind ||
+            j->sp_first > f->sprite_count ||
+            j->sp_behind + j->sp_front > f->sprite_count - j->sp_first) return -1;
+        const HdJobSprite *sp = f->sprites + j->sp_first + (front ? j->sp_behind : 0);
+        for (; count; --count, ++sp)
+            if (job_tile_block(f, scale, out + (size_t)y * scale * pitch + (size_t)x * scale,
+                               pitch, sp->flags & HD_JOB_MODE_MASK, sp->image, sp->uv,
+                               sp->color, sp->flags)) return -1;
+    }
+    return 0;
+}
+
 static void job_fill_base(const HdJobFrame *f, unsigned scale, uint32_t *out, size_t pitch,
                           HdNativeArea area)
 {
@@ -365,26 +437,25 @@ int hdpack_render_jobs(const HdJobFrame *f, unsigned scale, uint32_t *out, size_
         f->width > SIZE_MAX / scale || pitch < (size_t)f->width * scale ||
         (size_t)f->height > SIZE_MAX / sizeof(*out) / scale / pitch ||
         (f->image_count && !f->images) || (f->background_count && !f->backgrounds) ||
-        f->under_end > f->mid_end || f->mid_end > f->background_count ||
+        (f->sprite_count && !f->sprites) ||
+        f->behind_end > f->under_end || f->under_end > f->mid_end || f->mid_end > f->background_count ||
         f->hud_rows > f->height ||
         !native_area_valid(f->native_area, f->width, f->height)) return -1;
     job_fill_base(f, scale, out, pitch, (HdNativeArea){0, 0, f->width, f->height});
-    for (uint32_t i = 0; i < f->under_end; ++i)
+    for (uint32_t i = 0; i < f->behind_end; ++i)
+        if (job_background_rows(f, &f->backgrounds[i], f->hud_rows, scale, out, pitch)) return -1;
+    if (job_sprite_blocks(f, scale, out, pitch, 0)) return -1;
+    for (uint32_t i = f->behind_end; i < f->under_end; ++i)
         if (job_background_rows(f, &f->backgrounds[i], f->hud_rows, scale, out, pitch)) return -1;
     for (uint32_t y = 0; y < f->height; ++y) for (uint32_t x = 0; x < f->width; ++x) {
         const HdJobPixel *j = &f->pixels[(size_t)y * f->width + x];
         if (job_tile_block(f, scale, out + (size_t)y * scale * pitch + (size_t)x * scale,
-                           pitch, (j->flags >> HD_JOB_BG_SHIFT) & HD_JOB_MODE_MASK,
+                           pitch, j->flags & HD_JOB_MODE_MASK,
                            j->bg_image, j->bg_uv, j->bg_color, 0)) return -1;
     }
     for (uint32_t i = f->under_end; i < f->mid_end; ++i)
         if (job_background_rows(f, &f->backgrounds[i], 0, scale, out, pitch)) return -1;
-    for (uint32_t y = 0; y < f->height; ++y) for (uint32_t x = 0; x < f->width; ++x) {
-        const HdJobPixel *j = &f->pixels[(size_t)y * f->width + x];
-        if (job_tile_block(f, scale, out + (size_t)y * scale * pitch + (size_t)x * scale,
-                           pitch, (j->flags >> HD_JOB_SP_SHIFT) & HD_JOB_MODE_MASK,
-                           j->sp_image, j->sp_uv, j->sp_color, j->flags)) return -1;
-    }
+    if (job_sprite_blocks(f, scale, out, pitch, 1)) return -1;
     for (uint32_t i = f->mid_end; i < f->background_count; ++i)
         if (job_background_rows(f, &f->backgrounds[i], 0, scale, out, pitch)) return -1;
     job_fill_base(f, scale, out, pitch, f->native_area);

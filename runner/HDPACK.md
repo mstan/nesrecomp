@@ -16,7 +16,8 @@ available. The cycle adapter
 pixel selection and color-output pipeline. Its content keys own their bytes,
 so later CHR RAM writes cannot change a previously recorded tile. It preserves
 mapped CHR ROM indices, fine scrolling, 8x16 sprite halves, flips, grayscale,
-emphasis and the native sprite/background priority decision. It does not
+emphasis and every sprite whose cell covers a pixel (Mesen's limit of four),
+including where the native sprite pixel is transparent, with its priority. It does not
 read the PPU bus or advance CPU, PPU or APU clocks. It feeds the same
 `hdpack_upscale` sampler used by the legacy renderer. Five pointer-free save
 records preserve its picture and fetch pipeline; validated loads require the
@@ -58,12 +59,18 @@ pack is active it *additionally* records, per visible pixel, the tile identity
 Mesen uses for matching (Mesen's `HdPpuPixelInfo`/`ScreenTiles` model):
 
 ```
-HdPixel { tile_index, tile16*, p0..p3 (palette), off_x, off_y,
-          is_sprite, hmirror, vmirror, has }
+HdPixel  { bg tile_index, tile16*, p0..p3 (palette), off_x, off_y, opaque;
+           sp_first, sp_count }
+HdSprite { tile_index, tile16*, p1..p3, off_x, off_y, hmirror, vmirror,
+           behind-background, opaque }      (front to back, up to 4 per pixel)
 ```
 
-BG writes the record; a drawn sprite pixel overwrites it — so the side channel
-always holds the *visible surface* tile. After the native pass, `hdpack_upscale`
+A picture is composed like Mesen's `HdNesPack::GetPixels`: backdrop, background
+layers of priority 0-9, behind-background sprites, layers 10-19, the background
+tile, layers 20-29, front sprites, layers 30-39. An opaque behind-background
+sprite masks the front sprites after it. A matched rule replaces the original
+pixel even when its art is transparent; only unmatched, opaque native pixels
+show their own color. After the native pass, `hdpack_upscale`
 consumes the side channel + native framebuffer and produces a `W·scale ×
 240·scale` HD framebuffer: matched tiles blit the HD PNG block, unmatched
 pixels nearest-upscale. main_runner presents this via an HD-sized SDL texture.
@@ -91,7 +98,9 @@ Key = `HdTileKey { PaletteColors (u32), TileData[16], TileIndex, IsChrRamTile }`
 
 `tp = pal_base*4` (BG sub-palette), `so = 0x10 + sprite_pal*4`. Sprite color 0
 is transparent. `defaultTile=Y` registers the tile under a wildcard palette key
-`0xFFFFFFFF`; lookup tries the exact palette first, then the wildcard.
+`0xFFFFFFFF`; lookup uses the exact palette's rules if there are any, else the
+wildcard's. Within a key the first rule in manifest order whose conditions all
+pass wins.
 
 ## hires.txt grammar (subset implemented)
 
@@ -122,18 +131,20 @@ render path is **byte-identical to stock**. Safe to ship on by default off.
   (20-byte key memcmp), selected from the ROM's CHR type.
 - `defaultTile` wildcard-palette keys, per-tile `brightness`, sprite H/V mirror,
   per-pixel transparency, premultiplied-alpha PNG sheets.
-- **Two-layer compositing** (HD background, then HD sprites over it) so original
-  art never bleeds through transparent HD pixels.
+- **Layered compositing** in Mesen's order, so original art never bleeds through
+  transparent HD pixels and sprite art may be larger than the original shape.
 - Arbitrary `<scale>`, HD SDL texture sizing, HD-aware screenshots.
 - Toggles (env): `NESRECOMP_HDPACK_DEBUG` (unmatched BG→magenta, sprite→cyan),
   `NESRECOMP_HDPACK_HIDE_ORIGINALS` (`disableOriginalTiles`-style),
   `NESRECOMP_CHR_DUMP` (8 KB CHR snapshot for authoring CHR-RAM packs).
 
 The existing sampler also supports conditional tiles and full-screen
-background layers, including CPU-memory comparisons, scroll checks, tile
-presence checks and condition groups. Unsupported condition kinds are logged
-and skipped rather than treated as unconditional matches. A missing image is
-reported and leaves native pixels available.
+background layers, including CPU and PPU memory comparisons, scroll checks,
+tile presence checks, `bgpriority`/`sppalette0-3` and condition groups. As in
+Mesen, a condition name the manifest never defines is counted in the log and
+ignored; the rule keeps its other conditions. A missing image is reported and
+leaves native pixels available. `cyc_hdpack_rules` pins these rules with
+literal expected pictures.
 
 **NOT supported yet:**
 - `<bgm>` / `<sfx>` HD-pack audio; `<patch>` ROM patches; `<options>`
@@ -142,7 +153,7 @@ reported and leaves native pixels available.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the
 existing texture/background sampler. The tested pack contains one missing
-image and some conditions outside the implemented subset; these limitations
+image and a few rules naming conditions it never defines; both
 remain visible in its loader log. Its audio patch still runs on the NES APU;
 replacement music and sound files are not played by this sampler.
 

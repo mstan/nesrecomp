@@ -52,6 +52,9 @@ static void fp_compose_sprites(void)
     }
     if(count>8)count=8;
     memset(ppu.frame_sprites,0,sizeof(ppu.frame_sprites));
+#ifdef NESRECOMP_CYCLE_HDPACK
+    cyc_hdpack_sprite_rows_begin();
+#endif
     for(int slot=(int)count-1;slot>=0;--slot) {
         unsigned i=slots[slot],attr=ppu.oam[i*4+2],row=line-ppu.oam[i*4]-1;
         if(attr&0x80)row=height-1-row;
@@ -149,7 +152,7 @@ static void fp_input_pixel(void)
     if(ppu.frame_sprite_line!=ppu.scanline)fp_compose_sprites();
     uint8_t color = 0, pal = 0;
 #ifdef NESRECOMP_CYCLE_HDPACK
-    unsigned hd_bg_color=0,hd_bg_palette=0,hd_sprite_color=0;int hd_sprite=-1;
+    unsigned hd_bg_color=0,hd_bg_palette=0;
 #endif
     if (ppu.show_bg && (ppu.dot > 8 || ppu.show_bg8)) {
         unsigned fx = ppu.fine_x;
@@ -174,9 +177,6 @@ static void fp_input_pixel(void)
                 ppu.s0hit_pending1=1;ppu.can_s0hit=0;
             }
             if(color==0 || !(sample&16)) {
-#ifdef NESRECOMP_CYCLE_HDPACK
-                hd_sprite=(int)((sample>>6)&7);hd_sprite_color=sc;
-#endif
                 color=(uint8_t)sc;pal=(uint8_t)(((sample>>2)&3)|4);
             }
         }
@@ -199,7 +199,8 @@ static void fp_input_pixel(void)
     if(cyc_background_enabled)cyc_background_pipe[0]=ppu.palette[
         rendering()&&ppu.scanline<240?background_addr:addr]&0x3f;
 #ifdef NESRECOMP_CYCLE_HDPACK
-    cyc_hdpack_row_pixel(hd_bg_color,hd_bg_palette,hd_sprite,hd_sprite_color);
+    cyc_hdpack_row_pixel(hd_bg_color,hd_bg_palette,
+        ppu.show_spr && (ppu.dot>8 || ppu.show_spr8) && ppu.frame_sprite_line==ppu.scanline);
     if(!rendering())cyc_hdpack_blank(ppu.color[0]);
 #endif
 }

@@ -13,4 +13,4 @@ for exe in (a.reference,a.candidate):
 assert len(rows[0])==len(rows[1])==192
 for i,(before,after) in enumerate(zip(*rows)):
     assert before==after,(i,before,after)
-print('PASS:192 full pictures match: CHR RAM/ROM, dialects99/106, scales1/2/3/10, conditional priority/negation/aliases, nearby/position/origin/flips, alpha/add/sub/brightness, clipping/HUD, same-frame invalidation, epoch wrap and allocation fallback')
+print('PASS:192 full pictures match: CHR RAM/ROM, dialects99/106, scales1/2/3/10, conditional priority/negation/aliases, nearby/position/origin/flips, zero to four sprites of both priorities, alpha/add/sub/brightness, clipping/HUD, same-frame invalidation, epoch wrap and allocation fallback')

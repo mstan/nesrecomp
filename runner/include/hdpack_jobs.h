@@ -8,7 +8,6 @@ extern "C" {
 
 enum {
     HD_JOB_SKIP = 0, HD_JOB_SOLID = 1, HD_JOB_IMAGE = 2,
-    HD_JOB_BG_SHIFT = 0, HD_JOB_SP_SHIFT = 2,
     HD_JOB_MODE_MASK = 3, HD_JOB_HMIRROR = 16, HD_JOB_VMIRROR = 32,
     HD_JOB_NATIVE = 64
 };
@@ -23,14 +22,23 @@ typedef struct {
     uint32_t width, height, brightness;
 } HdJobImage;
 
-/* Eight uint32 words, in this order, for two RGBA32UI job texels. Each layer
- * mode is skip/solid/image. An image's uv packs native tile offsets x|(y<<8).
+/* Eight uint32 words, in this order, for two RGBA32UI job texels. flags holds
+ * the background tile's mode (skip/solid/image), or HD_JOB_NATIVE. An image's
+ * uv packs native tile offsets x|(y<<8). The pixel's sprites are the
+ * sp_behind + sp_front consecutive HdJobSprites from sp_first, back to front:
+ * first those under the background tile, then those over it. */
+typedef struct {
+    uint32_t base, bg_image, bg_uv, bg_color;
+    uint32_t sp_first, sp_behind, sp_front, flags;
+} HdJobPixel;
+#define HD_JOB_PIXEL_SPRITES 4u
+
+/* Four uint32 words for one RGBA32UI texel. flags holds the mode and mirrors:
  * H mirror reverses the source cell and subpixel; V mirror reverses only the
  * subpixel row because the native PPU already selected the flipped row. */
 typedef struct {
-    uint32_t base, bg_image, bg_uv, bg_color;
-    uint32_t sp_image, sp_uv, sp_color, flags;
-} HdJobPixel;
+    uint32_t image, uv, color, flags;
+} HdJobSprite;
 
 typedef struct {
     uint32_t image;
@@ -45,11 +53,16 @@ typedef struct {
 typedef struct HdJobFrame {
     uint64_t serial, pack_generation;
     uint32_t width, height, source_scale;
-    uint32_t image_count, background_count, under_end, mid_end, hud_rows;
+    uint32_t image_count, background_count, sprite_count, hud_rows;
+    /* Backgrounds [0,behind_end) lie under the behind-BG sprites, then
+     * [..,under_end) under the background tile, [..,mid_end) under the front
+     * sprites and the rest on top. */
+    uint32_t behind_end, under_end, mid_end;
     HdNativeArea native_area;
     const HdJobImage *images;
     const HdJobPixel *pixels;
     const HdJobBackground *backgrounds;
+    const HdJobSprite *sprites;
 } HdJobFrame;
 
 /* Resolves the native side channel and all conditions into a new caller-owned
