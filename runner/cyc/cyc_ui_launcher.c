@@ -230,7 +230,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     static RecompLauncherCSettings io, defaults;
     static RecompLauncherCGameInfo gi;
     static char out_rom[1024], name[256];
-    static uint8_t sha[8][32];
+    static uint8_t sha[9][32];        /* the accepted images (up to 8) and the stock image of a built-in patch */
     static const char *const FDS_PATTERNS[] = { "*.fds", "*.qd" };
     static const char *shortcut_labels[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS];
     static char game_labels[CYC_INPUT_PLAYERS][CYC_GAME_BUTTONS][96];
@@ -362,15 +362,21 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
         gi.bios_verify_ctx = &bios_lookup;
         gi.host_persists_paths = 1;
     }
-#ifdef CYC_LAUNCHER_ROM_SHA256
+#if defined(CYC_LAUNCHER_STOCK_SHA256) || defined(CYC_LAUNCHER_ROM_SHA256)
     /* Images this program accepts, hashed the way the launcher hashes (after an
      * iNES header; FDS images whole). A multi-image build passes a comma
      * separated list: the image it was compiled from plus the images it
-     * declares compatible through cyc_game_image_accepted(). */
+     * declares compatible through cyc_game_image_accepted(). A program with a
+     * built-in patch (CYC_EMBEDDED_ROM_PATCH, cyc_host.c) also accepts the
+     * stock image the host patches in memory when it loads it. */
     {
-        const char *hex = CYC_LAUNCHER_ROM_SHA256;
         int count = 0;
-        while (hex && *hex && count < (int)(sizeof sha / sizeof sha[0])) {
+#ifdef CYC_LAUNCHER_ROM_SHA256
+        const char *hex = CYC_LAUNCHER_ROM_SHA256;
+#else
+        const char *hex = NULL;
+#endif
+        while (hex && *hex && count < 8) {
             const size_t len = strcspn(hex, ", ");
             if (len != 64) break;
             bool ok = true;
@@ -387,9 +393,22 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
             hex += 64;
             while (*hex == ',' || *hex == ' ') ++hex;
         }
+#ifdef CYC_LAUNCHER_STOCK_SHA256
+        {
+            const char *stock = CYC_LAUNCHER_STOCK_SHA256;
+            bool ok = strlen(stock) == 64;
+            for (int i = 0; ok && i < 32; ++i) {
+                int hi = hex_nibble(stock[2 * i]), lo = hex_nibble(stock[2 * i + 1]);
+                ok = hi >= 0 && lo >= 0;
+                sha[count][i] = (uint8_t)(hi * 16 + lo);
+            }
+            if (ok) ++count;
+        }
+#endif
         if (count > 0) { gi.known_sha256 = (const uint8_t (*)[32])sha; gi.num_known_sha256 = (size_t)count; }
     }
 #endif
+
     char title[300];
     snprintf(title, sizeof(title), "%s - Launcher", name);
 #ifdef RECOMP_LAUNCHER_HAS_PRESERVE_SDL

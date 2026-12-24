@@ -243,6 +243,75 @@ static uint8_t *read_file(const char *path, size_t *size) {
 }
 
 #ifndef CYC_ORACLE
+#ifdef CYC_EMBEDDED_ROM_PATCH
+/* A program compiled from a patched image (a translation) can carry its patch:
+ * the game project links cyc_rom_patch_ips (an IPS) and defines
+ * CYC_EMBEDDED_PATCH_STOCK_CRC32 (CRC32 of the stock image after its 16-byte
+ * iNES header) and CYC_EMBEDDED_PATCH_RESULT_CRC32 (CRC32 of the whole compiled
+ * image). When the player's file is the stock image, the patch is applied in
+ * memory and the result, checked, is what runs: the compiled program. Any other
+ * file is left as it is. Nothing is written to disk. */
+extern const unsigned char cyc_rom_patch_ips[];
+extern const size_t cyc_rom_patch_ips_size;
+
+static uint32_t ep_crc32(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) {
+        c ^= p[i];
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static uint8_t *embedded_rom_patch(uint8_t *image, size_t *size)
+{
+    if (!image || *size <= 16 || memcmp(image, "NES\x1a", 4)) return image;
+    if (ep_crc32(image + 16, *size - 16) != (uint32_t)(CYC_EMBEDDED_PATCH_STOCK_CRC32)) return image;
+    const uint8_t *p = cyc_rom_patch_ips;
+    size_t n = cyc_rom_patch_ips_size, len = *size, i = 5;
+    uint8_t *out = (uint8_t *)malloc(len);
+    if (!out || n < 8 || memcmp(p, "PATCH", 5)) goto fail;
+    memcpy(out, image, len);
+    while (i + 3 <= n && memcmp(p + i, "EOF", 3)) {
+        if (i + 5 > n) goto fail;
+        size_t off = (size_t)p[i] << 16 | (size_t)p[i + 1] << 8 | p[i + 2];
+        size_t sz = (size_t)p[i + 3] << 8 | p[i + 4];
+        const uint8_t *src = NULL;
+        uint8_t fill = 0;
+        i += 5;
+        if (sz == 0) {                          /* RLE record */
+            if (i + 3 > n) goto fail;
+            sz = (size_t)p[i] << 8 | p[i + 1];
+            fill = p[i + 2];
+            i += 3;
+        } else {
+            if (i + sz > n) goto fail;
+            src = p + i;
+            i += sz;
+        }
+        if (off + sz > len) {
+            uint8_t *grown = (uint8_t *)realloc(out, off + sz);
+            if (!grown) goto fail;
+            out = grown;
+            memset(out + len, 0, off + sz - len);
+            len = off + sz;
+        }
+        if (src) memcpy(out + off, src, sz);
+        else memset(out + off, fill, sz);
+    }
+    if (ep_crc32(out, len) != (uint32_t)(CYC_EMBEDDED_PATCH_RESULT_CRC32)) goto fail;
+    fprintf(stderr, "stock image: built-in patch applied in memory\n");
+    free(image);
+    *size = len;
+    return out;
+fail:
+    free(out);
+    fprintf(stderr, "stock image: the built-in patch could not be applied (left as it is)\n");
+    return image;
+}
+#endif
+
 static void write_miss_log(const char *path) {
     /* Merge with an existing log so runs accumulate; the recompiler reads the
      * first column (game.toml [game] cycle_seed_file). */
@@ -1106,7 +1175,7 @@ static int host_main(int argc, char **argv) {
     long barcode_frame=0; unsigned barcode_speed=1000;
     long mem_frame = -1, shot_every = 0;
 #ifndef CYC_ORACLE
-    const char *miss_log = NULL, *capture_log = NULL, *view_list = NULL;
+    const char *miss_log = NULL, *capture_log = NULL, *view_list = NULL, *play_miss_log = NULL;
 #endif
     int align = 0, scale = 0;          /* 0: the window scale in config.ini */
     CycConsole console = CYC_CONSOLE_DEFAULT;
@@ -1325,6 +1394,8 @@ static int host_main(int argc, char **argv) {
 #endif
         }
         else if (!strcmp(argv[i], "--miss-log") && i + 1 < argc) miss_log = argv[++i], headless = true;
+        /* the same log from a played session in the window (written when the window closes) */
+        else if (!strcmp(argv[i], "--play-miss-log") && i + 1 < argc) play_miss_log = argv[++i];
         else if (!strcmp(argv[i], "--capture-log") && i + 1 < argc) capture_log = argv[++i], headless = true;
         else if (!strcmp(argv[i], "--ram-view-list") && i + 1 < argc) view_list = argv[++i], headless = true;
 #endif
@@ -1430,6 +1501,9 @@ session_restart:
     cyc_diagnostics_note("reading selected ROM");
 #endif
     uint8_t *image = read_file(rom_path, &size);
+#ifdef CYC_EMBEDDED_ROM_PATCH
+    image = embedded_rom_patch(image, &size);
+#endif
     NesCartInfo cart_info;
     NesFdsImage fds_image;
     const char *ext = strrchr(rom_path, '.');
@@ -1587,6 +1661,17 @@ session_restart:
         return 2;
     }
     if (!image_accepted && cyc_native_program_name && cyc_prg_hash() != cyc_native_prg_hash) {
+#ifdef CYC_INTERP_ON_ROM_MISMATCH
+        /* Opt-in (projects whose ROM changes between builds, e.g. a translation edited and rebuilt without
+         * recompiling): same cartridge metadata, different program data. The native code was generated from one
+         * exact PRG image and must not run, but the cycle-accurate interpreter can run any of them. */
+        fprintf(stderr, "PRG ROM does not match the ROM '%s' was recompiled from (hash %08X, expected %08X): "
+                        "running on the interpreter only\n",
+                cyc_native_program_name, cyc_prg_hash(), cyc_native_prg_hash);
+        cyc_run_native = false;   /* (F2 of the developer build can still turn it back on) */
+    }
+    if (0) {
+#endif
         cyc_diagnostics_error("PRG ROM does not match the ROM '%s' was recompiled from (hash %08X, expected %08X)\n",
                 cyc_native_program_name, cyc_prg_hash(), cyc_native_prg_hash);
 #if defined(CYC_WITH_SDL)
@@ -1762,8 +1847,14 @@ session_restart:
         }
         cyc_sdl_present_out(present_out, present_every);
         cyc_sdl_image_path(rom_path);
+        if (play_miss_log) {
+            cyc_run_miss = (uint32_t *)calloc(cyc_run_miss_slots(), sizeof(uint32_t));
+            cyc_run_ram_miss = (uint32_t *)calloc(0x10000, sizeof(uint32_t));
+            cyc_run_ram_opcodes = (uint8_t *)calloc((size_t)0x10000 * 32, 1);
+        }
         int result=cyc_sdl_main(cyc_native_display_name ? cyc_native_display_name
                                 : cyc_native_program_name ? cyc_native_program_name : rom_path, scale);
+        if (play_miss_log && cyc_run_miss) write_miss_log(play_miss_log);
         bool disk_ok=fds_save_flush(CYC_FDS_SAVE_EXIT);
         bool saves_ok=save_write(save_file,0)&&save_write(datach_save,1)&&disk_ok;
 #ifdef NESRECOMP_NET
