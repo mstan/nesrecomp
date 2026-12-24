@@ -140,16 +140,19 @@ int main(void) {
          T(0,TILE_A,BG,"[no]") T(8,TILE_A,BG,"") T(16,TILE_A,BG,"[yes]")
          T(0,TILE_B,BG,"[missing&no]") T(16,TILE_B,BG,"[missing&yes]")
          "<tile>0," TILE_C "," BG ",0,0,1,N\n<tile>0," TILE_C ",0F040506,8,0,1,Y\n[no]<tile>0," TILE_B ",0F040506,8,0,1,Y\n"
+         T(0,TILE_C,"0F0A0B0C","[no]")
          "[missing&yes&hmirror]<background>layer25.png,1,0,0,25,0,239\n");
     s_disable_orig=1;
     background(0,1,0,1);background(1,1,1,1);
     background(2,1,2,1)->bg_p3=9;background(3,1,2,1);background(4,1,1,1)->bg_p3=9;
+    HdPixel *own=background(5,1,2,1);own->bg_p1=10;own->bg_p2=11;own->bg_p3=12;
     render();
     expect(0,1,GREEN,"the first passing rule in manifest order wins");
     expect(1,1,BLUE,"an undefined condition name is ignored, not the rule");
     expect(2,1,GREEN,"a default tile covers other palettes");
     expect(3,1,RED,"a tile's own rule precedes the default tile");
     expect(4,1,BACKDROP,"a default tile keeps its conditions");
+    expect(5,1,BACKDROP,"a tile with rules of its own never falls back to the default tile");
     expect(9,0,0xff000019,"a layer ignores undefined and per-tile conditions");
 
     load("<condition>left,originPositionCheckX,==,8\n<condition>top,originPositionCheckY,==,16\n"
