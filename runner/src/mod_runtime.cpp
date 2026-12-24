@@ -3397,6 +3397,10 @@ void mod_runtime_activate_plugins() {
 
 #if defined(RECOMP_LAUNCHER)
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
+    /* PLAY re-reads and hashes every selected resource, a whole HD pack
+     * included. The launcher runs that on its worker and keeps other provider
+     * access out until it is done, so the window goes on handling input. */
+    provider.commit_worker_safe = 1;
     return &provider;
 }
 #endif
