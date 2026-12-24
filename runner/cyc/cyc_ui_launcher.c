@@ -9,6 +9,7 @@
 #include "cyc_ui.h"
 #include "cyc_settings.h"
 #include "cyc_diagnostics.h"
+#include "cyc_user_path.h"
 #ifdef CYC_WITH_GLSL
 #include "cyc_shader.h"
 #endif
@@ -307,16 +308,13 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     /* --config must not redirect an existing mantra away from the executable. */
     if (cyc_host_saves_enabled()) {
         static char password_path[1100];
-        if (base) {
-            int n = snprintf(password_path, sizeof(password_path), "%s%s", base, CYC_GAME_PASSWORD_SAVE);
-            if (n > 0 && (size_t)n < sizeof(password_path)) {
-                gi.password_save_path = password_path;
+        if (cyc_user_path(password_path, sizeof(password_path), CYC_GAME_PASSWORD_SAVE)) {
+            gi.password_save_path = password_path;
 #ifdef CYC_GAME_PASSWORD_SAVE_LABEL
-                gi.password_save_label = CYC_GAME_PASSWORD_SAVE_LABEL;
+            gi.password_save_label = CYC_GAME_PASSWORD_SAVE_LABEL;
 #else
-                gi.password_save_label = "Password";
+            gi.password_save_label = "Password";
 #endif
-            }
         }
     }
 #endif

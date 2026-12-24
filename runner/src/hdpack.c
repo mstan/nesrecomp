@@ -23,6 +23,7 @@
 #endif
 #include "cyc_core.h"
 #include "cyc_ring.h"
+#include "cyc_user_path.h"
 #include "cyc_render.h"
 #include "hw_internal.h"
 #define g_ram hw.ram
@@ -877,7 +878,7 @@ int hdpack_load_from_config(int is_chr_ram_game, int native_w) {
     if (!dir || !dir[0]) {
         char exedir[512];
 #ifdef NESRECOMP_CYCLE_HDPACK
-        char *base=SDL_GetBasePath();snprintf(exedir,sizeof exedir,"%s",base?base:"./");SDL_free(base);
+        if (!cyc_user_path(exedir, sizeof(exedir), "")) snprintf(exedir, sizeof(exedir), "./");
 #else
         nesrecomp_exe_dir(exedir, sizeof(exedir));
 #endif

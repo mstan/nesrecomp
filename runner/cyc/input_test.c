@@ -12,6 +12,7 @@
 
 #include "cyc_input.h"
 #include "cyc_settings.h"
+#include "cyc_user_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -546,6 +547,10 @@ static void settings_location(void)
     snprintf(ordinary, sizeof(ordinary), "%s", cyc_settings_default_path());
     setenv("APPIMAGE", "/tmp/NES game/My Game.AppImage", 1);
     CHECK(!strcmp(cyc_settings_default_path(), "/tmp/NES game/config.ini"));
+    /* States, screenshots and the rest go beside config.ini, not into the mount. */
+    char user[64], tight[8];
+    CHECK(cyc_user_path(user, sizeof(user), "saves") && !strcmp(user, "/tmp/NES game/saves"));
+    CHECK(!cyc_user_path(tight, sizeof(tight), "saves") && !tight[0]);
     setenv("APPIMAGE", "relative.AppImage", 1);
     CHECK(!strcmp(cyc_settings_default_path(), ordinary));
     setenv("APPIMAGE", "", 1);

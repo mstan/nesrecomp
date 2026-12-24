@@ -103,6 +103,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "cyc_user_path.h"
 #ifdef _WIN32
 #include <direct.h>
 #define make_dir(p) _mkdir(p)
@@ -545,9 +546,7 @@ static void state_slot(char *out, size_t n)
     char *dot = strrchr(stem, '.');
     if (dot && dot != stem) *dot = 0;
     char dir[1100];
-    char *base_path = SDL_GetBasePath();
-    if (base_path) { snprintf(dir, sizeof(dir), "%ssaves", base_path); SDL_free(base_path); }
-    else exe_path(dir, sizeof(dir), "saves");
+    if (!cyc_user_path(dir, sizeof(dir), "saves")) exe_path(dir, sizeof(dir), "saves");
     make_dir(dir);
     snprintf(out, n, "%s/%s.%s", dir, stem, s_fds ? "state" : "cycstate");
 }
@@ -2513,9 +2512,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             snprintf(stem, sizeof(stem), "%s", *base ? base : "game");
             char *dot = strrchr(stem, '.');
             if (dot && dot != stem) *dot = 0;
-            char *base_path = SDL_GetBasePath();
-            if (base_path) { snprintf(dir, sizeof(dir), "%sscreenshots", base_path); SDL_free(base_path); }
-            else exe_path(dir, sizeof(dir), "screenshots");
+            if (!cyc_user_path(dir, sizeof(dir), "screenshots")) exe_path(dir, sizeof(dir), "screenshots");
             make_dir(dir);
             time_t t = time(NULL);
             strftime(when, sizeof(when), "%Y%m%d_%H%M%S", localtime(&t));
