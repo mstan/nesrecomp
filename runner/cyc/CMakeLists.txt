@@ -297,6 +297,17 @@ if(SDL2_FOUND)
                     --only mods --out ${CMAKE_CURRENT_BINARY_DIR}/replay_mods_test)
         set_tests_properties(cyc_replay_mods PROPERTIES TIMEOUT 900)
     endif()
+    if(NESRECOMP_RECOMP_UI)
+        # The save-state browser's slots, saved and loaded across a restart.
+        add_test(NAME cyc_state_slots
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_state_slots.py
+                    --window $<TARGET_FILE:cyc_window> --out ${CMAKE_CURRENT_BINARY_DIR}/state_slots)
+        if(UNIX AND NOT APPLE)
+            add_test(NAME cyc_state_slots_appimage
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_state_slots.py
+                        --window $<TARGET_FILE:cyc_window> --out ${CMAKE_CURRENT_BINARY_DIR}/state_slots_appimage --appimage)
+        endif()
+    endif()
     add_test(NAME cyc_cart_saves
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_cart_saves.py
                 --exe $<TARGET_FILE:cyc_window> --out ${CMAKE_CURRENT_BINARY_DIR}/cart_saves)
