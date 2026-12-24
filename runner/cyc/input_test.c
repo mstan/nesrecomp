@@ -383,7 +383,10 @@ static void persistence(const char *dir)
     CHECK(!back.hdpack_enabled && !strcmp(back.hdpack_dir,s.hdpack_dir));
     CHECK(back.hd_resolution == 16);
     CHECK(!back.zapper_mouse && !back.zapper_crosshair && back.zapper_keys == 3);
-    CHECK(back.fds_hle.auto_swap == 1 && back.fds_hle.fast_load == 0);
+    /* A cartridge-only tree has no disk settings to save (common/nes_fds_hle.h). */
+    unsigned disk_axes;
+    nes_fds_hle_axes(&disk_axes);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == 1 && back.fds_hle.fast_load == 0));
     CHECK(!memcmp(&back.bind, &s.bind, sizeof(s.bind)));
     /* the file is what a person can read and edit */
     FILE *f = fopen(path, "r");
@@ -393,14 +396,14 @@ static void persistence(const char *dir)
     all[n] = 0;
     CHECK(strstr(all, "[Keyboard.Shortcuts]\ndisk = F1\n"));
     CHECK(strstr(all, "[Gamepad.Shortcuts]\ndisk = y\n"));
-    CHECK(strstr(all, "[FDS]") && strstr(all, "AutoSwap = on\n") && strstr(all, "FastLoad = off\n"));
+    CHECK(strstr(all, "[FDS]") && (!disk_axes || (strstr(all, "AutoSwap = on\n") && strstr(all, "FastLoad = off\n"))));
     /* "default" goes back to saying nothing */
     s.fds_hle = NES_FDS_HLE_ASK_NONE;
     CHECK(cyc_settings_save(&s, path, NULL));
     cyc_settings_default(&back);
     back.fds_hle.auto_swap = 1;
     cyc_settings_load(&back, path, NULL, NULL);
-    CHECK(back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == -1);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == -1));
 
     /* a game's view mode and its own [Game] keys round-trip through its hooks */
     s.view_mode = 2;
@@ -439,7 +442,7 @@ static void persistence(const char *dir)
     CHECK(back.bind.button[0][1].key == SDL_SCANCODE_RSHIFT);
     CHECK(back.bind.button[0][3].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A));
     CHECK(back.bind.button[0][4].pad == d.bind.button[0][4].pad);
-    CHECK(back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == 1);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == 1));
     CHECK(!back.zapper_mouse && back.zapper_crosshair && back.zapper_keys == 3);
     CHECK(back.rewind_enabled == 1 && back.rewind_depth == 240 && back.rewind_interval == 1);
     CHECK(back.bind.shortcut[CYC_SC_STATE_MENU].key == SDL_SCANCODE_F7);
@@ -449,7 +452,7 @@ static void persistence(const char *dir)
     fclose(log);
     all[n] = 0;
     CHECK(strstr(all, "WindowScale = lots") && strstr(all, "a = NoSuchKey") && strstr(all, "up = paddle9") &&
-          strstr(all, "AutoSwap = maybe") && strstr(all, "HDResolution = 3"));
+          (!disk_axes || strstr(all, "AutoSwap = maybe")) && strstr(all, "HDResolution = 3"));
     /* Every advertised HD scale persists; invalid values keep an existing choice. */
     const int hd_scales[] = {0, 1, 2, 4, 8, 16, 32, 64};
     for (size_t i = 0; i < sizeof(hd_scales) / sizeof(hd_scales[0]); ++i) {
