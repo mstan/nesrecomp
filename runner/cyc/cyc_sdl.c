@@ -2694,7 +2694,7 @@ int cyc_sdl_main(const char *title_in, int scale)
          * the headless host and any freshly captured live-tip baseline. */
         if(online)cyc_net_finish();
 #endif
-        if(replay){if(host_cost_frame)cyc_ring_host_frame_end(0,true);next=SDL_GetPerformanceCounter();continue;}
+        if(replay){if(host_cost_frame)cyc_ring_host_frame_end(0,true,cyc_frame_index());next=SDL_GetPerformanceCounter();continue;}
 
         /* Keep guest deadlines independent of the display. A late picture is
          * dropped while the next guest frame catches up; every guest frame's
@@ -2782,7 +2782,7 @@ int cyc_sdl_main(const char *title_in, int scale)
 #else
         (void)fps_mark; (void)native_mark; (void)cycles_mark; (void)frames;
 #endif
-        if (host_cost_frame) cyc_ring_host_frame_end(host_wait_ns,false);
+        if (host_cost_frame) cyc_ring_host_frame_end(host_wait_ns,false,cyc_frame_index());
         if (s_exit_after >= 0 && s_frames_done >= s_exit_after) s_running = false;
         if(pacing_log)fprintf(pacing_log,"%ld,%llu,%llu\n",s_frames_done,(unsigned long long)SDL_GetPerformanceCounter(),(unsigned long long)shown);
 

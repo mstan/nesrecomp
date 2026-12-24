@@ -251,7 +251,7 @@ void cyc_ring_reset(void);
 uint64_t cyc_ring_host_clock_ns(void);
 void cyc_ring_host_frame_begin(uint64_t period_ns);
 void cyc_ring_host_machine_done(void);
-void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay);
+void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay, const uint16_t *picture);
 /* Record an event at the current cycle. Reads fold into an identical
  * previous read, RAM_INTERP events into the previous one of the same chunk
  * and frame. */
@@ -279,8 +279,8 @@ static inline void cyc_ring_reset(void) { cyc_ring_frame = 0; }
 static inline uint64_t cyc_ring_host_clock_ns(void) { return 0; }
 static inline void cyc_ring_host_frame_begin(uint64_t period_ns) { (void)period_ns; }
 static inline void cyc_ring_host_machine_done(void) {}
-static inline void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
-{ (void)wait_ns; (void)replay; }
+static inline void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay, const uint16_t *picture)
+{ (void)wait_ns; (void)replay; (void)picture; }
 static inline void cyc_ring_push(CycRingKind kind, uint16_t addr, uint32_t value)
 {
     (void)kind; (void)addr; (void)value;

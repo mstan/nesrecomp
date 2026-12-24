@@ -2070,7 +2070,7 @@ session_restart:
         if(online)cyc_net_finish();
 #endif
 #ifndef CYC_ORACLE
-        if(replay){cyc_ring_host_frame_end(host_wait_ns,true);frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
+        if(replay){cyc_ring_host_frame_end(host_wait_ns,true,cyc_frame_index());frame=(long)cyc_ring_frame;next_frame=wall_seconds();continue;}
 #endif
         if (state_out && frame == state_frame) {
             FILE *sf = fopen(state_out, "w");
@@ -2107,7 +2107,7 @@ session_restart:
         }
 #endif
 #ifndef CYC_ORACLE
-        cyc_ring_host_frame_end(host_wait_ns,false);
+        cyc_ring_host_frame_end(host_wait_ns,false,cyc_frame_index());
 #endif
         frame++;
     }

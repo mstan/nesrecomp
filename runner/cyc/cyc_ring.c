@@ -75,7 +75,7 @@ void cyc_ring_host_machine_done(void)
     if (host_frame_open) host_machine_ns = cyc_ring_host_clock_ns() - host_start_ns;
 }
 
-void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
+void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay, const uint16_t *picture)
 {
     if (!host_frame_open) return;
     const uint64_t elapsed = cyc_ring_host_clock_ns() - host_start_ns;
@@ -87,7 +87,6 @@ void cyc_ring_host_frame_end(uint64_t wait_ns, bool replay)
     host_frame.replay = replay;
     /* Outside the timed interval: exact picture-change classification without
      * adding an instruction trace or hashing the whole machine. */
-    const uint16_t *picture = cyc_frame_index();
     host_frame.picture_changed = !host_picture_valid ||
         memcmp(host_previous_picture, picture, sizeof(host_previous_picture)) != 0;
     if (host_frame.picture_changed)
