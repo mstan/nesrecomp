@@ -47,6 +47,19 @@ void cyc_settings_default(CycSettings *s)
     cyc_bindings_default(&s->bind);
 }
 
+/* Whether some action already uses this key or controller binding. */
+static bool binding_used(const CycBindings *b, int key, int pad) {
+    for (int i = 0; i < CYC_SC_COUNT; i++)
+        if ((key && b->shortcut[i].key == key) || (pad && b->shortcut[i].pad == pad)) return true;
+    for (int p = 0; p < CYC_INPUT_PLAYERS; p++) {
+        for (int i = 0; i < CYC_INPUT_BUTTONS; i++)
+            if ((key && b->button[p][i].key == key) || (pad && b->button[p][i].pad == pad)) return true;
+        for (int i = 0; i < CYC_GAME_BUTTONS; i++)
+            if (key && b->game_button[p][i].key == key) return true;
+    }
+    return false;
+}
+
 void cyc_settings_profile(CycSettings *s, const CycInputProfile *profile) {
     if (!profile || !profile->id || !strcmp(s->input_profile, profile->id)) return;
     CycBindings stock, desired;
@@ -56,6 +69,19 @@ void cyc_settings_profile(CycSettings *s, const CycInputProfile *profile) {
     for (int i = 0; i < CYC_SC_COUNT; i++)
         if (profile->shortcut_pad[i] && s->bind.shortcut[i].pad == stock.shortcut[i].pad)
             s->bind.shortcut[i].pad = desired.shortcut[i].pad;
+    /* A file from before the game had actions says "none" for every one of
+     * them: the host writes all bindings, and those did nothing. Give such a
+     * player the game's defaults, except where another action has the key.
+     * From then on the profile's name is in the file and "none" is a choice. */
+    for (int i = 0; i < CYC_GAME_BUTTONS; i++) {
+        bool pad_free = !binding_used(&s->bind, 0, desired.game_button[0][i].pad);
+        for (int p = 0; p < CYC_INPUT_PLAYERS; p++) {
+            CycBinding *have = &s->bind.game_button[p][i];
+            const CycBinding *want = &desired.game_button[p][i];
+            if (!have->key && !binding_used(&s->bind, want->key, 0)) have->key = want->key;
+            if (!have->pad && pad_free) have->pad = want->pad;
+        }
+    }
     snprintf(s->input_profile, sizeof s->input_profile, "%s", profile->id);
 }
 

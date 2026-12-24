@@ -503,19 +503,32 @@ static void game_actions(const char *dir)
     cyc_input_eval(&b, &f, &s); CHECK(s.shortcut[CYC_SC_MENU] && !s.game_buttons[0]);
     char path[1024]; snprintf(path, sizeof path, "%s/game-actions.ini", dir);
     FILE *file = fopen(path, "w"); CHECK(file != NULL);
-    fputs("[Gamepad.Shortcuts]\nmenu = rightshoulder\ndisk = leftshoulder\n[Gamepad.Player1]\nr = none\n", file); fclose(file);
+    /* Written before the game had actions: every one of them says none. */
+    fputs("[Gamepad.Shortcuts]\nmenu = rightshoulder\ndisk = leftshoulder\n[Keyboard.Player1]\nl = None\n"
+          "[Gamepad.Player1]\nl = none\nr = none\n", file); fclose(file);
     CycSettings settings; cyc_settings_default(&settings); cyc_bindings_profile(&settings.bind, &profile);
     CHECK(cyc_settings_load(&settings, path, NULL, NULL));
     cyc_settings_profile(&settings, &profile);
     CHECK(settings.bind.shortcut[CYC_SC_MENU].pad == CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_LEFTSTICK) | (1u << SDL_CONTROLLER_BUTTON_RIGHTSTICK)));
-    CHECK(settings.bind.shortcut[CYC_SC_DISK].pad == 0 && settings.bind.game_button[0][1].pad == 0);
+    CHECK(settings.bind.shortcut[CYC_SC_DISK].pad == 0);
+    CHECK(settings.bind.game_button[0][0].key == SDL_SCANCODE_Q);
+    CHECK(settings.bind.game_button[0][0].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
+    CHECK(settings.bind.game_button[0][1].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
+    settings.bind.game_button[0][1].pad = 0;    /* now the player's choice: it stays */
     settings.bind.shortcut[CYC_SC_MENU].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_START);
     CHECK(cyc_settings_save(&settings, path, NULL));
     CycSettings back; cyc_settings_default(&back); cyc_bindings_profile(&back.bind, &profile);
     CHECK(cyc_settings_load(&back, path, NULL, NULL)); cyc_settings_profile(&back, &profile);
     CHECK(back.bind.shortcut[CYC_SC_MENU].pad == settings.bind.shortcut[CYC_SC_MENU].pad);
     CHECK(back.bind.game_button[0][0].key == SDL_SCANCODE_Q && back.bind.game_button[0][1].pad == 0);
-    CHECK(!strcmp(back.input_profile, profile.id)); remove(path);
+    CHECK(!strcmp(back.input_profile, profile.id));
+    /* A key or button the player already uses is never taken over. */
+    cyc_settings_default(&back);
+    back.bind.button[0][0].key = SDL_SCANCODE_Q;
+    back.bind.shortcut[CYC_SC_SCREENSHOT].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    cyc_settings_profile(&back, &profile);
+    CHECK(back.bind.game_button[0][0].key == 0 && back.bind.game_button[0][0].pad == 0);
+    remove(path);
 }
 
 static void fullscreen_chord(void)
