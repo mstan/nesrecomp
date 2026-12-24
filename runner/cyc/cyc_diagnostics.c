@@ -386,9 +386,11 @@ static int enable_feature(void *ctx, const char *package, const char *feature, i
     cyc_diagnostics_note("launcher feature package=%s feature=%s enabled=%d result=%d", package, feature, enabled, ok);
     return ok;
 }
+/* May run on the launcher's worker (commit_worker_safe). Opening or closing the
+ * log redirects stdio and installs handlers for the calling thread, so that is
+ * left to enable_feature and to the session start, both on the main thread. */
 static int commit(void *ctx, const char *path)
 {
-    cyc_diagnostics_sync();
     cyc_diagnostics_note("PLAY: committing selected mods and verifying ROM");
     log_selection();
     int ok = s_provider->commit(ctx, path);

@@ -3400,7 +3400,9 @@ const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
     /* PLAY re-reads and hashes every selected resource, a whole HD pack
      * included. The launcher runs that on its worker and keeps other provider
      * access out until it is done, so the window goes on handling input. */
+#if defined(RECOMP_LAUNCHER_HAS_WORKER_MOD_COMMIT)
     provider.commit_worker_safe = 1;
+#endif
     return &provider;
 }
 #endif

@@ -2250,6 +2250,10 @@ int cyc_sdl_main(const char *title_in, int scale)
     window_size(0, &win_w, &win_h);             /* centred windows open on the first display */
     s_window_w = win_w;
     s_window_h = win_h;
+    /* The launcher left SDL running, and loading the game (a whole HD pack) read
+     * no window messages meanwhile. Windows keeps an object for every unread
+     * controller report: at the process limit no window can be created. */
+    SDL_PumpEvents();
     s_win = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (s_hidden ? SDL_WINDOW_HIDDEN : 0));
     s_ren = NULL;
