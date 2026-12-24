@@ -147,9 +147,12 @@ leaves native pixels available. `cyc_hdpack_rules` pins these rules with
 literal expected pictures.
 
 **NOT supported yet:**
-- `<bgm>` / `<sfx>` HD-pack audio; `<patch>` ROM patches; `<options>`
-  (e.g. `disableOriginalTiles` — available only via the env toggle); HDR
-  brightness > 1.0.
+- `<bgm>` / `<sfx>` HD-pack audio; `<patch>` ROM patches; `<options>` other
+  than `disableOriginalTiles`; HDR brightness > 1.0.
+
+A title that shows an artwork pack over its original cartridge can map original
+background tiles to the tiles the pack's own game patch puts in their place
+(`NESModHdArtworkProvider.art_pattern`), so their art is found.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the
 existing texture/background sampler. The tested pack contains one missing

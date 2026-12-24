@@ -247,6 +247,10 @@ typedef struct NESModHdArtworkProvider {
     const char *rom_crc32;
     const char *rules_sha1;
     int (*native_area)(NESModHdNativeArea *area);
+    /* Optional: artwork made for a patched cartridge names the patch's tiles.
+     * Returns the 16 pattern bytes whose art a background tile of the original
+     * cartridge uses (static lifetime), or NULL for the tile's own. */
+    const uint8_t *(*art_pattern)(const uint8_t pattern[16]);
 } NESModHdArtworkProvider;
 int nes_mod_register_hd_artwork_provider(const NESModHdArtworkProvider *provider);
 

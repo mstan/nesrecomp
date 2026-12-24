@@ -186,11 +186,22 @@ static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
     HdPixel *pixels=hdpack_pixels();HdSprite *sprites=hdpack_sprites();
     uint32_t used=0;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+    const NESModHdPack *pack=nes_mod_hd_pack();
+    const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
+    const uint8_t *asked=NULL,*art=NULL;
+#endif
     for(unsigned i=0;i<256*240;i++) {
         const HdRecordedPixel *r=&recorded[i];HdPixel *p=&pixels[i];memset(p,0,sizeof(*p));
         p->bg_index=r->bg_index;p->bg_t16=r->bg_tile;p->bg_has=r->bg_valid;
         p->bg_p0=r->bg_pal[0];p->bg_p1=r->bg_pal[1];p->bg_p2=r->bg_pal[2];p->bg_p3=r->bg_pal[3];
         p->bg_ox=r->bg_x;p->bg_oy=r->bg_y;p->bg_opaque=r->bg_color!=0;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+        if(provider && provider->art_pattern && r->bg_valid) {
+            if(!asked || memcmp(asked,r->bg_tile,16)){asked=r->bg_tile;art=provider->art_pattern(asked);}
+            if(art)p->bg_t16=art;
+        }
+#endif
         p->backdrop=color(r->bg_pal[0],r->mask);
         p->bg_argb=color(r->bg_pal[r->bg_color],r->mask);
         p->sp_first=used;
