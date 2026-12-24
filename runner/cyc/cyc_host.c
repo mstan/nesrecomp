@@ -1453,7 +1453,10 @@ static int host_main(int argc, char **argv) {
     const char *lobby_window=getenv("NES_LOBBY_SELFTEST_WINDOW");
     bool lobby_selftest=nes_host_lobby_selftest_role()&&(headless||(lobby_window&&!strcmp(lobby_window,"1")));
 #endif
+    const bool run_native = cyc_run_native;      /* --interp-only */
 session_restart:
+    /* The previous image may have forced the interpreter. */
+    cyc_run_native = run_native;
     save_file=offline_save_file;datach_save=offline_datach_save;
 #endif
 #if defined(CYC_WITH_SDL)
@@ -1669,15 +1672,16 @@ session_restart:
                         "running on the interpreter only\n",
                 cyc_native_program_name, cyc_prg_hash(), cyc_native_prg_hash);
         cyc_run_native = false;   /* (F2 of the developer build can still turn it back on) */
-    }
-    if (0) {
-#endif
+        cyc_path_report_fallback("program data %08X (compiled %08X): the whole run is interpreted",
+                                 cyc_prg_hash(), cyc_native_prg_hash);
+#else
         cyc_diagnostics_error("PRG ROM does not match the ROM '%s' was recompiled from (hash %08X, expected %08X)\n",
                 cyc_native_program_name, cyc_prg_hash(), cyc_native_prg_hash);
 #if defined(CYC_WITH_SDL)
         if (!headless) cyc_sdl_error_box("Cannot start game", "The selected ROM's program data differs from this build. Select the matching original ROM in the launcher.");
 #endif
         return 2;
+#endif
     }
     /* An accepted image that is not the compiled one may not be reproduced by
      * the compiled blocks: the compiler bakes the ROM bytes it can prove (see
