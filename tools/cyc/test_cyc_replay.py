@@ -428,7 +428,7 @@ def scenario_overflow(exe, out):
     check(' replay FAILED ' in ring.read_text(), 'the ring must say recording failed')
     check(w.quit() == 0, 'window exit status')
     log = (w.out / 'stdout.log').read_text()
-    check('[replay] recording stopped' in log and 'queue full' in log, 'a loud log line is required: ' + log[-600:])
+    check('[replay] recording stopped' in log and 'queue is full' in log, 'a loud log line is required: ' + log[-600:])
     segs = segments(w.rec)
     check(0 < len(segs) < 400 // 2, f'recording stopped part way: {len(segs)} segments')
     print('PASS overflow: stopped loudly after %d segments, 400 frames ran in %.1fs' % (len(segs), elapsed), flush=True)
