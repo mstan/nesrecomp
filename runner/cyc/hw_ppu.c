@@ -96,6 +96,9 @@ static inline void capture_line(int sl)
     l->ctrl = (uint8_t)(ppu.sprite_table << 3 | ppu.bg_table << 4 | ppu.sprite16 << 5);
     l->mask = (uint8_t)(ppu.greyscale | ppu.show_bg8 << 1 | ppu.show_spr8 << 2 | ppu.show_bg << 3 | ppu.show_spr << 4 |
                         ppu.emphasis << 5);
+#ifdef NESRECOMP_CYCLE_HDPACK
+    cyc_hdpack_line((unsigned)sl);
+#endif
 }
 
 /* Dots an open-bus bit of the PPU's CPU-side data bus holds a 1. */
@@ -579,7 +582,7 @@ static void eval_load(void)
             uint16_t address=ppu.vbus;
             uint8_t bits = vram_fetch();
 #ifdef NESRECOMP_CYCLE_HDPACK
-            cyc_hdpack_sprite_fetch(slot,address,bits,false);
+            cyc_hdpack_sprite_fetch(slot,address,bits,false,ppu.spr_attr[slot],ppu.sprite_row<height);
 #else
             (void)address;
 #endif
@@ -599,7 +602,7 @@ static void eval_load(void)
             uint16_t address=ppu.vbus;
             uint8_t bits = vram_fetch();
 #ifdef NESRECOMP_CYCLE_HDPACK
-            cyc_hdpack_sprite_fetch(slot,address,bits,true);
+            cyc_hdpack_sprite_fetch(slot,address,bits,true,ppu.spr_attr[slot],ppu.sprite_row<height);
 #else
             (void)address;
 #endif
@@ -646,6 +649,10 @@ static inline bool sprite_units_idle(void)
 
 static void shift_sprites(void)
 {
+#ifdef NESRECOMP_CYCLE_HDPACK
+    /* An all-transparent row still moves through its cell for the HD record. */
+    if (!hdpack_recording())
+#endif
     if (sprite_units_idle()) return;
 #if NESRECOMP_PPU_HLE
     unsigned shifted = ppu_hle_sprite_shift(ppu.spr_x, ppu.spr_lo, ppu.spr_hi,
@@ -804,7 +811,7 @@ static void compute_pixel(void)
 {
     uint8_t color = 0, pal = 0;
 #ifdef NESRECOMP_CYCLE_HDPACK
-    unsigned hd_bg_color=0,hd_bg_palette=0,hd_sprite_color=0;int hd_sprite=-1;
+    unsigned hd_bg_color=0,hd_bg_palette=0;
 #endif
     if (ppu.show_bg && (ppu.dot > 8 || ppu.show_bg8)) {
         unsigned fx = ppu.fine_x;
@@ -843,9 +850,6 @@ static void compute_pixel(void)
             ppu.can_s0hit = 0;
         }
         if (sc && (color == 0 || !(ppu.spr_attr[i] & 0x20))) {
-#ifdef NESRECOMP_CYCLE_HDPACK
-            hd_sprite=i;hd_sprite_color=sc;
-#endif
             color = sc;
             pal = (uint8_t)((ppu.spr_attr[i] & 3) | 4);
         }
@@ -868,7 +872,7 @@ static void compute_pixel(void)
     if(cyc_background_enabled)cyc_background_pipe[0]=ppu.palette[
         rendering()&&ppu.scanline<240?background_addr:addr]&0x3f;
 #ifdef NESRECOMP_CYCLE_HDPACK
-    cyc_hdpack_pixel(hd_bg_color,hd_bg_palette,hd_sprite,hd_sprite_color);
+    cyc_hdpack_pixel(hd_bg_color,hd_bg_palette);
     if(!rendering())cyc_hdpack_blank(ppu.color[0]);
 #endif
 }

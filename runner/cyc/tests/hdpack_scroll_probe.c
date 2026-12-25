@@ -1,4 +1,4 @@
-/* Authored backgrounds consume recorded PPU coordinates, not control bits.
+/* Authored backgrounds follow the scroll each line started with.
  * ROM-free literal controls cover page, split, alternative and reset semantics. */
 #ifdef NDEBUG
 #undef NDEBUG
@@ -32,6 +32,7 @@ int hdpack_audio_define(int m,unsigned a,unsigned t,const char *d,const char *f)
 int hdpack_audio_validate_sources(void) { abort(); }
 uint32_t hw_cart_mmc5_chr_index(uint16_t a) { (void)a;abort(); }
 uint16_t hw_cart_nt_a10(uint16_t a) { (void)a;abort(); }
+uint8_t cyc_mod_peek(uint16_t a) { return (uint8_t)(a>>8); }
 int cyc_video_width(void) { abort(); }
 const uint32_t *cyc_frame_argb(void) { abort(); }
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
@@ -40,12 +41,8 @@ static int failures;
 #define CHECK(value, name) do { if (!(value)) { \
     fprintf(stderr, "FAIL: %s\n", name); ++failures; } } while (0)
 
-static void record_line(int row, unsigned x, unsigned y, unsigned ctrl) {
-    CycLine *l=&hw_frame_lines[row];
-    unsigned coarse_x=((x>>3)+2)&63;
-    l->v=(uint16_t)((coarse_x&31)|((coarse_x&32)<<5)|
-        (((y%240)>>3)<<5)|((y/240)<<11)|((y&7)<<12));
-    l->fine_x=x&7;l->ctrl=(uint8_t)ctrl;
+static void scroll_from(int row,int x,int y) {
+    for(;row<240;++row)hdpack_line_scroll()[row]=(HdJobOffset){x,y};
 }
 static HdBg backgrounds[4];
 static HdBg *sorted[4],*active[4];
@@ -65,13 +62,15 @@ static void setup(void) {
     backgrounds[0].hscroll=backgrounds[0].vscroll=1;
 }
 int main(void) {
-    setup();record_line(0,0,277,0);record_line(239,300,36,0);
+    setup();scroll_from(0,300,277);
     eval_backgrounds_for_frame();
-    CHECK(backgrounds[0].offx==300,"recorded horizontal page retained");
-    CHECK(backgrounds[0].offy==277,"recorded vertical page retained");
-    record_line(239,300,36,3);eval_backgrounds_for_frame();
-    CHECK(backgrounds[0].offx==300 && backgrounds[0].offy==277,
-          "pattern/control bits do not invent nametable pages");
+    CHECK(backgrounds[0].rows[0].x==300 && backgrounds[0].rows[239].x==300,"horizontal page retained");
+    CHECK(backgrounds[0].rows[0].y==277 && backgrounds[0].rows[239].y==277,"vertical page retained");
+    backgrounds[0].hscroll=0.5f;backgrounds[0].vscroll=0;backgrounds[0].left=7;backgrounds[0].top=-9;
+    eval_backgrounds_for_frame();
+    CHECK(backgrounds[0].rows[5].x==157 && backgrounds[0].rows[5].y==-9,"scroll ratios and the authored crop");
+    backgrounds[0].hscroll=1e9f;eval_backgrounds_for_frame();
+    CHECK(backgrounds[0].rows[5].x==1<<24,"an absurd ratio stays far outside the image");
 
     setup();s_bg_count=4;
     for(int i=0;i<3;++i)backgrounds[i].priority=12;
@@ -90,20 +89,35 @@ int main(void) {
 
     setup();s_bg_count=2;backgrounds[1].priority=39;
     for(unsigned i=0;i<sizeof pixels/sizeof pixels[0];++i)pixels[i]=0xff112233;
-    record_line(0,0,0,0);record_line(64,0,301,0);record_line(239,0,476,0);
+    /* A fixed status bar over a room that changes screens. */
+    scroll_from(0,0,0);scroll_from(64,0,301);
     eval_backgrounds_for_frame();
     CHECK(s_hud_rows==64,"authored stationary HUD extent retained");
-    CHECK(backgrounds[0].offy==301,"room samples first content scanline after fixed HUD");
-    CHECK(backgrounds[1].offy==0,"stationary HUD remains stationary");
-    /* First content line, rather than last line or subtracting HUD twice. */
-    record_line(64,0,17,0);eval_backgrounds_for_frame();
-    CHECK(backgrounds[0].offy==17,"vertical transition follows current split scroll");
+    CHECK(backgrounds[0].rows[63].y==0 && backgrounds[0].rows[64].y==301 && backgrounds[0].rows[239].y==301,
+          "a vertical change scrolls the rows below the split");
+    CHECK(backgrounds[1].rows[0].y==0 && backgrounds[1].rows[239].y==0,"stationary HUD remains stationary");
+    scroll_from(64,148,0);eval_backgrounds_for_frame();
+    CHECK(backgrounds[0].rows[63].x==0 && backgrounds[0].rows[64].x==148 && backgrounds[0].rows[64].y==0 &&
+          backgrounds[0].rows[239].y==0,"a horizontal change moves the columns and never the rows");
 
     s_nact=3;s_band_mid=2;s_band_fg=3;s_hud_rows=64;s_actbg=NULL;
     eval_backgrounds_for_frame();
     CHECK(s_nact==0 && s_band_mid==0 && s_band_fg==0 && s_hud_rows==0,
           "empty active table clears stale bands and HUD");
+    /* ppuMemoryCheck reads the picture memory; memoryCheck outside work RAM the
+     * cartridge. */
+    static uint8_t chr[8192];hw_cart.chr=chr;hw_cart.chr_ram=true;hw_cart.chr_len=sizeof chr;chr[0x123]=0x5a;
+    hw_cart.mapper=0;ppu.ciram[0x10a]=0xc4;ppu.palette[0]=0x0f;ppu.palette[1]=0x21;ppu.palette[0x13]=0x33;
+    HdCond ppu_check={0};ppu_check.type=CT_MEM_CHECK_CONST;ppu_check.mask=255;ppu_check.op=OP_EQ;ppu_check.is_ppu=1;
+    const uint32_t cases[][2]={{0x210a,0xc4},{0x0123,0x5a},{0x3f01,0x21},{0x3f10,0x0f},{0x3f13,0x33}};
+    for(int i=0;i<5;++i) {
+        ppu_check.operandA=cases[i][0];ppu_check.operandB=cases[i][1];
+        CHECK(cond_eval(&ppu_check,0,0,NULL)==1,"ppuMemoryCheckConstant reads PPU memory");
+        ppu_check.operandB^=1;CHECK(cond_eval(&ppu_check,0,0,NULL)==0,"ppuMemoryCheckConstant compares");
+    }
+    ppu_check.is_ppu=0;ppu_check.operandA=0x6500;ppu_check.operandB=0x65;
+    CHECK(cond_eval(&ppu_check,0,0,NULL)==1,"memoryCheck reads cartridge memory");
     if(failures)return 1;
-    puts("PASS: native HD background pages, alternatives, split scrolling and empty-table reset");
+    puts("PASS: native HD background pages, alternatives, split scrolling, empty-table reset and memory conditions");
     return 0;
 }

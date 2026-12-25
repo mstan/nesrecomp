@@ -46,6 +46,7 @@ add_executable(cyc_interp ${NESRECOMP_CYC_SOURCES} cyc_native_none.c)
 target_compile_definitions(cyc_interp PRIVATE CYC_HOST_EXTRAS_STRONG=1)
 target_include_directories(cyc_interp PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS})
 target_link_libraries(cyc_interp PRIVATE ${NESRECOMP_CYC_LIBRARIES})
+nesrecomp_cyc_enable_lto(cyc_interp)
 if(MSVC)
     target_compile_definitions(cyc_interp PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
@@ -62,6 +63,7 @@ add_test(NAME cyc_ppu_kernel_test COMMAND cyc_ppu_kernel_test)
 add_executable(cyc_hdpack_state_test tests/hdpack_state_selftest.c)
 add_test(NAME cyc_hdpack_state_test COMMAND cyc_hdpack_state_test)
 
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 foreach(kind candidate reference)
     # hdpack_plan_probe.c includes runner/src/hdpack.c, which calls hdpack_audio_*.
     add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c ../src/hdpack_audio.c)
@@ -73,6 +75,16 @@ add_test(NAME cyc_hdpack_plans COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_hdpack_plan.py
     --reference $<TARGET_FILE:cyc_hdpack_plan_reference>
     --candidate $<TARGET_FILE:cyc_hdpack_plan_candidate>)
+
+# Mesen's rule semantics with literal expected pictures, and the frame state the
+# conditions and background layers read.
+add_executable(cyc_hdpack_rules_test tests/hdpack_rules_probe.c ../src/hdpack_audio.c)
+add_executable(cyc_hdpack_scroll_test tests/hdpack_scroll_probe.c cyc_render.c)
+foreach(kind rules scroll)
+    target_include_directories(cyc_hdpack_${kind}_test PRIVATE ${NESRECOMP_CYC_INCLUDE_DIRS}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../external)
+    add_test(NAME cyc_hdpack_${kind} COMMAND cyc_hdpack_${kind}_test)
+endforeach()
 
 # Every cartridge board source; each test that links the boards uses this list.
 set(CYC_TEST_BOARD_SOURCES hw_mapper.c vendor/emu2413/emu2413.c ${NESRECOMP_DISK_SOURCES})
@@ -103,7 +115,6 @@ add_executable(cyc_frame_pacing_test frame_pacing_test.c)
 add_test(NAME cyc_frame_pacing_test COMMAND cyc_frame_pacing_test)
 
 # The window's input actions and their persistence (cyc_input.h, cyc_settings.h).
-find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 add_test(NAME cyc_bad_game_config COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_bad_game_config.py" --compiler $<TARGET_FILE:NESRecomp>)
 add_test(NAME cyc_backend_default COMMAND "${Python3_EXECUTABLE}"
@@ -285,6 +296,17 @@ if(SDL2_FOUND)
                     --window $<TARGET_FILE:cyc_window> --window-mods $<TARGET_FILE:cyc_window_mods>
                     --only mods --out ${CMAKE_CURRENT_BINARY_DIR}/replay_mods_test)
         set_tests_properties(cyc_replay_mods PROPERTIES TIMEOUT 900)
+    endif()
+    if(NESRECOMP_RECOMP_UI)
+        # The save-state browser's slots, saved and loaded across a restart.
+        add_test(NAME cyc_state_slots
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_state_slots.py
+                    --window $<TARGET_FILE:cyc_window> --out ${CMAKE_CURRENT_BINARY_DIR}/state_slots)
+        if(UNIX AND NOT APPLE)
+            add_test(NAME cyc_state_slots_appimage
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_state_slots.py
+                        --window $<TARGET_FILE:cyc_window> --out ${CMAKE_CURRENT_BINARY_DIR}/state_slots_appimage --appimage)
+        endif()
     endif()
     add_test(NAME cyc_cart_saves
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_cyc_cart_saves.py

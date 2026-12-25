@@ -47,6 +47,29 @@ void cyc_settings_default(CycSettings *s)
     cyc_bindings_default(&s->bind);
 }
 
+/* Whether some action already uses this key or controller binding. */
+static bool binding_used(const CycBindings *b, int key, int pad) {
+    for (int i = 0; i < CYC_SC_COUNT; i++)
+        if ((key && b->shortcut[i].key == key) || (pad && b->shortcut[i].pad == pad)) return true;
+    for (int p = 0; p < CYC_INPUT_PLAYERS; p++) {
+        for (int i = 0; i < CYC_INPUT_BUTTONS; i++)
+            if ((key && b->button[p][i].key == key) || (pad && b->button[p][i].pad == pad)) return true;
+        for (int i = 0; i < CYC_GAME_BUTTONS; i++)
+            if (key && b->game_button[p][i].key == key) return true;
+    }
+    return false;
+}
+
+/* A key for a game action whose default the player uses for something else. */
+static int spare_key(const CycBindings *b) {
+    static const char *const KEYS[] = { "F9", "F10", "Insert", "Home", "End", "PageUp", "PageDown", "Delete" };
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++) {
+        int key = 0;
+        if (cyc_key_parse(KEYS[i], &key) && key && !binding_used(b, key, 0)) return key;
+    }
+    return 0;
+}
+
 void cyc_settings_profile(CycSettings *s, const CycInputProfile *profile) {
     if (!profile || !profile->id || !strcmp(s->input_profile, profile->id)) return;
     CycBindings stock, desired;
@@ -56,6 +79,23 @@ void cyc_settings_profile(CycSettings *s, const CycInputProfile *profile) {
     for (int i = 0; i < CYC_SC_COUNT; i++)
         if (profile->shortcut_pad[i] && s->bind.shortcut[i].pad == stock.shortcut[i].pad)
             s->bind.shortcut[i].pad = desired.shortcut[i].pad;
+    /* A file from before the game had actions says "none" for every one of
+     * them: the host writes all bindings, and those did nothing. Give such a
+     * player the game's defaults; an action whose key has another use gets a
+     * spare one instead of none, which the launcher's rows show. From then on
+     * the profile's name is in the file and "none" is a choice. */
+    for (int i = 0; i < CYC_GAME_BUTTONS; i++) {
+        bool pad_free = !binding_used(&s->bind, 0, desired.game_button[0][i].pad);
+        for (int p = 0; p < CYC_INPUT_PLAYERS; p++) {
+            CycBinding *have = &s->bind.game_button[p][i];
+            const CycBinding *want = &desired.game_button[p][i];
+            if (want->key && (!have->key || have->key == want->key)) {
+                have->key = 0;
+                have->key = binding_used(&s->bind, want->key, 0) ? spare_key(&s->bind) : want->key;
+            }
+            if (!have->pad && pad_free) have->pad = want->pad;
+        }
+    }
     snprintf(s->input_profile, sizeof s->input_profile, "%s", profile->id);
 }
 

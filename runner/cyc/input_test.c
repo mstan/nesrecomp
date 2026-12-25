@@ -12,6 +12,7 @@
 
 #include "cyc_input.h"
 #include "cyc_settings.h"
+#include "cyc_user_path.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,7 +383,10 @@ static void persistence(const char *dir)
     CHECK(!back.hdpack_enabled && !strcmp(back.hdpack_dir,s.hdpack_dir));
     CHECK(back.hd_resolution == 16);
     CHECK(!back.zapper_mouse && !back.zapper_crosshair && back.zapper_keys == 3);
-    CHECK(back.fds_hle.auto_swap == 1 && back.fds_hle.fast_load == 0);
+    /* A cartridge-only tree has no disk settings to save (common/nes_fds_hle.h). */
+    unsigned disk_axes;
+    nes_fds_hle_axes(&disk_axes);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == 1 && back.fds_hle.fast_load == 0));
     CHECK(!memcmp(&back.bind, &s.bind, sizeof(s.bind)));
     /* the file is what a person can read and edit */
     FILE *f = fopen(path, "r");
@@ -392,14 +396,14 @@ static void persistence(const char *dir)
     all[n] = 0;
     CHECK(strstr(all, "[Keyboard.Shortcuts]\ndisk = F1\n"));
     CHECK(strstr(all, "[Gamepad.Shortcuts]\ndisk = y\n"));
-    CHECK(strstr(all, "[FDS]") && strstr(all, "AutoSwap = on\n") && strstr(all, "FastLoad = off\n"));
+    CHECK(strstr(all, "[FDS]") && (!disk_axes || (strstr(all, "AutoSwap = on\n") && strstr(all, "FastLoad = off\n"))));
     /* "default" goes back to saying nothing */
     s.fds_hle = NES_FDS_HLE_ASK_NONE;
     CHECK(cyc_settings_save(&s, path, NULL));
     cyc_settings_default(&back);
     back.fds_hle.auto_swap = 1;
     cyc_settings_load(&back, path, NULL, NULL);
-    CHECK(back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == -1);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == -1));
 
     /* a game's view mode and its own [Game] keys round-trip through its hooks */
     s.view_mode = 2;
@@ -438,7 +442,7 @@ static void persistence(const char *dir)
     CHECK(back.bind.button[0][1].key == SDL_SCANCODE_RSHIFT);
     CHECK(back.bind.button[0][3].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A));
     CHECK(back.bind.button[0][4].pad == d.bind.button[0][4].pad);
-    CHECK(back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == 1);
+    CHECK(!disk_axes || (back.fds_hle.auto_swap == -1 && back.fds_hle.fast_load == 1));
     CHECK(!back.zapper_mouse && back.zapper_crosshair && back.zapper_keys == 3);
     CHECK(back.rewind_enabled == 1 && back.rewind_depth == 240 && back.rewind_interval == 1);
     CHECK(back.bind.shortcut[CYC_SC_STATE_MENU].key == SDL_SCANCODE_F7);
@@ -448,7 +452,7 @@ static void persistence(const char *dir)
     fclose(log);
     all[n] = 0;
     CHECK(strstr(all, "WindowScale = lots") && strstr(all, "a = NoSuchKey") && strstr(all, "up = paddle9") &&
-          strstr(all, "AutoSwap = maybe") && strstr(all, "HDResolution = 3"));
+          (!disk_axes || strstr(all, "AutoSwap = maybe")) && strstr(all, "HDResolution = 3"));
     /* Every advertised HD scale persists; invalid values keep an existing choice. */
     const int hd_scales[] = {0, 1, 2, 4, 8, 16, 32, 64};
     for (size_t i = 0; i < sizeof(hd_scales) / sizeof(hd_scales[0]); ++i) {
@@ -499,19 +503,56 @@ static void game_actions(const char *dir)
     cyc_input_eval(&b, &f, &s); CHECK(s.shortcut[CYC_SC_MENU] && !s.game_buttons[0]);
     char path[1024]; snprintf(path, sizeof path, "%s/game-actions.ini", dir);
     FILE *file = fopen(path, "w"); CHECK(file != NULL);
-    fputs("[Gamepad.Shortcuts]\nmenu = rightshoulder\ndisk = leftshoulder\n[Gamepad.Player1]\nr = none\n", file); fclose(file);
+    /* Written before the game had actions: every one of them says none. */
+    fputs("[Gamepad.Shortcuts]\nmenu = rightshoulder\ndisk = leftshoulder\n[Keyboard.Player1]\nl = None\n"
+          "[Gamepad.Player1]\nl = none\nr = none\n", file); fclose(file);
     CycSettings settings; cyc_settings_default(&settings); cyc_bindings_profile(&settings.bind, &profile);
     CHECK(cyc_settings_load(&settings, path, NULL, NULL));
     cyc_settings_profile(&settings, &profile);
     CHECK(settings.bind.shortcut[CYC_SC_MENU].pad == CYC_PAD_COMBO((1u << SDL_CONTROLLER_BUTTON_LEFTSTICK) | (1u << SDL_CONTROLLER_BUTTON_RIGHTSTICK)));
-    CHECK(settings.bind.shortcut[CYC_SC_DISK].pad == 0 && settings.bind.game_button[0][1].pad == 0);
+    CHECK(settings.bind.shortcut[CYC_SC_DISK].pad == 0);
+    CHECK(settings.bind.game_button[0][0].key == SDL_SCANCODE_Q);
+    CHECK(settings.bind.game_button[0][0].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_LEFTSHOULDER));
+    CHECK(settings.bind.game_button[0][1].pad == CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER));
+    settings.bind.game_button[0][1].pad = 0;    /* now the player's choice: it stays */
     settings.bind.shortcut[CYC_SC_MENU].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_START);
     CHECK(cyc_settings_save(&settings, path, NULL));
     CycSettings back; cyc_settings_default(&back); cyc_bindings_profile(&back.bind, &profile);
     CHECK(cyc_settings_load(&back, path, NULL, NULL)); cyc_settings_profile(&back, &profile);
     CHECK(back.bind.shortcut[CYC_SC_MENU].pad == settings.bind.shortcut[CYC_SC_MENU].pad);
     CHECK(back.bind.game_button[0][0].key == SDL_SCANCODE_Q && back.bind.game_button[0][1].pad == 0);
-    CHECK(!strcmp(back.input_profile, profile.id)); remove(path);
+    CHECK(!strcmp(back.input_profile, profile.id));
+    /* A key or button the player already uses is never taken over. */
+    cyc_settings_default(&back);
+    back.bind.button[0][0].key = SDL_SCANCODE_Q;
+    back.bind.shortcut[CYC_SC_SCREENSHOT].pad = CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    cyc_settings_profile(&back, &profile);
+    CHECK(back.bind.game_button[0][0].key == SDL_SCANCODE_F9 && back.bind.game_button[0][0].pad == 0);
+    char clash[128];
+    CHECK(!cyc_bindings_clash(&back.bind, &profile, clash, sizeof clash));
+    /* The same with the default applied first, as a file without the line leaves it. */
+    cyc_settings_default(&back); cyc_bindings_profile(&back.bind, &profile);
+    back.bind.shortcut[CYC_SC_SCREENSHOT].key = SDL_SCANCODE_Q;
+    back.bind.shortcut[CYC_SC_REWIND].key = SDL_SCANCODE_F9;
+    cyc_settings_profile(&back, &profile);
+    CHECK(back.bind.game_button[0][0].key == SDL_SCANCODE_F10);
+    CHECK(back.bind.shortcut[CYC_SC_SCREENSHOT].key == SDL_SCANCODE_Q);
+    /* The action's key works whatever the player's NES buttons come from. */
+    for (int source = 0; source <= 2; source++) {
+        back.bind.source[0] = source;
+        memset(keys, 0, sizeof keys); f.pad_buttons[0] = f.pad_buttons[1] = 0;
+        keys[SDL_SCANCODE_F10] = keys[SDL_SCANCODE_Z] = 1;
+        cyc_input_eval(&back.bind, &f, &s);
+        CHECK(s.game_buttons[0] == CYC_GAME_L && !s.game_buttons[1]);
+        CHECK(s.buttons[0] == (source == 1 ? 0x80 : 0));
+    }
+    /* Given to a shortcut later on, it is the shortcut's, and the player hears so. */
+    back.bind.shortcut[CYC_SC_REWIND].key = SDL_SCANCODE_F10;
+    cyc_input_eval(&back.bind, &f, &s);
+    CHECK(s.shortcut[CYC_SC_REWIND] && !s.game_buttons[0]);
+    CHECK(cyc_bindings_clash(&back.bind, &profile, clash, sizeof clash));
+    CHECK(strstr(clash, "F10") && strstr(clash, "Previous"));
+    remove(path);
 }
 
 static void fullscreen_chord(void)
@@ -546,6 +587,10 @@ static void settings_location(void)
     snprintf(ordinary, sizeof(ordinary), "%s", cyc_settings_default_path());
     setenv("APPIMAGE", "/tmp/NES game/My Game.AppImage", 1);
     CHECK(!strcmp(cyc_settings_default_path(), "/tmp/NES game/config.ini"));
+    /* States, screenshots and the rest go beside config.ini, not into the mount. */
+    char user[64], tight[8];
+    CHECK(cyc_user_path(user, sizeof(user), "saves") && !strcmp(user, "/tmp/NES game/saves"));
+    CHECK(!cyc_user_path(tight, sizeof(tight), "saves") && !tight[0]);
     setenv("APPIMAGE", "relative.AppImage", 1);
     CHECK(!strcmp(cyc_settings_default_path(), ordinary));
     setenv("APPIMAGE", "", 1);

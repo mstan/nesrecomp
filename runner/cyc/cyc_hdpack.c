@@ -99,16 +99,24 @@ void cyc_hdpack_bg_shift(void) {
     for(unsigned i=15;i;i--)pipeline.bg[i]=pipeline.bg[i-1];
     memset(&pipeline.bg[0],0,sizeof pipeline.bg[0]);
 }
-void cyc_hdpack_sprite_fetch(unsigned slot,uint16_t address,uint8_t value,bool high) {
+void cyc_hdpack_sprite_fetch(unsigned slot,uint16_t address,uint8_t value,bool high,unsigned attr,bool in_range) {
     if(!hdpack_recording())return;
-    fetch_tile(&pipeline.sprite[slot],address,value,high);
+    HdFetchedTile *tile=&pipeline.sprite[slot];
+    fetch_tile(tile,address,value,high);
+    /* An unused slot still fetches a tile; the sprite unit outputs nothing. */
+    tile->attr=(uint8_t)attr;tile->valid=in_range;
     if(!high)pipeline.sprite_x[slot]=0;
+}
+void cyc_hdpack_sprite_rows_begin(void) {
+    if(!hdpack_recording())return;
+    memset(pipeline.sprite,0,sizeof pipeline.sprite);memset(pipeline.row_cover,0,sizeof pipeline.row_cover);
 }
 void cyc_hdpack_sprite_row(unsigned slot,uint16_t address,uint8_t lo,uint8_t hi,unsigned attr,unsigned x) {
     if(!hdpack_recording())return;
     HdFetchedTile *tile=&pipeline.sprite[slot];
     fetch_tile(tile,address,lo,false);fetch_tile(tile,address+8,hi,true);
     tile->attr=(uint8_t)attr;tile->x=(uint8_t)x;
+    for(unsigned i=x;i<x+8 && i<256;i++)pipeline.row_cover[i]|=(uint8_t)(1u<<slot);
 }
 void cyc_hdpack_sprite_shift(unsigned slot) {
     if(hdpack_recording() && pipeline.sprite_x[slot]<8)pipeline.sprite_x[slot]++;
@@ -117,128 +125,119 @@ void cyc_hdpack_clock(void) {
     if(!hdpack_recording())return;
     pipeline.color[3]=pipeline.color[2];pipeline.color[2]=pipeline.color[1];pipeline.color[1]=pipeline.color[0];
 }
-static void pixel(unsigned bg_color,unsigned bg_palette,int sprite,unsigned sprite_color,unsigned sx,unsigned attr) {
+void cyc_hdpack_line(unsigned y) {
     if(!hdpack_recording())return;
+    pipeline.line_scroll[y].t=ppu.t;pipeline.line_scroll[y].fine_x=ppu.fine_x;
+}
+static HdRecordedPixel *pixel(unsigned bg_color,unsigned bg_palette) {
     HdRecordedPixel *p=&pipeline.color[0];memset(p,0,sizeof(*p));
-    p->bg_index=p->sp_index=-1;p->bg_pal[0]=ppu.palette[0];
+    p->bg_index=-1;p->backdrop=ppu.palette[0];
     const HdFetchedTile *bg=&pipeline.bg[15-ppu.fine_x];
     if(ppu.show_bg && (ppu.dot>8 || ppu.show_bg8) && bg->valid) {
-        p->flags=1;p->bg_index=bg->index;memcpy(p->bg_tile,bg->bytes,16);
-        p->bg_x=bg->x;p->bg_y=bg->row;p->bg_color=(uint8_t)bg_color;
+        p->bg_valid=1;p->bg_index=bg->index;memcpy(p->bg_tile,bg->bytes,16);
+        p->bg_x=bg->x;p->bg_y=bg->row;p->bg_color=(uint8_t)bg_color;p->bg_pal[0]=ppu.palette[0];
         for(unsigned j=1;j<4;j++)p->bg_pal[j]=ppu.palette[bg_palette*4+j];
     }
-    if(sprite>=0 && pipeline.sprite[sprite].valid && sx<8) {
-        const HdFetchedTile *sp=&pipeline.sprite[sprite];
-        p->flags|=(uint8_t)(2|((attr&0x40)?4:0)|((attr&0x80)?8:0));
-        p->sp_index=sp->index;memcpy(p->sp_tile,sp->bytes,16);
-        /* The shared sampler expects the fetched row (already vertically
-         * flipped by the PPU); vm flips only pixels within its HD block. */
-        p->sp_x=(uint8_t)sx;p->sp_y=sp->row;
-        p->sp_color=(uint8_t)sprite_color;
-        for(unsigned j=0;j<3;j++)p->sp_pal[j]=ppu.palette[16+(attr&3)*4+j+1];
-    }
+    return p;
 }
-void cyc_hdpack_pixel(unsigned bg_color,unsigned bg_palette,int sprite,unsigned sprite_color) {
-    if(!hdpack_recording())return;
-    pixel(bg_color,bg_palette,sprite,sprite_color,sprite>=0?pipeline.sprite_x[sprite]:0,sprite>=0?ppu.spr_attr[sprite]:0);
+/* Sprites are recorded over their whole cell, whether or not the native pixel
+ * is transparent there. The tiles belong to the line: every pixel refers to
+ * them instead of repeating their bytes. */
+static bool cover(HdRecordedPixel *p,unsigned *count,unsigned slot,unsigned x) {
+    const HdFetchedTile *tile=&pipeline.sprite[slot];
+    if(!tile->valid || x>7)return true;
+    pipeline.line_sprite[ppu.scanline][slot]=*tile;
+    p->sp[*count]=(uint8_t)(HD_SPRITE_REF|slot<<3|x);
+    return ++*count<HD_PIXEL_SPRITES;
 }
-void cyc_hdpack_row_pixel(unsigned bg_color,unsigned bg_palette,int sprite,unsigned sprite_color) {
+static void sprite_palettes(HdRecordedPixel *p) {
+    for(unsigned i=0;i<12;i++)p->sp_pal[i]=ppu.palette[17+i+i/3];
+}
+void cyc_hdpack_pixel(unsigned bg_color,unsigned bg_palette) {
     if(!hdpack_recording())return;
-    const HdFetchedTile *sp=sprite>=0?&pipeline.sprite[sprite]:NULL;
-    pixel(bg_color,bg_palette,sprite,sprite_color,sp?ppu.dot-1-sp->x:0,sp?sp->attr:0);
+    HdRecordedPixel *p=pixel(bg_color,bg_palette);
+    if(ppu.scanline>=240 || !ppu.show_spr || (ppu.dot<=8 && !ppu.show_spr8))return;
+    unsigned count=0;
+    for(unsigned i=0;i<8;i++)
+        if((ppu.spr_x[i]==0 || ppu.skipped_dot) && !cover(p,&count,i,pipeline.sprite_x[i]))break;
+    if(count)sprite_palettes(p);
+}
+void cyc_hdpack_row_pixel(unsigned bg_color,unsigned bg_palette,bool sprites) {
+    if(!hdpack_recording())return;
+    HdRecordedPixel *p=pixel(bg_color,bg_palette);
+    unsigned x=ppu.dot-1,slots=sprites && x<256 && ppu.scanline<240?pipeline.row_cover[x]:0,count=0;
+    if(!slots)return;
+    for(unsigned i=0;i<8;i++)
+        if((slots>>i&1) && !cover(p,&count,i,x-pipeline.sprite[i].x))break;
+    if(count)sprite_palettes(p);
 }
 void cyc_hdpack_blank(uint8_t backdrop) {
     if(!hdpack_recording())return;
-    memset(&pipeline.color[0],0,sizeof pipeline.color[0]);pipeline.color[0].bg_pal[0]=backdrop;
+    memset(&pipeline.color[0],0,sizeof pipeline.color[0]);pipeline.color[0].bg_index=-1;pipeline.color[0].backdrop=backdrop;
 }
 void cyc_hdpack_output(int x,int y) {
     if(!hdpack_recording())return;
-    HdRecordedPixel *p=&recorded[y*256+x];*p=pipeline.color[3];
+    HdRecordedPixel *p=&recorded[y*256+x],drawn=*p;*p=pipeline.color[3];
+    if(!p->bg_valid){memcpy(p->bg_tile,drawn.bg_tile,16);memcpy(p->bg_pal,drawn.bg_pal,4);}
     unsigned emphasis=ppu.emphasis;
     if(hw_pal())emphasis=(emphasis&4)|((emphasis&1)<<1)|((emphasis&2)>>1);
     p->mask=(uint8_t)(ppu.greyscale|(emphasis<<5));
 }
 
-/* Derived row storage is rebuilt after every PPU restore. Owned tile bytes
- * in recorded[] and the retained bg[] prefix already participate in ordinary
- * current-build HD snapshots; no pointer into mutable CHR survives a write. */
-static HdRecordedPixel native_row[256];
-void cyc_hdpack_native_begin(void) {
-    memset(native_row,0,sizeof native_row);
-}
-void cyc_hdpack_native_tile(uint16_t address,uint8_t lo,uint8_t hi,bool sprite) {
-    HdFetchedTile *tile=sprite?&pipeline.sprite[0]:&pipeline.bg_fetch;
-    fetch_tile(tile,address,lo,false);fetch_tile(tile,address+8,hi,true);
-}
-static void native_background(HdRecordedPixel *p,const HdFetchedTile *tile,
-                              unsigned x,unsigned palette,unsigned color) {
-    p->bg_index=p->sp_index=-1;p->bg_pal[0]=ppu.palette[0];
-    if(tile->valid) {
-        p->flags=1;p->bg_index=tile->index;memcpy(p->bg_tile,tile->bytes,16);
-        p->bg_x=(uint8_t)x;p->bg_y=tile->row;p->bg_color=(uint8_t)color;
-        for(unsigned j=1;j<4;++j)p->bg_pal[j]=ppu.palette[palette*4+j];
-    }
-}
-void cyc_hdpack_native_background(unsigned x,unsigned tile_x,unsigned palette,unsigned color,uint8_t backdrop) {
-    HdRecordedPixel *p=&native_row[x];
-    if(ppu.show_bg && (x>=8 || ppu.show_bg8))
-        native_background(p,&pipeline.bg_fetch,tile_x,palette,color);
-    else {p->bg_index=p->sp_index=-1;p->bg_pal[0]=backdrop;}
-}
-void cyc_hdpack_native_sprite(unsigned x,unsigned tile_x,unsigned attr,unsigned color) {
-    HdRecordedPixel *p=&native_row[x];const HdFetchedTile *tile=&pipeline.sprite[0];
-    p->flags|=(uint8_t)(2|((attr&0x40)?4:0)|((attr&0x80)?8:0));
-    p->sp_index=tile->index;memcpy(p->sp_tile,tile->bytes,16);
-    p->sp_x=(uint8_t)tile_x;p->sp_y=tile->row;p->sp_color=(uint8_t)color;
-    for(unsigned j=0;j<3;++j)p->sp_pal[j]=ppu.palette[16+(attr&3)*4+j+1];
-}
-void cyc_hdpack_native_hold(unsigned slot,unsigned tile_x) {
-    pipeline.bg[slot]=pipeline.bg_fetch;pipeline.bg[slot].x=(uint8_t)tile_x;
-}
-void cyc_hdpack_native_shift(unsigned count) {
-    if(count>=16)memset(pipeline.bg,0,sizeof pipeline.bg);
-    else {
-        memmove(pipeline.bg,pipeline.bg+count,(16-count)*sizeof pipeline.bg[0]);
-        memset(pipeline.bg+16-count,0,count*sizeof pipeline.bg[0]);
-    }
-}
-void cyc_hdpack_native_prefix(unsigned x,unsigned slot,unsigned palette,unsigned color) {
-    HdRecordedPixel *p=&native_row[x];memset(p,0,sizeof *p);
-    if(ppu.show_bg && (x>=8 || ppu.show_bg8))
-        native_background(p,&pipeline.bg[slot],pipeline.bg[slot].x,palette,color);
-    else {p->bg_index=p->sp_index=-1;p->bg_pal[0]=ppu.palette[0];}
-}
-void cyc_hdpack_native_output(unsigned first,unsigned end,unsigned line) {
-    uint8_t mask=(uint8_t)(ppu.greyscale|(ppu.emphasis<<5));
-    for(unsigned x=first;x<end;++x) {
-        recorded[line*256+x]=native_row[x];recorded[line*256+x].mask=mask;
-    }
-}
 static uint32_t color(uint8_t value,uint8_t mask) {
     return hw_palette_argb[((mask>>5)*64)+((mask&1)?(value&0x30):(value&0x3f))];
 }
-static void prepare_pixels(const uint32_t *native) {
+static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
-    HdPixel *pixels=hdpack_pixels();
+    HdPixel *pixels=hdpack_pixels();HdSprite *sprites=hdpack_sprites();
+    uint32_t used=0;
+    HdJobOffset *scroll=hdpack_line_scroll();
+    for(unsigned y=0;y<240;y++) {
+        unsigned t=pipeline.line_scroll[y].t;
+        scroll[y].x=(int32_t)((t&0x400)>>2|(t&0x1f)<<3|pipeline.line_scroll[y].fine_x);
+        scroll[y].y=(int32_t)(((t&0x3e0)>>2|t>>12)+(t&0x800?240:0));
+    }
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+    const NESModHdPack *pack=nes_mod_hd_pack();
+    const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
+    const uint8_t *asked=NULL,*art=NULL;
+#endif
     for(unsigned i=0;i<256*240;i++) {
         const HdRecordedPixel *r=&recorded[i];HdPixel *p=&pixels[i];memset(p,0,sizeof(*p));
-        p->bg_index=r->bg_index;p->sp_index=r->sp_index;
-        p->bg_t16=r->bg_tile;p->sp_t16=r->sp_tile;
-        p->bg_has=r->flags&1;p->sp_has=(r->flags>>1)&1;
+        p->bg_index=r->bg_index;p->bg_t16=r->bg_tile;p->bg_has=r->bg_valid;
         p->bg_p0=r->bg_pal[0];p->bg_p1=r->bg_pal[1];p->bg_p2=r->bg_pal[2];p->bg_p3=r->bg_pal[3];
-        p->sp_p1=r->sp_pal[0];p->sp_p2=r->sp_pal[1];p->sp_p3=r->sp_pal[2];
-        p->bg_ox=r->bg_x;p->bg_oy=r->bg_y;p->sp_ox=r->sp_x;p->sp_oy=r->sp_y;
-        p->sp_hm=(r->flags>>2)&1;p->sp_vm=(r->flags>>3)&1;
-        p->backdrop=color(r->bg_pal[0],r->mask);
-        p->bg_argb=color(r->bg_pal[r->bg_color],r->mask);
-        p->sp_argb=r->sp_color?color(r->sp_pal[r->sp_color-1],r->mask):native[i];
+        p->bg_ox=r->bg_x;p->bg_oy=r->bg_y;p->bg_opaque=r->bg_color!=0;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+        if(provider && provider->art_pattern && r->bg_valid) {
+            if(!asked || memcmp(asked,r->bg_tile,16)){asked=r->bg_tile;art=provider->art_pattern(asked);}
+            if(art)p->bg_t16=art;
+        }
+#endif
+        p->backdrop=color(r->backdrop,r->mask);
+        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop,r->mask);
+        p->sp_first=used;
+        for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
+            const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&7];
+            const uint8_t *palette=&r->sp_pal[(tile->attr&3)*3];
+            HdSprite *sp=&sprites[used++];memset(sp,0,sizeof(*sp));p->sp_count++;
+            sp->index=tile->index;sp->t16=tile->bytes;
+            sp->p1=palette[0];sp->p2=palette[1];sp->p3=palette[2];sp->palette=tile->attr&3;
+            /* The shared sampler expects the fetched row (already vertically
+             * flipped by the PPU); vm flips only pixels within its HD block. */
+            sp->ox=r->sp[j]&7;sp->oy=tile->row;
+            sp->hm=tile->attr>>6&1;sp->vm=tile->attr>>7;sp->behind=tile->attr>>5&1;
+            unsigned bit=sp->hm?sp->ox:7u-sp->ox;
+            unsigned value=(tile->bytes[tile->row]>>bit&1u)|(tile->bytes[tile->row+8]>>bit&1u)<<1;
+            sp->opaque=value!=0;
+            if(value)sp->argb=color(palette[value-1],r->mask);
+        }
     }
 }
 const HdJobFrame *cyc_hdpack_jobs(const uint32_t *native) {
     if(!hdpack_active()){release_jobs();return NULL;}
     uint64_t generation=cyc_render_generation();
     if(prepared_jobs && generation==jobs_generation && jobs_epoch==presentation_epoch)return prepared_jobs;
-    prepare_pixels(native);
+    prepare_pixels();
     HdNativeArea area={0};
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
     const NESModHdPack *pack=nes_mod_hd_pack();

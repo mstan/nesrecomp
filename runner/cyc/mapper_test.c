@@ -2,6 +2,7 @@
  * documentation linked in MAPPERS.md, not from the oracle's bank tables. */
 #include "hw_internal.h"
 #include "hw.h"
+#include "../../common/nes_fds_hle.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1090,7 +1091,9 @@ static void test_native_deadlines(void)
     /* The RAM Adapter states deadlines (cyc_fds_board_test checks them); it
      * declines only for an anchor not compiled observed (native interval probe). */
     hw_cart.mapper = 20;
-    CHECK(hw_cart_native_decline() == NULL);
+    unsigned disk_axes;   /* 0: a cartridge-only tree (cyc_disk_none.c) declines every disk */
+    nes_fds_hle_axes(&disk_axes);
+    CHECK((hw_cart_native_decline() == NULL) == (disk_axes != 0));
     cart(2, 128, 8);
     CHECK(hw_cart_native_decline() == NULL && hw_cart_native_deadline() == 65535);
 }

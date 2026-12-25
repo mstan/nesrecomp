@@ -95,6 +95,9 @@ typedef struct {
 
 void cyc_bindings_default(CycBindings *b);
 void cyc_bindings_profile(CycBindings *b, const CycInputProfile *profile);
+/* Whether a shortcut has the key of a game action, which then does nothing;
+ * `out` gets one line for the player. */
+bool cyc_bindings_clash(const CycBindings *b, const CycInputProfile *profile, char *out, size_t n);
 const char *cyc_game_button_key(int button);
 const char *cyc_game_button_label(int button);
 

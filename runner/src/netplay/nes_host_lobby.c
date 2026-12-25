@@ -30,6 +30,7 @@
 #include <SDL.h>
 
 #include "cyc_session.h"
+#include "cyc_user_path.h"
 void cyc_sdl_net_name_store(const char *name);
 int cyc_sdl_net_name_load(char *out,size_t cap);
 #include "logical_input.h"
@@ -98,11 +99,8 @@ static void fill_caps(void *ctx, const RecompLauncherCSettings *settings,
 
 static int exe_dir_path(void *ctx, const char *leaf, char *out, size_t cap)
 {
-    char dir[1024];
     (void)ctx;
-    char *base=SDL_GetBasePath();
-    snprintf(dir,sizeof dir,"%s",base?base:"./");SDL_free(base);
-    return snprintf(out, cap, "%s%s", dir, leaf) < (int)cap;
+    return cyc_user_path(out, cap, leaf) || snprintf(out, cap, "./%s", leaf) < (int)cap;
 }
 
 static int name_store(void *ctx, const char *name)

@@ -77,6 +77,19 @@ static void test_mmc1_boards(void)
         CHECK(hw_cart.wram[hw_cart.info.prg_ram]==(size==16384?0x51:0x50));
         if (hw_cart.info.prg_ram) CHECK(hw_cart.wram[0]==0);
     }
+    /* With more than 64 KiB of CHR ROM, CHR register bit 4 is a CHR address line, never a
+     * work-RAM bank, whatever RAM size the header implies: the RAM stays one 8 KiB window. */
+    for (unsigned size=16384;size<=32768;size*=2) {
+        cart(1,256,128); hw_cart.info.prg_size=262144;
+        hw_cart.info.prg_ram=0; hw_cart.info.prg_nvram=size;
+        hw_cart.wram_len=size; hw_cart_power_on();
+        hw_cart_cpu_write(0x6000,0x5a);
+        for (unsigned chr=0;chr<32;++chr) {
+            mmc1_serial(0xa000,chr);
+            CHECK(hw_cart.wram_bank==0);
+            CHECK(hw_cart.wram[0]==0x5a);
+        }
+    }
     cart(1,256,64); hw_cart.info.submapper=7;
     for (unsigned vertical=0;vertical<2;++vertical) {
         hw_cart.info.vertical=vertical;

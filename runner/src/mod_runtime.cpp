@@ -2324,9 +2324,21 @@ bool install_archive(Runtime& runtime, const fs::path& archive,
  * after its 16-byte iNES header, or of a Famicom Disk System image's side
  * data (after a 16-byte fwNES "FDS\x1A" header, or the whole of a headerless
  * image, whose first side begins with the disk info block), so equivalent
- * header variants identify the same dump. */
+ * header variants identify the same dump. A game may replace this identity
+ * with nes_mod_set_rom_identity (below). */
+static NESModRomIdentityFn s_rom_identity_fn = nullptr;
+
 bool crc32_file(const fs::path& path, std::string& out,
                 std::string* error) {
+    if (s_rom_identity_fn) {
+        char digest[9] = {0};
+        if (!s_rom_identity_fn(path.string().c_str(), digest)) {
+            set_error(error, "selected image is not a recognized ROM");
+            return false;
+        }
+        out = digest;
+        return true;
+    }
     std::vector<uint8_t> bytes;
     if (!read_file(path, bytes, error)) return false;
     size_t skip = 0;
@@ -3385,6 +3397,12 @@ void mod_runtime_activate_plugins() {
 
 #if defined(RECOMP_LAUNCHER)
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
+    /* PLAY re-reads and hashes every selected resource, a whole HD pack
+     * included. The launcher runs that on its worker and keeps other provider
+     * access out until it is done, so the window goes on handling input. */
+#if defined(RECOMP_LAUNCHER_HAS_WORKER_MOD_COMMIT)
+    provider.commit_worker_safe = 1;
+#endif
     return &provider;
 }
 #endif
@@ -3417,6 +3435,10 @@ bool mod_runtime_retarget_image(const fs::path& image, std::string* error) {
 }
 
 }  // namespace NESRecomp
+
+extern "C" void nes_mod_set_rom_identity(NESModRomIdentityFn fn) {
+    NESRecomp::s_rom_identity_fn = fn;
+}
 
 extern "C" int nes_mod_register_local_only_plugin(const char* plugin_id, const char* why) {
     if (!plugin_id || !NESRecomp::valid_id(plugin_id)) return 0;

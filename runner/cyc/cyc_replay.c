@@ -84,6 +84,7 @@ bool cyc_replay_report(const uint32_t *pixels, unsigned width, unsigned height, 
 #include "cyc_settings.h"
 #include "cyc_state.h"
 #include "cyc_trace.h"
+#include "cyc_user_path.h"
 #include "cyc_video.h"
 
 #ifdef _WIN32
@@ -224,15 +225,7 @@ static bool choose_directory(char *out, size_t n)
     if (recomp_diag_getenv("NESRECOMP_REPLAY_DIR", tmp, sizeof(tmp))) return recomp_diag_prepare_folder(tmp, out, n);
     if (recomp_diag_getenv("NESRECOMP_DIAGNOSTICS_DIR", tmp, sizeof(tmp)) && recomp_diag_prepare_folder(tmp, out, n))
         return true;
-    char *base = SDL_GetBasePath();
-    if (base) {
-        size_t len = strlen(base);
-        while (len && (base[len - 1] == '/' || base[len - 1] == '\\')) base[--len] = 0;
-        bool ok = snprintf(tmp, sizeof(tmp), "%s/diagnostics", base) < (int)sizeof(tmp) &&
-                  recomp_diag_prepare_folder(tmp, out, n);
-        SDL_free(base);
-        if (ok) return true;
-    }
+    if (cyc_user_path(tmp, sizeof(tmp), "diagnostics") && recomp_diag_prepare_folder(tmp, out, n)) return true;
     char *pref = SDL_GetPrefPath("NESRecomp", "diagnostics");
     if (pref) {
         bool ok = recomp_diag_prepare_folder(pref, out, n);
@@ -392,10 +385,7 @@ static bool open_segment_impl(unsigned why, uint32_t frame)
     const unsigned segment = recomp_diag_session_next_segment(S.session);
     char config[1280], mods[1280] = "";
     snprintf(config, sizeof(config), "%s", s_config_path[0] ? s_config_path : cyc_settings_default_path());
-    if (cyc_session_mods_enabled()) {
-        char *base = SDL_GetBasePath();
-        if (base) { snprintf(mods, sizeof(mods), "%smods/state.toml", base); SDL_free(base); }
-    }
+    if (cyc_session_mods_enabled()) cyc_user_path(mods, sizeof(mods), "mods/state.toml");
     char *h = (char *)malloc(6144);
     if (!h) { free(state); stop_recording("out of memory"); return false; }
     size_t cap = 6144, at = 0;

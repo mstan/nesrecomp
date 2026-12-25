@@ -77,6 +77,13 @@ int recomp_launcher_run_window(const char *title, RecompLauncherCSettings *io, c
     return script_result;
 }
 void recomp_launcher_set_preserve_sdl(int preserve) { (void)preserve; }
+static unsigned skipped;
+void recomp_launcher_skip_window(const RecompLauncherCSettings *io, const RecompLauncherCGameInfo *game)
+{
+    ++skipped;
+    seen_game = *game;
+    seen_io = *io;
+}
 
 /* The player's edits: every row of the Controls page and the settings. */
 static void edit_everything(RecompLauncherCSettings *io)
@@ -412,6 +419,15 @@ int main(int argc, char **argv)
     rom = image;
     CHECK(cyc_ui_launcher(&s, cfg, NULL, &rom, true, NULL, NULL) == 2 && rom == image);
     CHECK(!seen_game.has_bios && !seen_game.bios_verify_for_rom);       /* no lookup: no BIOS card */
+    /* skipped: no window, but play still gets the settings and bindings */
+    script_result = 0; script_edit = edit_everything; rom = image;
+    cyc_settings_default(&s);
+    s.bind.shortcut[CYC_SC_MENU].key = SDL_SCANCODE_F9;
+    seen_game.config_path = NULL; seen_initial[0] = 'x';
+    cyc_ui_launcher_skipped(&s, cfg, NULL, &rom, false, NULL);
+    CHECK(skipped == 1 && seen_initial[0] == 'x' && rom == image);
+    CHECK(seen_game.config_path && !strcmp(seen_game.config_path, cfg));
+    CHECK(seen_io.assist_key_bind[0] == SDL_SCANCODE_F9 && s.volume != 40);
     remove(cfg);
 #ifdef CYC_TEST_DISK_PROVIDER
     bios_checks(dir);   /* the disk system provider's BIOS identity and lookup */

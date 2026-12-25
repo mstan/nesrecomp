@@ -21,26 +21,39 @@
 #include <stdint.h>
 #include "hdpack_jobs.h"
 
-/* Per-pixel record of the visible BG + topmost sprite tile, filled by the native
- * render pass. Two layers so the upscaler can composite HD sprites over the HD
- * background (Mesen's model) instead of over the original art. */
+/* One sprite covering a pixel, in OAM priority order (front first). A sprite is
+ * recorded where its 8x8 cell covers the pixel, including where its own native
+ * pixel is transparent: replacement art may be larger than the original shape
+ * inside that cell (outlines, shadows, feet). */
+typedef struct {
+    int32_t        index;           /* CHR-ROM absolute tile index; <0 none */
+    const uint8_t *t16;             /* -> 16 CHR bytes (CHR-RAM matching) */
+    uint32_t       argb;            /* original color (fallback when unmatched) */
+    uint8_t        p1, p2, p3;
+    uint8_t        ox, oy, hm, vm;
+    uint8_t        palette;         /* sprite palette number 0-3 */
+    uint8_t        behind;          /* OAM priority bit: drawn behind the BG tile */
+    uint8_t        opaque;          /* the native sprite pixel is not color 0 */
+} HdSprite;
+#define HD_PIXEL_SPRITES 4          /* Mesen's per-pixel limit */
+
+/* Per-pixel record of the BG tile + every sprite covering it, filled by the native
+ * render pass. Separate layers so the upscaler can composite HD sprites over the
+ * HD background (Mesen's model) instead of over the original art. */
 typedef struct {
     /* Background layer (recorded for every rendered BG pixel). */
     int32_t        bg_index;        /* CHR-ROM absolute tile index; <0 none */
     const uint8_t *bg_t16;          /* -> 16 CHR bytes (CHR-RAM matching) */
     uint8_t        bg_p0, bg_p1, bg_p2, bg_p3;  /* backdrop + colors 1..3 (6-bit) */
     uint8_t        bg_ox, bg_oy;    /* within-tile pixel offset */
-    uint8_t        bg_has;
+    uint8_t        bg_has;          /* 0: background off; bg_t16 and bg_p0-3 are the tile last drawn */
+    uint8_t        bg_opaque;       /* the native BG pixel is not color 0 */
     uint32_t       bg_argb;         /* original BG color (fallback when unmatched) */
     uint32_t       backdrop;        /* universal bg color (transparent HD BG -> this) */
 
-    /* Topmost sprite layer (recorded where a sprite pixel was drawn). */
-    int32_t        sp_index;
-    const uint8_t *sp_t16;
-    uint8_t        sp_p1, sp_p2, sp_p3;
-    uint8_t        sp_ox, sp_oy, sp_hm, sp_vm;
-    uint8_t        sp_has;
-    uint32_t       sp_argb;         /* original sprite color (fallback when unmatched) */
+    /* Sprites: sp_count entries (<= HD_PIXEL_SPRITES) of hdpack_sprites(). */
+    uint8_t        sp_count;
+    uint32_t       sp_first;
 } HdPixel;
 
 /* Load the pack in `dir` (expects dir/hires.txt). native_w is the runner's
@@ -68,6 +81,13 @@ int  hdpack_scale(void);     /* upscale factor (1 when inactive) */
  * [y*native_w + x]. */
 HdPixel *hdpack_pixels(void);
 int      hdpack_recording(void);   /* 1 == renderer should fill hdpack_pixels() */
+/* The background scroll each visible line began with: 0-511 across and 0-479
+ * down over the four nametables. The renderer fills the 240 entries for every
+ * frame from the PPU's scroll register (t) as each line starts. */
+HdJobOffset *hdpack_line_scroll(void);
+/* Sprite records the frame's pixels point into: native_w * 240 *
+ * HD_PIXEL_SPRITES entries, NULL when inactive. */
+HdSprite *hdpack_sprites(void);
 
 /* Clear the side channel's per-pixel `has` flags for a new frame. Called by the
  * renderer at the start of an actually-rendered frame. */

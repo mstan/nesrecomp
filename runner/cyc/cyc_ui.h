@@ -73,6 +73,10 @@ typedef struct CycUiHost {
  * (cyc_session.h): the launcher's Mods screen, whose selection PLAY commits. */
 int  cyc_ui_launcher(struct CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
                      const char **rom_path, bool fds, const CycFdsBiosLookup *bios, const void *mods);
+/* The launcher window is skipped (its setting, or NESRECOMP_NO_LAUNCHER): set up
+ * what it would leave behind for play, such as camera zoom controls. */
+void cyc_ui_launcher_skipped(struct CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
+                             const char **rom_path, bool fds, const void *mods);
 /* The launcher's BIOS verdict (recomp-ui GameInfo.bios_verify_for_rom), ctx
  * the lookup above. */
 struct RecompLauncherCBiosVerify;

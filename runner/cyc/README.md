@@ -1257,8 +1257,9 @@ the keyboard and every controller. Defaults (the nesrecomp NES layout):
 | Disk (FDS only) | D | LB |
 | Menu | Escape | RB |
 | Fast-forward (held) | Tab | RT |
-| Screenshot (the picture, `cyc_shot_NNNN.png`) | F12 | - |
-| Save state / load state (`saves/<image>.state`) | F8 / F9 | - |
+| Screenshot (the picture, `screenshots/<image>_<date>_<time>_NN.png` beside the executable) | F12 | - |
+| Save-state browser | F7 | Back+L3 |
+| Rewind | F8 | Back+R3 |
 | Fullscreen | F11 or Alt+Enter | - |
 
 A key or button bound to a shortcut belongs to the shortcut while it is
@@ -1388,7 +1389,11 @@ is selected. Player packaging refuses `ON`.
 `read_ram`, `write_ram` / `cheat` (QA pokes and holds, below), `ring_dump` (development builds: the player program has no event ring), `save_state` / `load_state` (path), `video` (the
 presented width and mode, optionally setting the mode), `window_size` (w, h:
 Fit follows the new drawable), `mod_stats` (hook sites, isolated calls,
-compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
+compositor counts), `mod_feature` (package, feature, enabled: a Mods row as the menu applies it, with the recomp-ui menu), `coverage` (CPU cycles native / interpreted from ROM,
+RAM, PRG RAM and elsewhere; with `--play-miss-log`, `new_rom` = distinct ROM
+instruction starts met on the interpreter for the first time this run and
+`recent` = the latest of them as `BB:AAAA`, newest first: a tool polls it to
+show whether a played session still finds code to seed), `quit`, and the game's own (`tcp_setup`). With `--hidden` and `SDL_VIDEODRIVER=dummy`
 nothing reaches a desktop; `tools/cyc/test_cyc_window.py` (CTest
 `cyc_window_run`) drives production and dev windows that way.
 
@@ -1430,6 +1435,10 @@ provide action labels, default keyboard/controller bindings and replacement
 controller shortcuts. Apply these defaults before loading settings, then call
 `cyc_settings_profile` to migrate factory shortcut values once. Custom values
 and explicit unbound actions survive; `[Input] GameProfile` records migration.
+An action's key works whether its player uses the keyboard or a controller. If
+the player already uses the default key for something else, the action gets a
+spare one (F9 first), shown in the launcher's rows. A key later given to both a
+shortcut and an action belongs to the shortcut; the game says so when it starts.
 
 Adapters read `nes_input_game_buttons(seat)` from `logical_input.h` during the
 input callback. Bits 0/1 are L/R. Bindings persist as `l`/`r` under each
@@ -1487,7 +1496,7 @@ described in [CYCLE-MOD-ADAPTERS.md](../../docs/CYCLE-MOD-ADAPTERS.md).
 every registered mod record (`runner/include/mod_savestate.h`), identified by
 the program, the layout of each section and, for a disk, the image's base
 data and FDS options; a state from another program or layout is refused.
-Window: F8 / F9 and the menu's rows (`saves/<image>.state`); TCP `save_state`
+Window: the browser (F7), rewind (F8) and the menu's rows; TCP `save_state`
 / `load_state`; headless `--save-state FRAME:FILE` (after that frame,
 repeatable) and `--load-state FILE` (continues at the next frame). A state
 loaded in a new process continues exactly as the uninterrupted run.

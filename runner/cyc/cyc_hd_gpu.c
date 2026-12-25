@@ -59,7 +59,7 @@ typedef struct {
 } HdGl;
 typedef struct {
     GLint program,active,vao,array_buffer,unpack_buffer,viewport[4],scissor[4];
-    GLint textures[5],buffer_textures[5],array_textures[5],stores[8];
+    GLint textures[6],buffer_textures[6],array_textures[6],stores[8];
     GLboolean mask[4],enabled[8];
 } HdGlState;
 static const GLenum switches[]={GL_BLEND,GL_SCISSOR_TEST,GL_DEPTH_TEST,GL_STENCIL_TEST,
@@ -73,7 +73,7 @@ typedef struct {
 } HdQuery;
 struct CycHdGpu {
     HdGl gl; SDL_Renderer *renderer; SDL_GLContext context; SDL_Texture *output;
-    GLuint program,vao,textures[5],buffers[2];
+    GLuint program,vao,textures[6],buffers[3];
     unsigned width,height,requested_scale,max_texture,max_buffer,plane_w,plane_h,bg_h;
     uint64_t pack_generation,serial,asset_bytes,budget,frames,attempts;
     unsigned cache_slots;
@@ -101,7 +101,7 @@ static void state_take(HdGl *g,HdGlState *s) {
     g->GetBooleanv(GL_COLOR_WRITEMASK,s->mask);
     for(unsigned i=0;i<8;++i){s->enabled[i]=g->IsEnabled(switches[i]);g->Disable(switches[i]);}
     for(unsigned i=0;i<8;++i)g->GetIntegerv(stores[i],&s->stores[i]);
-    for(unsigned i=0;i<5;++i){g->ActiveTexture(GL_TEXTURE0+i);g->GetIntegerv(GL_TEXTURE_BINDING_2D,&s->textures[i]);
+    for(unsigned i=0;i<6;++i){g->ActiveTexture(GL_TEXTURE0+i);g->GetIntegerv(GL_TEXTURE_BINDING_2D,&s->textures[i]);
         g->GetIntegerv(GL_TEXTURE_BINDING_BUFFER,&s->buffer_textures[i]);
         g->GetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&s->array_textures[i]);}
     g->BindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
@@ -112,7 +112,7 @@ static void state_restore(HdGl *g,const HdGlState *s) {
     g->UseProgram((GLuint)s->program);g->BindVertexArray((GLuint)s->vao);
     g->BindBuffer(GL_ARRAY_BUFFER,(GLuint)s->array_buffer);g->BindBuffer(GL_PIXEL_UNPACK_BUFFER,(GLuint)s->unpack_buffer);
     for(unsigned i=0;i<8;++i)g->PixelStorei(stores[i],s->stores[i]);
-    for(unsigned i=0;i<5;++i){g->ActiveTexture(GL_TEXTURE0+i);g->BindTexture(GL_TEXTURE_2D,(GLuint)s->textures[i]);
+    for(unsigned i=0;i<6;++i){g->ActiveTexture(GL_TEXTURE0+i);g->BindTexture(GL_TEXTURE_2D,(GLuint)s->textures[i]);
         g->BindTexture(GL_TEXTURE_BUFFER,(GLuint)s->buffer_textures[i]);
         g->BindTexture(GL_TEXTURE_2D_ARRAY,(GLuint)s->array_textures[i]);}
     g->ActiveTexture((GLenum)s->active);g->Viewport(s->viewport[0],s->viewport[1],s->viewport[2],s->viewport[3]);
@@ -139,11 +139,14 @@ static void image(CycHdGpu *s,unsigned unit,GLint format,unsigned w,unsigned h,G
 }
 static bool frame_valid(CycHdGpu *s,const HdJobFrame *f,uint64_t *asset_bytes) {
     if(!f || !f->pixels || (!f->images && f->image_count) || !f->width || f->width>1280 || f->height!=240 ||
-        !f->source_scale || f->source_scale>64 || f->width*2>s->max_texture ||
-        f->under_end>f->mid_end || f->mid_end>f->background_count || f->background_count>s->max_texture ||
-        (f->background_count && !f->backgrounds))return false;
+        !f->source_scale || f->source_scale>64 || f->width*2>s->max_texture || f->height+1>s->max_texture ||
+        f->behind_end>f->under_end || f->under_end>f->mid_end || f->mid_end>f->background_count || f->background_count>s->max_texture ||
+        (f->background_count && !f->backgrounds) ||
+        f->sprite_count>s->max_buffer || (f->sprite_count && !f->sprites))return false;
     for(unsigned i=0;i<f->background_count;++i){const HdJobBackground *bg=&f->backgrounds[i];
-        if(bg->offset_x<-(1<<20) || bg->offset_x>(1<<20) || bg->offset_y<-(1<<20) || bg->offset_y>(1<<20))return false;
+        if(!bg->row_offsets)return false;
+        for(unsigned y=0;y<f->height;++y){const HdJobOffset at=bg->row_offsets[y];
+            if(at.x<-(1<<25) || at.x>(1<<25) || at.y<-(1<<25) || at.y>(1<<25))return false;}
     }
     if(!cyc_hd_gpu_cache_prepare(&s->cache,f,s->cache_slots,s->max_buffer))return false;
     *asset_bytes=(uint64_t)s->cache_slots*HD_GPU_PAGE_SIZE*HD_GPU_PAGE_SIZE*4+
@@ -216,7 +219,7 @@ CycHdGpu *cyc_hd_gpu_create(SDL_Renderer *renderer,SDL_Texture *activation) {
     GLint units=0,limit=0,buffer_limit=0,layers=0;g->GetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS,&units);
     g->GetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);g->GetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE,&buffer_limit);
     g->GetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);
-    if(units<5 || limit<1024 || buffer_limit<65536 || layers<16){free(s);return NULL;}
+    if(units<6 || limit<1024 || buffer_limit<65536 || layers<16){free(s);return NULL;}
     s->max_texture=(unsigned)limit;s->max_buffer=(unsigned)buffer_limit;s->budget=256ull*1024*1024;
     const char *extensions=(const char *)g->GetString(GL_EXTENSIONS);
     if(extensions && strstr(extensions,"GL_NVX_gpu_memory_info")){
@@ -232,7 +235,7 @@ CycHdGpu *cyc_hd_gpu_create(SDL_Renderer *renderer,SDL_Texture *activation) {
     GLint linked=0;g->GetProgramiv(s->program,GL_LINK_STATUS,&linked);
     if(!linked){char log[4096]={0};g->GetProgramInfoLog(s->program,sizeof(log),NULL,log);
         fprintf(stderr,"[HD GPU] link: %s\n",log);cyc_hd_gpu_destroy(s,false);return NULL;}
-    g->GenTextures(5,s->textures);g->GenBuffers(2,s->buffers);g->GenVertexArrays(1,&s->vao);
+    g->GenTextures(6,s->textures);g->GenBuffers(3,s->buffers);g->GenVertexArrays(1,&s->vao);
     s->cache_slots=(unsigned)layers<HD_GPU_PAGE_MAX_SLOTS?(unsigned)layers:HD_GPU_PAGE_MAX_SLOTS;
     while(s->cache_slots>16 && (uint64_t)s->cache_slots*HD_GPU_PAGE_SIZE*HD_GPU_PAGE_SIZE*4>s->budget/4)s->cache_slots/=2;
     HdGlState restore;state_take(g,&restore);texture(s,1,GL_TEXTURE_2D_ARRAY);
@@ -262,7 +265,8 @@ SDL_Texture *cyc_hd_gpu_render(CycHdGpu *s,const HdJobFrame *f,unsigned requeste
     if(requested>64)requested=64;
     /* Reserve a second source generation for driver-managed buffer replacement.
      * A target replacement releases its old storage before requesting the new. */
-    uint64_t fixed=2*asset_bytes+(uint64_t)f->width*f->height*sizeof(HdJobPixel)+(uint64_t)(f->background_count?f->background_count:1)*32;
+    uint64_t fixed=2*asset_bytes+(uint64_t)f->width*f->height*sizeof(HdJobPixel)+(uint64_t)(f->background_count?f->background_count:1)*(f->height+1)*16+
+        2*(uint64_t)f->sprite_count*sizeof(HdJobSprite);
     unsigned scale=requested;
     while(scale && ((uint64_t)f->width*scale>s->max_texture || (uint64_t)f->height*scale>s->max_texture ||
         fixed+(uint64_t)f->width*f->height*scale*scale*4>s->budget))scale/=2;
@@ -302,27 +306,37 @@ SDL_Texture *cyc_hd_gpu_render(CycHdGpu *s,const HdJobFrame *f,unsigned requeste
         if(s->plane_w!=f->width || s->plane_h!=f->height){
             image(s,0,GL_RGBA32UI,f->width*2,f->height,GL_UNSIGNED_INT,f->pixels);s->plane_w=f->width;s->plane_h=f->height;
         }else{texture(s,0,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,(GLsizei)(f->width*2),(GLsizei)f->height,GL_RGBA_INTEGER,GL_UNSIGNED_INT,f->pixels);}
-        unsigned count=f->background_count?f->background_count:1;int32_t *rows=(int32_t *)calloc((size_t)count*8,sizeof(int32_t));
+        /* A layer is one texture row: its image, brightness and blend, then
+         * the offset of each native row. */
+        unsigned count=f->background_count?f->background_count:1,across=f->height+1;
+        int32_t *rows=(int32_t *)calloc((size_t)count*across*4,sizeof(int32_t));
         if(!rows)good=false;
         else{
             for(unsigned i=0;i<f->background_count;++i){const HdJobBackground *b=&f->backgrounds[i];
-                rows[i*8]=(int32_t)b->image;rows[i*8+1]=b->offset_x;rows[i*8+2]=b->offset_y;
-                rows[i*8+3]=(int32_t)b->brightness;rows[i*8+4]=(int32_t)b->blend;}
-            if(s->bg_h!=count){image(s,3,GL_RGBA32I,2,count,GL_INT,rows);s->bg_h=count;}
-            else{texture(s,3,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,2,(GLsizei)count,GL_RGBA_INTEGER,GL_INT,rows);}
-            upload_bytes+=(uint64_t)count*32;free(rows);
+                int32_t *row=rows+(size_t)i*across*4;
+                row[0]=(int32_t)b->image;row[1]=(int32_t)b->brightness;row[2]=(int32_t)b->blend;
+                for(unsigned y=0;y<f->height;++y){row[(y+1)*4]=b->row_offsets[y].x;row[(y+1)*4+1]=b->row_offsets[y].y;}}
+            if(s->bg_h!=count){image(s,3,GL_RGBA32I,across,count,GL_INT,rows);s->bg_h=count;}
+            else{texture(s,3,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,(GLsizei)across,(GLsizei)count,GL_RGBA_INTEGER,GL_INT,rows);}
+            upload_bytes+=(uint64_t)count*across*16;free(rows);
         }
+        /* A fresh store every frame: the driver keeps the one still in use. */
+        const HdJobSprite none={0};size_t sprite_bytes=(size_t)(f->sprite_count?f->sprite_count:1)*sizeof(none);
+        g->BindBuffer(GL_ARRAY_BUFFER,s->buffers[2]);
+        g->BufferData(GL_ARRAY_BUFFER,(GLsizeiptr)sprite_bytes,f->sprite_count?f->sprites:&none,GL_STREAM_DRAW);
+        texture(s,5,GL_TEXTURE_BUFFER);g->TexBuffer(GL_TEXTURE_BUFFER,GL_RGBA32UI,s->buffers[2]);
+        upload_bytes+=sprite_bytes;
         s->serial=f->serial;
     }
     upload_bytes+=source_upload;
     if(good){
-        texture(s,0,GL_TEXTURE_2D);texture(s,1,GL_TEXTURE_2D_ARRAY);texture(s,2,GL_TEXTURE_BUFFER);texture(s,3,GL_TEXTURE_2D);texture(s,4,GL_TEXTURE_BUFFER);
+        texture(s,0,GL_TEXTURE_2D);texture(s,1,GL_TEXTURE_2D_ARRAY);texture(s,2,GL_TEXTURE_BUFFER);texture(s,3,GL_TEXTURE_2D);texture(s,4,GL_TEXTURE_BUFFER);texture(s,5,GL_TEXTURE_BUFFER);
         g->UseProgram(s->program);g->BindVertexArray(s->vao);
-        const char *names[]={"jobs","source_pages","images","backgrounds","page_map"};
-        for(unsigned i=0;i<5;++i)g->Uniform1i(g->GetUniformLocation(s->program,names[i]),(GLint)i);
+        const char *names[]={"jobs","source_pages","images","backgrounds","page_map","sprites"};
+        for(unsigned i=0;i<6;++i)g->Uniform1i(g->GetUniformLocation(s->program,names[i]),(GLint)i);
 #define HD_UNIFORM(name,value) g->Uniform1i(g->GetUniformLocation(s->program,name),(GLint)(value))
         HD_UNIFORM("output_scale",scale);HD_UNIFORM("source_scale",f->source_scale);HD_UNIFORM("image_count",f->image_count);
-        HD_UNIFORM("under_end",f->under_end);HD_UNIFORM("mid_end",f->mid_end);HD_UNIFORM("bg_count",f->background_count);HD_UNIFORM("hud_rows",f->hud_rows);
+        HD_UNIFORM("behind_end",f->behind_end);HD_UNIFORM("under_end",f->under_end);HD_UNIFORM("mid_end",f->mid_end);HD_UNIFORM("bg_count",f->background_count);HD_UNIFORM("hud_rows",f->hud_rows);
 #undef HD_UNIFORM
         g->Viewport(0,0,(GLsizei)width,(GLsizei)height);
         HdQuery *q=&s->query[s->query_cursor];
@@ -367,7 +381,7 @@ void cyc_hd_gpu_destroy(CycHdGpu *s,bool lost){
             if(pending)s->gl.Finish();
             for(unsigned i=0;i<4;++i){query_collect(s,&s->query[i]);s->gl.DeleteQueries(2,s->query[i].queries);}
         }
-        s->gl.DeleteTextures(5,s->textures);s->gl.DeleteBuffers(2,s->buffers);
+        s->gl.DeleteTextures(6,s->textures);s->gl.DeleteBuffers(3,s->buffers);
         if(s->vao)s->gl.DeleteVertexArrays(1,&s->vao);
         if(s->program)s->gl.DeleteProgram(s->program);
     }

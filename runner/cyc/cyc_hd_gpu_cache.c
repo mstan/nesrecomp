@@ -100,17 +100,16 @@ static bool need_rect(HdGpuPageCache *cache, uint32_t image,
 }
 
 static bool need_tile(HdGpuPageCache *cache, const HdJobFrame *frame,
-                      uint32_t flags, uint32_t image, uint32_t uv, bool sprite)
+                      uint32_t flags, uint32_t image, uint32_t uv)
 {
-    unsigned shift = sprite ? HD_JOB_SP_SHIFT : HD_JOB_BG_SHIFT;
-    unsigned mode = (flags >> shift) & HD_JOB_MODE_MASK;
+    unsigned mode = flags & HD_JOB_MODE_MASK;
     if (mode == HD_JOB_SKIP || mode == HD_JOB_SOLID) return true;
     if (mode != HD_JOB_IMAGE || image >= cache->image_count) return false;
     uint32_t x = uv & 255, y = uv >> 8;
     const uint32_t *meta = cache->image_meta + (size_t)image * 4;
     if (x >= 8 || y >= 8 || meta[1] < 8 * frame->source_scale ||
         meta[2] < 8 * frame->source_scale) return false;
-    if (sprite && (flags & HD_JOB_HMIRROR)) x = 7 - x;
+    if (flags & HD_JOB_HMIRROR) x = 7 - x;
     /* V mirror changes only the order inside this already-fetched row. */
     int64_t x0 = (int64_t)x * frame->source_scale;
     int64_t y0 = (int64_t)y * frame->source_scale;
@@ -123,22 +122,36 @@ static bool mark_frame(HdGpuPageCache *cache, const HdJobFrame *frame)
     clear_needed(cache);
     for (uint32_t i = 0; i < frame->background_count; ++i) {
         const HdJobBackground *b = &frame->backgrounds[i];
-        if (b->image >= cache->image_count || b->brightness > 65025 || b->blend > 2)
-            return false;
-        uint32_t top = i < frame->under_end ? frame->hud_rows : 0;
-        int64_t x0 = (int64_t)b->offset_x * frame->source_scale;
-        int64_t y0 = ((int64_t)top + b->offset_y) * frame->source_scale;
-        int64_t x1 = ((int64_t)frame->width + b->offset_x) * frame->source_scale;
-        int64_t y1 = ((int64_t)frame->height + b->offset_y) * frame->source_scale;
-        if (!need_rect(cache, b->image, x0, y0, x1, y1)) return false;
+        if (b->image >= cache->image_count || b->brightness > 65025 || b->blend > 2 ||
+            !b->row_offsets) return false;
+        /* One rectangle for each run of rows that scroll together. */
+        uint32_t end;
+        for (uint32_t top = i < frame->under_end ? frame->hud_rows : 0; top < frame->height; top = end) {
+            const HdJobOffset at = b->row_offsets[top];
+            for (end = top + 1; end < frame->height && b->row_offsets[end].x == at.x &&
+                 b->row_offsets[end].y == at.y; ++end) {}
+            if (!need_rect(cache, b->image, (int64_t)at.x * frame->source_scale,
+                           ((int64_t)top + at.y) * frame->source_scale,
+                           ((int64_t)frame->width + at.x) * frame->source_scale,
+                           ((int64_t)end + at.y) * frame->source_scale)) return false;
+        }
     }
     size_t pixels = (size_t)frame->width * frame->height;
     for (size_t i = 0; i < pixels; ++i) {
         const HdJobPixel *p = &frame->pixels[i];
         if (p->flags == HD_JOB_NATIVE) continue;
-        if (p->flags & ~(uint32_t)63) return false;
-        if (!need_tile(cache, frame, p->flags, p->bg_image, p->bg_uv, false) ||
-            !need_tile(cache, frame, p->flags, p->sp_image, p->sp_uv, true)) return false;
+        if (p->flags & ~(uint32_t)HD_JOB_MODE_MASK) return false;
+        if (!need_tile(cache, frame, p->flags, p->bg_image, p->bg_uv)) return false;
+        /* The shader reads exactly these runs of the sprite list. */
+        if (p->sp_behind > HD_JOB_PIXEL_SPRITES ||
+            p->sp_front > HD_JOB_PIXEL_SPRITES - p->sp_behind ||
+            p->sp_first > frame->sprite_count ||
+            p->sp_behind + p->sp_front > frame->sprite_count - p->sp_first) return false;
+        const HdJobSprite *sp = frame->sprites + p->sp_first;
+        for (uint32_t k = p->sp_behind + p->sp_front; k; --k, ++sp) {
+            if (sp->flags & ~(uint32_t)(HD_JOB_MODE_MASK | HD_JOB_HMIRROR | HD_JOB_VMIRROR) ||
+                !need_tile(cache, frame, sp->flags, sp->image, sp->uv)) return false;
+        }
     }
     return true;
 }
@@ -153,7 +166,8 @@ bool cyc_hd_gpu_cache_prepare(HdGpuPageCache *cache, const HdJobFrame *frame,
         (uint64_t)frame->width * frame->height > SIZE_MAX / sizeof(HdJobPixel) ||
         (frame->image_count && !frame->images) ||
         (frame->background_count && !frame->backgrounds) ||
-        frame->under_end > frame->mid_end || frame->mid_end > frame->background_count ||
+        (frame->sprite_count && !frame->sprites) ||
+        frame->behind_end > frame->under_end || frame->under_end > frame->mid_end || frame->mid_end > frame->background_count ||
         frame->hud_rows > frame->height) {
         clear_needed(cache); return false;
     }
