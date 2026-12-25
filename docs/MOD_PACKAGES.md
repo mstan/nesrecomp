@@ -136,6 +136,18 @@ one-time selection migration before defaults are populated. The old feature
 must have been enabled. Matching declared option IDs are copied when valid;
 explicit new selections, unrelated options and resource paths are preserved.
 
+An option added to an existing feature can give profiles saved before it
+existed a value that keeps their old behaviour. In its `[[option]]` block:
+
+```toml
+migrate_when_option = "player-one"   # another option of the same feature
+migrate_when_value = "protoman"      # as that profile saved it
+migrate_value = "megaman"            # what this option becomes
+```
+
+Profiles that do not match get the default. The result is stored once, so
+later changes to the other option never trigger it.
+
 Installed and preloaded packages use the same executable-relative catalog:
 
 ```text

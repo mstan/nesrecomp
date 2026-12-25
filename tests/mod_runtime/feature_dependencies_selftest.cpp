@@ -78,7 +78,7 @@ int main() {
         check(enabled("test.a") && enabled("test.y") && enabled("test.z"), "headless persisted requirements were not resolved");
         check(nes_mod_runtime_commit_netplay_c(nullptr), "netplay empty-plan commit failed");
         activated.clear(); NESRecomp::mod_runtime_activate_plugins();
-        check(activated.empty() && enabled("test.a") && enabled("test.z"), "netplay commit mutated offline selections");
+        check(activated == std::vector<char>({'z','y','a'}) && enabled("test.a") && enabled("test.z"), "netplay commit lost the selected features");
 
         for (const auto& kind : {"missing", "cycle", "target", "resource"}) {
             const auto dir = root / kind;
@@ -111,6 +111,40 @@ int main() {
         initialize(migration);
         check(!enabled("test.new") && enabled("test.old"), "legacy setting overrode an explicit new disable");
         check(p->feature_option_get(p->ctx, "test.new", "mode", 0, &option) && std::string(option.value) == "split", "migrated option was not persisted");
+        const auto added = root / "added-option";
+        const auto add_option = [&](const char* when) {
+            package(added, "test.new");
+            std::ofstream f(added / "packages/test.new/1.0.0/manifest.toml", std::ios::app);
+            f << "[[option]]\nfeature=\"mode\"\nid=\"second\"\nlabel=\"Second\"\ntype=\"choice\"\ndefault=\"x\"\n"
+                 "migrate_when_option=\"" << when << "\"\nmigrate_when_value=\"split\"\nmigrate_value=\"y\"\n"
+                 "[[option.choice]]\nvalue=\"x\"\nlabel=\"X\"\n[[option.choice]]\nvalue=\"y\"\nlabel=\"Y\"\n";
+        };
+        const auto second = [&] {
+            check(p->feature_option_get(p->ctx, "test.new", "mode", 1, &option), "added option metadata");
+            return std::string(option.value);
+        };
+        const auto saved = [&](const char* values) {
+            std::ofstream state(added / "state.toml");
+            state << "format_version=1\n[[feature]]\npackage_id=\"test.new\"\nid=\"mode\"\nenabled=false\n[feature.values]\n" << values;
+        };
+        add_option("view");
+        initialize(added);
+        check(second() == "x", "fresh profile did not take the default");
+        check(p->feature_set_option(p->ctx, "test.new", "mode", "view", "split"), "set the older option");
+        check(NESRecomp::mod_runtime_commit({}, &error), error.c_str());
+        initialize(added);
+        check(second() == "x", "a new choice was mistaken for an older profile");
+        saved("view=\"shared\"\n"); initialize(added);
+        check(second() == "x", "unmatched older profile did not take the default");
+        saved("view=\"split\"\n"); initialize(added);
+        check(second() == "y", "older profile was not migrated");
+        check(NESRecomp::mod_runtime_commit({}, &error), error.c_str());
+        initialize(added);
+        check(second() == "y", "migrated value was not persisted");
+        saved("view=\"split\"\nsecond=\"x\"\n"); initialize(added);
+        check(second() == "x", "migration overrode a saved value");
+        add_option("missing");
+        check(!NESRecomp::mod_runtime_initialize(added, "test-game", "00000000", &error), "migration from an unknown option accepted");
         package(migration, "test.new", "requires=[\"bad reference\"]");
         check(!NESRecomp::mod_runtime_initialize(migration, "test-game", "00000000", &error), "malformed requirement accepted");
         fs::remove_all(root); // Only the exact fresh fixture directory created by this test.
