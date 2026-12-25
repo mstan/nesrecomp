@@ -63,6 +63,7 @@ add_test(NAME cyc_ppu_kernel_test COMMAND cyc_ppu_kernel_test)
 add_executable(cyc_hdpack_state_test tests/hdpack_state_selftest.c)
 add_test(NAME cyc_hdpack_state_test COMMAND cyc_hdpack_state_test)
 
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 foreach(kind candidate reference)
     # hdpack_plan_probe.c includes runner/src/hdpack.c, which calls hdpack_audio_*.
     add_executable(cyc_hdpack_plan_${kind} tests/hdpack_plan_probe.c ../src/hdpack_audio.c)
@@ -114,7 +115,6 @@ add_executable(cyc_frame_pacing_test frame_pacing_test.c)
 add_test(NAME cyc_frame_pacing_test COMMAND cyc_frame_pacing_test)
 
 # The window's input actions and their persistence (cyc_input.h, cyc_settings.h).
-find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 add_test(NAME cyc_bad_game_config COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/cyc/test_bad_game_config.py" --compiler $<TARGET_FILE:NESRecomp>)
 add_test(NAME cyc_backend_default COMMAND "${Python3_EXECUTABLE}"
