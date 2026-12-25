@@ -125,14 +125,11 @@ static HdTile *match_sprite_planned(const HdSprite *sp, int x, int y) {
 
 static void blend_bg_rows(uint32_t *dst, int hd_w, const HdBg *b, int first_y, int s) {
     const HdBgImg *im = b->img;
-    int ox = (b->left + b->offx) * s, oy = (b->top + b->offy) * s;
-    int left = ox < 0 ? -ox : 0;
-    int right = im->w - ox < hd_w ? im->w - ox : hd_w;
-    int top = first_y * s;
-    if (top < -oy) top = -oy;
-    int bottom = im->h - oy < 240 * s ? im->h - oy : 240 * s;
-    if (left >= right || top >= bottom) return;
-    for (int y = top; y < bottom; ++y) {
+    for (int y = first_y * s; y < 240 * s; ++y) {
+        const int ox = b->rows[y / s].x * s, oy = b->rows[y / s].y * s;
+        const int left = ox < 0 ? -ox : 0;
+        const int right = im->w - ox < hd_w ? im->w - ox : hd_w;
+        if (left >= right || y < -oy || y >= im->h - oy) continue;
         const uint32_t *src = im->px + (long)(y + oy) * im->w + ox + left;
         uint32_t *out = dst + (long)y * hd_w + left;
         for (int x = left; x < right; ++x) {

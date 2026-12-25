@@ -10,7 +10,7 @@
 #define NESRECOMP_HDPACK_JOBS_REFERENCE 1 /* hdpack_upscale stays independent of the jobs */
 #include "../../src/hdpack.c"
 
-uint8_t g_ram[0x800], g_ppuscroll_x, g_ppuscroll_y, g_ppuctrl;
+uint8_t g_ram[0x800];
 uint64_t g_frame_count;
 
 /* Images by name: a sheet of 8x8 cells of one color each, or a full layer. */
@@ -22,16 +22,17 @@ uint64_t g_frame_count;
 #define BG_NATIVE 0xff202020u
 #define SP_NATIVE 0xff303030u
 #define NATIVE 0xff404040u
+#define RAMP(x,y) (0xff800000u|(uint32_t)(y)<<9|(uint32_t)(x))  /* its own coordinates */
 unsigned char *stbi_load(const char *p,int *w,int *h,int *c,int n) {
     (void)c;(void)n;
     const char *name=strrchr(p,'/')+1;
     static const uint32_t cells[]={RED,GREEN,BLUE,0,WHITE};
-    int layer=!strncmp(name,"layer",5);
-    if(!layer && strcmp(name,"cells.png"))return NULL;
-    *w=layer?256:40;*h=layer?240:8;
+    int layer=!strncmp(name,"layer",5),ramp=!strcmp(name,"ramp.png");
+    if(!layer && !ramp && strcmp(name,"cells.png"))return NULL;
+    *w=ramp?512:layer?256:40;*h=ramp?700:layer?240:8;
     unsigned char *out=malloc((size_t)*w**h*4);assert(out);
     for(int y=0;y<*h;y++)for(int x=0;x<*w;x++) {
-        uint32_t color=layer?(0xff000000u|(uint32_t)atoi(name+5)):cells[x/8];
+        uint32_t color=ramp?RAMP(x,y):layer?(0xff000000u|(uint32_t)atoi(name+5)):cells[x/8];
         unsigned char *q=out+(y**w+x)*4;q[0]=color>>16&255;q[1]=color>>8&255;q[2]=color&255;q[3]=color>>24;
     }
     return out;
@@ -170,6 +171,36 @@ int main(void) {
     expect(11,17,WHITE,"another origin does not match");
     expect(12,17,GREEN,"bgpriority");expect(13,17,BLUE,"sppalette2");
     expect(40,17,RED,"spriteNearby finds a sprite under another, transparent or not");
+
+    load("<condition>room,tileAtPosition,20,20," TILE_A "," BG "\n[room]<background>layer7.png,1\n");
+    background(20,20,0,1);render();
+    expect(0,0,0xff000007,"tileAtPosition shows a layer");
+    s_pixels[20*256+20].bg_has=0;render();
+    expect(0,0,0xff000007,"with the background off it sees the tile last drawn there");
+    s_pixels[20*256+20].bg_p1=9;render();
+    expect(0,0,NATIVE,"in that tile's own colors");
+    s_pixels[20*256+20].bg_p1=1;s_is_chr_ram=0;render();
+    expect(0,0,NATIVE,"a CHR ROM tile is forgotten");
+
+    /* A status bar over a room: the lines below the split scroll on their own.
+     * Each layer row is the image row at top + line + that line's scroll. */
+    load("<background>ramp.png,1,1,1,10,8,16\n<background>layer39.png,1,0,0,39,0,-239\n");
+    for(int y=0;y<240;y++)hdpack_line_scroll()[y]=(HdJobOffset){0,0};
+    for(int y=64;y<240;y++)hdpack_line_scroll()[y].x=100;
+    render();
+    expect(3,63,RAMP(3+8,63+16),"the lines above the split keep their scroll");
+    expect(3,64,RAMP(3+8+100,64+16),"a horizontal split moves only the columns");
+    expect(200,200,RAMP(200+8+100,200+16),"a horizontal split holds to the bottom");
+    expect(3,239,0xff000027,"a fixed layer covers its own rows only");
+    for(int y=64;y<240;y++)hdpack_line_scroll()[y]=(HdJobOffset){0,160};
+    render();
+    expect(3,64,RAMP(3+8,64+16+160),"a vertical split moves only the rows");
+    for(int y=64;y<240;y++)hdpack_line_scroll()[y]=(HdJobOffset){y,240+y/2};
+    render();
+    expect(9,101,RAMP(9+8+101,101+16+240+50),"every line has its own scroll");
+    expect(9,238,RAMP(9+8+238,238+16+240+119),"every line has its own scroll");
+    for(int y=0;y<240;y++)hdpack_line_scroll()[y]=(HdJobOffset){0,0};
+
     hdpack_unload();
     if(failures)return 1;
     puts("PASS: HD pack rules match Mesen in the direct, layered and published compositors");

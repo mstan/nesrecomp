@@ -46,7 +46,7 @@ typedef struct {
     const uint8_t *bg_t16;          /* -> 16 CHR bytes (CHR-RAM matching) */
     uint8_t        bg_p0, bg_p1, bg_p2, bg_p3;  /* backdrop + colors 1..3 (6-bit) */
     uint8_t        bg_ox, bg_oy;    /* within-tile pixel offset */
-    uint8_t        bg_has;
+    uint8_t        bg_has;          /* 0: background off; bg_t16 and bg_p0-3 are the tile last drawn */
     uint8_t        bg_opaque;       /* the native BG pixel is not color 0 */
     uint32_t       bg_argb;         /* original BG color (fallback when unmatched) */
     uint32_t       backdrop;        /* universal bg color (transparent HD BG -> this) */
@@ -81,6 +81,10 @@ int  hdpack_scale(void);     /* upscale factor (1 when inactive) */
  * [y*native_w + x]. */
 HdPixel *hdpack_pixels(void);
 int      hdpack_recording(void);   /* 1 == renderer should fill hdpack_pixels() */
+/* The background scroll each visible line began with: 0-511 across and 0-479
+ * down over the four nametables. The renderer fills the 240 entries for every
+ * frame from the PPU's scroll register (t) as each line starts. */
+HdJobOffset *hdpack_line_scroll(void);
 /* Sprite records the frame's pixels point into: native_w * 240 *
  * HD_PIXEL_SPRITES entries, NULL when inactive. */
 HdSprite *hdpack_sprites(void);

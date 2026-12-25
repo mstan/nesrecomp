@@ -31,7 +31,7 @@ def png_read(path):
 PATTERNS=[bytes([255]*8+[0]*8),bytes([0xf0^(y*3) for y in range(8)]+[0xaa^(y*5) for y in range(8)])]
 
 
-def fixture(chr_ram, sprite16, native_picture=False):
+def fixture(chr_ram, sprite16, native_picture=False, split=None):
     prg=bytearray([0xea]*32768);code=bytearray();labels={};fixups=[]
     def emit(*v):code.extend(v)
     def label(name):labels[name]=0x8000+len(code)
@@ -54,6 +54,14 @@ def fixture(chr_ram, sprite16, native_picture=False):
     # Change CHR bank during VBlank. Original color bytes are identical across
     # banks; only absolute tile identities differ, so HD must use fetched bank.
     nmi=bytes.fromhex('48 8A 48 E6 00 A5 00 29 10 4A 4A 4A 4A 8D 00 F0 A5 00 29 03 AA BD 60 82 8D 01 20 2C 02 20 A9 05 8D 05 20 A9 03 8D 05 20 68 AA 68 40')
+    if split:
+        # About a hundred lines into the picture, the way a status bar does it:
+        # wait, then two writes to $2005 (columns) or $2006 (rows).
+        # 'off': $2001 follows the frame counter, 16 frames on and 16 off.
+        register,first,second=(1,0,0) if split=='off' else split
+        nmi=nmi[:-4]+bytes([0x98,0x48,0xa0,11,0xa2,0,0xca,0xd0,0xfd,0x88,0xd0,0xfa,0xa9,first,0x8d,register,0x20,
+                            0xa9,second,0x8d,register,0x20,0x68,0xa8])+nmi[-4:]
+        if split=='off':nmi=nmi[:-6-10]+bytes([0xa5,0,0x29,0x10,0x4a,0x8d,1,0x20])+nmi[-6:]
     prg[0x100:0x100+len(nmi)]=nmi;prg[0x200:0x220]=b''.join(PATTERNS)
     palette=bytes([0x0f,1,2,3]*4+[0x0f,0x11,0x12,0x13]*4);prg[0x220:0x240]=palette
     prg[0x240:0x250]=bytes(v for i,attr in enumerate([0,0x40,0x80,0xc0]) for v in [31,1,attr,16+i*24])
@@ -123,6 +131,34 @@ def main():
                 run(name+'-replay',rom,pack,48,['--align',align,'--load-state',state])
                 assert (out/(name+'-save.png')).read_bytes()==(out/(name+'-replay.png')).read_bytes()
                 assert (out/(name+'-save.hash')).read_text().splitlines()[24:]==(out/(name+'-replay.hash')).read_text().splitlines()
+            if not sprite16:
+                # A layer that scrolls with the picture is drawn at its own image row
+                # plus the scroll its line started with, on both sides of a split.
+                # The columns may change alone: the rows below must not move.
+                layer=out/'layer-pack';layer.mkdir(exist_ok=True)
+                png_write(layer/'ramp.png',800,900,lambda x,y:(x//2&255,y//2&255,(x//2>>8)<<4|y//2>>8,255))
+                (layer/'hires.txt').write_text('<ver>106\n<scale>2\n<background>ramp.png,1,1,1,30,0,0\n')
+                for kind,split,below in (('columns',(5,77,3),(77,3)),('rows',(6,0x02,0x83),(24+5,160))):
+                    splitrom=out/f'{tag}-{kind}.nes';splitrom.write_bytes(fixture(ram,False,args.native_picture,split))
+                    for align in range(4):
+                        name=f'{tag}-{kind}-a{align}';state=out/(name+'.cycstate')
+                        w,h,rows=run(name,splitrom,layer,extra=['--align',align])
+                        for y,(sx,sy) in ((0,(5,3)),(50,(5,3)),(150,below),(239,below)):
+                            for x in (0,99,255):
+                                actual=rows[y*2][x*6:x*6+3];ix,iy=x+sx,y+sy
+                                assert actual==bytes([ix&255,iy&255,(ix>>8)<<4|iy>>8]),(name,x,y,list(actual),(ix,iy),'layer scroll')
+                        run(name+'-save',splitrom,layer,24,['--align',align,'--save-state',f'20:{state}'])
+                        run(name+'-replay',splitrom,layer,24,['--align',align,'--load-state',state])
+                        assert (out/(name+'-save.png')).read_bytes()==(out/(name+'-replay.png')).read_bytes()
+                # The background goes off: a CHR RAM pack still sees the tile last drawn.
+                held=out/'held-pack';held.mkdir(exist_ok=True);png_write(held/'red.png',512,480,lambda x,y:(255,0,0,255))
+                key=PATTERNS[0].hex().upper() if ram else '200'  # bank 1 while it is on
+                (held/'hires.txt').write_text(f'<ver>106\n<scale>2\n<condition>room,tileAtPosition,100,150,{key},0F010203\n[room]<background>red.png,1,0,0,30\n')
+                offrom=out/f'{tag}-off.nes';offrom.write_bytes(fixture(ram,False,args.native_picture,'off'))
+                for frame,on in ((44,ram),(60,True)):
+                    _,_,rows=run(f'{tag}-off{frame}',offrom,held,frame)
+                    assert (rows[300][600:603]==bytes([255,0,0]))==on,(tag,frame,list(rows[300][600:603]),'held tile')
+                print(tag,'four alignments: layers follow column and row splits',flush=True)
             print(tag,'four alignments: fallback, tile offsets, banks, sprite flips and replay passed',flush=True)
 
 

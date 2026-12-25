@@ -15,6 +15,7 @@ typedef struct HdOwnedJobFrame {
     HdJobPack *pack;
     HdJobPixel *pixels;
     HdJobBackground *backgrounds;
+    HdJobOffset *offsets;          /* 240 for each possible background */
     HdJobSprite *sprites;
     size_t pixel_capacity, background_capacity, sprite_capacity;
     struct HdOwnedJobFrame *next;
@@ -51,6 +52,7 @@ static void hd_jobs_unload(void)
         HdOwnedJobFrame *next = s_job_free->next;
         free(s_job_free->pixels);
         free(s_job_free->backgrounds);
+        free(s_job_free->offsets);
         free(s_job_free->sprites);
         free(s_job_free);
         s_job_free = next;
@@ -122,7 +124,7 @@ void hdpack_jobs_release(const HdJobFrame *frame)
     if (s_job_free_count < 2) {
         owned->next = s_job_free; s_job_free = owned; ++s_job_free_count;
     } else {
-        free(owned->pixels); free(owned->backgrounds); free(owned->sprites); free(owned);
+        free(owned->pixels); free(owned->backgrounds); free(owned->offsets); free(owned->sprites); free(owned);
     }
 }
 
@@ -142,7 +144,11 @@ static HdOwnedJobFrame *job_frame_allocate(size_t pixels, size_t backgrounds)
         HdJobBackground *next = (HdJobBackground *)realloc(owned->backgrounds,
                                                          backgrounds * sizeof(*next));
         if (!next) goto fail;
-        owned->backgrounds = next; owned->background_capacity = backgrounds;
+        owned->backgrounds = next;
+        HdJobOffset *offsets = (HdJobOffset *)realloc(owned->offsets,
+                                                    backgrounds * 240 * sizeof(*offsets));
+        if (!offsets) goto fail;
+        owned->offsets = offsets; owned->background_capacity = backgrounds;
     }
     memset(&owned->frame, 0, sizeof(owned->frame));
     return owned;
@@ -212,9 +218,8 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
         s_opt_hide_orig = getenv("NESRECOMP_HDPACK_HIDE_ORIGINALS") ? 1 : 0;
     HdJobPack *pack = job_pack_get();
     if (!pack) return NULL;
-    if ((size_t)s_bg_count > SIZE_MAX / sizeof(HdJobBackground)) return NULL;
     HdOwnedJobFrame *owned = job_frame_allocate((size_t)native_w * 240,
-                                               (size_t)s_bg_count);
+        (size_t)(s_bg_count < HD_PRIORITIES ? s_bg_count : HD_PRIORITIES));
     if (!owned) return NULL;
     owned->pack = pack; ++pack->refs;
     HdJobFrame *f = &owned->frame;
@@ -229,17 +234,18 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
         HdBg *b = s_actbg[i];
         if (!b->img || b->img->job_image == HD_JOB_NO_IMAGE ||
             b->img->job_image >= pack->count) goto fail;
-        int64_t ox = (int64_t)b->left + b->offx, oy = (int64_t)b->top + b->offy;
-        if (ox < INT32_MIN || ox > INT32_MAX || oy < INT32_MIN || oy > INT32_MAX)
-            goto fail;
-        int first_y = i < s_band_mid ? s_hud_rows : 0;
-        /* Omit entirely invisible source rectangles at native/job granularity. */
-        if (ox * s_scale >= b->img->w || (ox + native_w) * s_scale <= 0 ||
-            (oy + first_y) * s_scale >= b->img->h || (oy + 240) * s_scale <= 0)
-            continue;
+        /* Omit layers no row of which shows anything. */
+        int visible = 0;
+        for (int y = i < s_band_mid ? s_hud_rows : 0; y < 240 && !visible; ++y) {
+            const int64_t ox = b->rows[y].x, oy = b->rows[y].y;
+            visible = ox * s_scale < b->img->w && ox + native_w > 0 &&
+                      (oy + y) * s_scale < b->img->h && oy + y >= 0;
+        }
+        if (!visible) continue;
+        HdJobOffset *rows = owned->offsets + (size_t)f->background_count * 240;
+        memcpy(rows, b->rows, 240 * sizeof(*rows));
         HdJobBackground *out = &owned->backgrounds[f->background_count++];
-        out->image = b->img->job_image;
-        out->offset_x = (int32_t)ox; out->offset_y = (int32_t)oy;
+        out->image = b->img->job_image; out->row_offsets = rows;
         out->brightness = job_brightness(b->brightness); out->blend = (uint32_t)b->blend;
         if (i < s_band_behind) ++f->behind_end;
         if (i < s_band_mid) ++f->under_end;
@@ -343,19 +349,16 @@ static int job_background_rows(const HdJobFrame *f, const HdJobBackground *b,
 {
     if (b->image >= f->image_count) return -1;
     const HdJobImage *im = &f->images[b->image];
-    if (!im->pixels || !im->width || !im->height || b->brightness > 65025 || b->blend > 2)
-        return -1;
-    int64_t ox = (int64_t)b->offset_x * scale, oy = (int64_t)b->offset_y * scale;
-    int64_t left = ox < 0 ? -ox : 0;
-    int64_t right = ((int64_t)im->width * scale + f->source_scale - 1) / f->source_scale - ox;
-    int64_t top = (int64_t)first_y * scale;
-    if (top < -oy) top = -oy;
-    int64_t bottom = ((int64_t)im->height * scale + f->source_scale - 1) / f->source_scale - oy;
-    int64_t width = (int64_t)f->width * scale, height = (int64_t)f->height * scale;
-    if (right > width) right = width;
-    if (bottom > height) bottom = height;
-    if (left >= right || top >= bottom) return 0;
-    for (int64_t y = top; y < bottom; ++y) {
+    if (!im->pixels || !im->width || !im->height || b->brightness > 65025 || b->blend > 2 ||
+        !b->row_offsets) return -1;
+    const int64_t width = (int64_t)f->width * scale, height = (int64_t)f->height * scale;
+    const int64_t image_w = ((int64_t)im->width * scale + f->source_scale - 1) / f->source_scale;
+    const int64_t image_h = ((int64_t)im->height * scale + f->source_scale - 1) / f->source_scale;
+    for (int64_t y = (int64_t)first_y * scale; y < height; ++y) {
+        const HdJobOffset at = b->row_offsets[y / scale];
+        const int64_t ox = (int64_t)at.x * scale, oy = (int64_t)at.y * scale;
+        const int64_t left = ox < 0 ? -ox : 0, right = image_w - ox < width ? image_w - ox : width;
+        if (left >= right || y + oy < 0 || y + oy >= image_h) continue;
         size_t sy = (size_t)((y + oy) * f->source_scale / scale);
         uint32_t *dst = out + (size_t)y * pitch + (size_t)left;
         for (int64_t x = left; x < right; ++x) {

@@ -96,6 +96,9 @@ static inline void capture_line(int sl)
     l->ctrl = (uint8_t)(ppu.sprite_table << 3 | ppu.bg_table << 4 | ppu.sprite16 << 5);
     l->mask = (uint8_t)(ppu.greyscale | ppu.show_bg8 << 1 | ppu.show_spr8 << 2 | ppu.show_bg << 3 | ppu.show_spr << 4 |
                         ppu.emphasis << 5);
+#ifdef NESRECOMP_CYCLE_HDPACK
+    cyc_hdpack_line((unsigned)sl);
+#endif
 }
 
 /* Dots an open-bus bit of the PPU's CPU-side data bus holds a 1. */

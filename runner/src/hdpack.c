@@ -27,12 +27,10 @@
 #include "cyc_render.h"
 #include "hw_internal.h"
 #define g_ram hw.ram
-#define g_ppuctrl (cyc_frame_lines()[239].ctrl)
 #define g_frame_count cyc_ring_frame
 #else
 extern uint8_t  g_ram[0x0800];
 extern uint64_t g_frame_count;
-extern uint8_t  g_ppuscroll_x, g_ppuscroll_y, g_ppuctrl;
 #endif
 
 /* ── Tile key + entry ─────────────────────────────────────────────────────── */
@@ -165,7 +163,7 @@ typedef struct HdBg {
     int       blend;         /* 0 alpha, 1 add, 2 subtract */
     HdCond  **conds; int *neg; int ncond;  /* ANDed conditions; neg[i]=='!'  */
     int       active;        /* recomputed per frame */
-    int       offx, offy;    /* scrolling offset computed once per frame */
+    const HdJobOffset *rows; /* while active: left/top plus the scroll of each native row */
 } HdBg;
 
 static HdBg     *s_bgs = NULL; static int s_bg_count = 0, s_bg_cap = 0;
@@ -178,6 +176,9 @@ static HdBg    **s_actbg = NULL;        /* active this frame (ascending priority
  * front sprites (20-29), [fg,nact) on top (30-39). */
 static int       s_nact = 0, s_band_behind = 0, s_band_mid = 0, s_band_fg = 0;
 static int       s_hud_rows = 0;        /* top native rows masked by an opaque HUD overlay */
+enum { HD_PRIORITIES = 40 };            /* one active layer each */
+static HdJobOffset s_layer_rows[HD_PRIORITIES][240];
+static HdJobOffset s_line_scroll[240];
 
 static int hd_jobs_owns_assets(void);
 static void hd_jobs_unload(void);
@@ -668,7 +669,7 @@ static void process_background(const char *cond_str, char *rest) {
         else if (!strcmp(tok[7], "Subtract")) b->blend = 2;
     }
     if (b->priority < 0)  b->priority = 0;
-    if (b->priority > 39) b->priority = 39;
+    if (b->priority >= HD_PRIORITIES) b->priority = HD_PRIORITIES - 1;
 
     /* A layer belongs to the frame, not to a pixel: conditions about the current
      * tile or position do not apply to it and Mesen leaves them out. */
@@ -747,6 +748,7 @@ int hdpack_active(void) { return s_active; }
 int hdpack_scale(void)  { return s_active ? s_scale : 1; }
 HdPixel *hdpack_pixels(void) { return s_active ? s_pixels : NULL; }
 HdSprite *hdpack_sprites(void) { return s_active ? s_sprites : NULL; }
+HdJobOffset *hdpack_line_scroll(void) { return s_line_scroll; }
 int hdpack_recording(void)   { return s_active; }
 
 void hdpack_frame_begin(void) {
@@ -1103,7 +1105,10 @@ static int tile_matches(const HdCond *c, int off, int sprite) {
         }
         return 0;
     }
-    if (!p->bg_has) return 0;
+    /* With the background off, a CHR RAM pack still sees the tile last drawn
+     * here (Mesen keeps its bytes and forgets a CHR ROM tile's number). A room
+     * change that blanks the screen holds its layers this way. */
+    if (!p->bg_has && (!s_is_chr_ram || !p->bg_t16)) return 0;
     uint32_t pal = ((uint32_t)p->bg_p1 << 16) | ((uint32_t)p->bg_p2 << 8) | p->bg_p3;
     if (s_version >= 100) pal |= (uint32_t)p->bg_p0 << 24;
     return key_matches(c, p->bg_t16, p->bg_index, pal);
@@ -1159,19 +1164,27 @@ static int cond_eval(HdCond *c, int x, int y, const HdMatch *cur) {
 
 /* ── Background activation (once per frame) + compositing ──────────────────── */
 
+/* Far beyond every image, and safe to scale: such a row shows nothing. */
+static int32_t layer_offset(int origin, int scroll, float ratio) {
+    const double at = (double)origin + (double)(int64_t)((float)scroll * ratio), limit = 1 << 24;
+    return (int32_t)(at < -limit ? -limit : at > limit ? limit : at);
+}
+
+/* Layers follow the scroll register as each line starts, like Mesen: a line
+ * after a split has its own scroll, whether the game rewrote the row (vertical
+ * room changes) or only the column (horizontal ones). */
+static void scroll_layer(HdBg *b, HdJobOffset *rows) {
+    for (int y = 0; y < 240; y++) {
+        rows[y].x = layer_offset(b->left, s_line_scroll[y].x, b->hscroll);
+        rows[y].y = layer_offset(b->top, s_line_scroll[y].y, b->vscroll);
+    }
+    b->rows = rows;
+}
+
 static void eval_backgrounds_for_frame(void) {
     s_nact = 0;
     s_band_behind = s_band_mid = s_band_fg = s_hud_rows = 0;
     if (!s_actbg) return;
-#ifdef NESRECOMP_CYCLE_HDPACK
-    /* Recorded coordinates already include their nametable page. Line ctrl
-     * records pattern/sprite selection, not the original $2000 page. */
-    const int scrollx = cyc_render_line_scroll_x(239);
-    const int scrolly = cyc_render_line_scroll_y(0);
-#else
-    const int scrollx = g_ppuscroll_x + ((g_ppuctrl & 0x01) ? 256 : 0);
-    const int scrolly = g_ppuscroll_y + ((g_ppuctrl & 0x02) ? 240 : 0);
-#endif
     int selected_priority = -1;
     for (int i = 0; i < s_bg_count; i++) {
         HdBg *b = s_bg_sorted[i];
@@ -1184,8 +1197,7 @@ static void eval_backgrounds_for_frame(void) {
             if (!v) { act = 0; break; }
         }
         if (act) {
-            b->offx = (int)(scrollx * b->hscroll);
-            b->offy = (int)(scrolly * b->vscroll);
+            scroll_layer(b, s_layer_rows[s_nact]);
             s_actbg[s_nact++] = b;   /* preserves priority order */
             selected_priority = b->priority;
         }
@@ -1203,39 +1215,23 @@ static void eval_backgrounds_for_frame(void) {
      * contiguous span of rows the overlay fully spans, so the compositor can skip
      * the room backgrounds there and let those holes fall back to the backdrop. */
     s_hud_rows = 0;
-#ifdef NESRECOMP_CYCLE_HDPACK
-    int content_row = 0;
-#endif
     for (int i = s_band_fg; i < s_nact; i++) {
         HdBg *b = s_actbg[i];
-        int offy = b->offy;
         int rows = 0;
         for (int sy = 0; sy < 240; sy++) {
-            int py = (b->top + sy + offy) * s_scale;
+            int py = (sy + b->rows[sy].y) * s_scale;
             if (py < 0 || py >= b->img->h) break;
             const uint32_t *row = b->img->px + (long)py * b->img->w;
             int opaque = 0;
             for (int sx = 0; sx < s_native_w; sx++) {
-                int px = (b->left + sx) * s_scale;
+                int px = (sx + b->rows[sy].x) * s_scale;
                 if (px >= 0 && px < b->img->w && (row[px] >> 24) == 0xFF) { opaque = 1; break; }
             }
             if (!opaque) break;
             rows = sy + 1;
         }
         if (rows > s_hud_rows && rows < 120) s_hud_rows = rows;  /* top strip only, not a full-screen overlay */
-#ifdef NESRECOMP_CYCLE_HDPACK
-        if (b->vscroll == 0 && rows > content_row && rows < 120) content_row = rows;
-#endif
     }
-#ifdef NESRECOMP_CYCLE_HDPACK
-    if (content_row) {
-        /* A fixed top HUD replaces line zero's scroll. Authored room crops
-         * start at the first content line, retaining that line's actual Y. */
-        const int room_y = cyc_render_line_scroll_y(content_row);
-        for (int i = 0; i < s_nact; i++)
-            s_actbg[i]->offy = (int)(room_y * s_actbg[i]->vscroll);
-    }
-#endif
 }
 
 static uint32_t sat_add(uint32_t u, uint32_t s) {
@@ -1250,15 +1246,15 @@ static uint32_t sat_sub(uint32_t u, uint32_t s) {
 }
 /* Composite one background's scale*scale contribution at native pixel (sx,sy). */
 static void blend_bg_block(uint32_t *dst, int hd_w, const HdBg *b, int sx, int sy, int s) {
-    int offx = b->offx, offy = b->offy;
+    const HdJobOffset at = b->rows[sy];
     const HdBgImg *im = b->img;
     for (int dy = 0; dy < s; dy++) {
-        int py = (b->top + sy + offy) * s + dy;
+        int py = (sy + at.y) * s + dy;
         if (py < 0 || py >= im->h) continue;
         const uint32_t *row = im->px + (long)py * im->w;
         uint32_t *out = dst + (long)dy * hd_w;
         for (int dx = 0; dx < s; dx++) {
-            int px = (b->left + sx + offx) * s + dx;
+            int px = (sx + at.x) * s + dx;
             if (px < 0 || px >= im->w) continue;
             uint32_t v = row[px];
             if (b->brightness != 255) v = adjust_brightness(v, b->brightness);

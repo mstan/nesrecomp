@@ -17,6 +17,8 @@ void cyc_hdpack_sprite_rows_begin(void);
 void cyc_hdpack_sprite_row(unsigned slot,uint16_t address,uint8_t lo,uint8_t hi,unsigned attr,unsigned x);
 void cyc_hdpack_sprite_shift(unsigned slot);
 void cyc_hdpack_clock(void);
+/* Visible line y begins (dot 1): the scroll its background layers follow. */
+void cyc_hdpack_line(unsigned y);
 /* The pixel at ppu.scanline/ppu.dot: its background tile and every sprite whose
  * cell covers it. The row form reads the composed row; sprites is false where
  * the PPU shows none. */

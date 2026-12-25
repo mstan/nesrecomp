@@ -125,13 +125,17 @@ void cyc_hdpack_clock(void) {
     if(!hdpack_recording())return;
     pipeline.color[3]=pipeline.color[2];pipeline.color[2]=pipeline.color[1];pipeline.color[1]=pipeline.color[0];
 }
+void cyc_hdpack_line(unsigned y) {
+    if(!hdpack_recording())return;
+    pipeline.line_scroll[y].t=ppu.t;pipeline.line_scroll[y].fine_x=ppu.fine_x;
+}
 static HdRecordedPixel *pixel(unsigned bg_color,unsigned bg_palette) {
     HdRecordedPixel *p=&pipeline.color[0];memset(p,0,sizeof(*p));
-    p->bg_index=-1;p->bg_pal[0]=ppu.palette[0];
+    p->bg_index=-1;p->backdrop=ppu.palette[0];
     const HdFetchedTile *bg=&pipeline.bg[15-ppu.fine_x];
     if(ppu.show_bg && (ppu.dot>8 || ppu.show_bg8) && bg->valid) {
         p->bg_valid=1;p->bg_index=bg->index;memcpy(p->bg_tile,bg->bytes,16);
-        p->bg_x=bg->x;p->bg_y=bg->row;p->bg_color=(uint8_t)bg_color;
+        p->bg_x=bg->x;p->bg_y=bg->row;p->bg_color=(uint8_t)bg_color;p->bg_pal[0]=ppu.palette[0];
         for(unsigned j=1;j<4;j++)p->bg_pal[j]=ppu.palette[bg_palette*4+j];
     }
     return p;
@@ -169,11 +173,12 @@ void cyc_hdpack_row_pixel(unsigned bg_color,unsigned bg_palette,bool sprites) {
 }
 void cyc_hdpack_blank(uint8_t backdrop) {
     if(!hdpack_recording())return;
-    memset(&pipeline.color[0],0,sizeof pipeline.color[0]);pipeline.color[0].bg_pal[0]=backdrop;
+    memset(&pipeline.color[0],0,sizeof pipeline.color[0]);pipeline.color[0].bg_index=-1;pipeline.color[0].backdrop=backdrop;
 }
 void cyc_hdpack_output(int x,int y) {
     if(!hdpack_recording())return;
-    HdRecordedPixel *p=&recorded[y*256+x];*p=pipeline.color[3];
+    HdRecordedPixel *p=&recorded[y*256+x],drawn=*p;*p=pipeline.color[3];
+    if(!p->bg_valid){memcpy(p->bg_tile,drawn.bg_tile,16);memcpy(p->bg_pal,drawn.bg_pal,4);}
     unsigned emphasis=ppu.emphasis;
     if(hw_pal())emphasis=(emphasis&4)|((emphasis&1)<<1)|((emphasis&2)>>1);
     p->mask=(uint8_t)(ppu.greyscale|(emphasis<<5));
@@ -186,6 +191,12 @@ static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
     HdPixel *pixels=hdpack_pixels();HdSprite *sprites=hdpack_sprites();
     uint32_t used=0;
+    HdJobOffset *scroll=hdpack_line_scroll();
+    for(unsigned y=0;y<240;y++) {
+        unsigned t=pipeline.line_scroll[y].t;
+        scroll[y].x=(int32_t)((t&0x400)>>2|(t&0x1f)<<3|pipeline.line_scroll[y].fine_x);
+        scroll[y].y=(int32_t)(((t&0x3e0)>>2|t>>12)+(t&0x800?240:0));
+    }
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
     const NESModHdPack *pack=nes_mod_hd_pack();
     const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
@@ -202,8 +213,8 @@ static void prepare_pixels(void) {
             if(art)p->bg_t16=art;
         }
 #endif
-        p->backdrop=color(r->bg_pal[0],r->mask);
-        p->bg_argb=color(r->bg_pal[r->bg_color],r->mask);
+        p->backdrop=color(r->backdrop,r->mask);
+        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop,r->mask);
         p->sp_first=used;
         for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
             const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&7];

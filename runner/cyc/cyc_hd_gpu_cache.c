@@ -122,14 +122,19 @@ static bool mark_frame(HdGpuPageCache *cache, const HdJobFrame *frame)
     clear_needed(cache);
     for (uint32_t i = 0; i < frame->background_count; ++i) {
         const HdJobBackground *b = &frame->backgrounds[i];
-        if (b->image >= cache->image_count || b->brightness > 65025 || b->blend > 2)
-            return false;
-        uint32_t top = i < frame->under_end ? frame->hud_rows : 0;
-        int64_t x0 = (int64_t)b->offset_x * frame->source_scale;
-        int64_t y0 = ((int64_t)top + b->offset_y) * frame->source_scale;
-        int64_t x1 = ((int64_t)frame->width + b->offset_x) * frame->source_scale;
-        int64_t y1 = ((int64_t)frame->height + b->offset_y) * frame->source_scale;
-        if (!need_rect(cache, b->image, x0, y0, x1, y1)) return false;
+        if (b->image >= cache->image_count || b->brightness > 65025 || b->blend > 2 ||
+            !b->row_offsets) return false;
+        /* One rectangle for each run of rows that scroll together. */
+        uint32_t end;
+        for (uint32_t top = i < frame->under_end ? frame->hud_rows : 0; top < frame->height; top = end) {
+            const HdJobOffset at = b->row_offsets[top];
+            for (end = top + 1; end < frame->height && b->row_offsets[end].x == at.x &&
+                 b->row_offsets[end].y == at.y; ++end) {}
+            if (!need_rect(cache, b->image, (int64_t)at.x * frame->source_scale,
+                           ((int64_t)top + at.y) * frame->source_scale,
+                           ((int64_t)frame->width + at.x) * frame->source_scale,
+                           ((int64_t)end + at.y) * frame->source_scale)) return false;
+        }
     }
     size_t pixels = (size_t)frame->width * frame->height;
     for (size_t i = 0; i < pixels; ++i) {

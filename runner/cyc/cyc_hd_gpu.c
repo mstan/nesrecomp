@@ -139,12 +139,14 @@ static void image(CycHdGpu *s,unsigned unit,GLint format,unsigned w,unsigned h,G
 }
 static bool frame_valid(CycHdGpu *s,const HdJobFrame *f,uint64_t *asset_bytes) {
     if(!f || !f->pixels || (!f->images && f->image_count) || !f->width || f->width>1280 || f->height!=240 ||
-        !f->source_scale || f->source_scale>64 || f->width*2>s->max_texture ||
+        !f->source_scale || f->source_scale>64 || f->width*2>s->max_texture || f->height+1>s->max_texture ||
         f->behind_end>f->under_end || f->under_end>f->mid_end || f->mid_end>f->background_count || f->background_count>s->max_texture ||
         (f->background_count && !f->backgrounds) ||
         f->sprite_count>s->max_buffer || (f->sprite_count && !f->sprites))return false;
     for(unsigned i=0;i<f->background_count;++i){const HdJobBackground *bg=&f->backgrounds[i];
-        if(bg->offset_x<-(1<<20) || bg->offset_x>(1<<20) || bg->offset_y<-(1<<20) || bg->offset_y>(1<<20))return false;
+        if(!bg->row_offsets)return false;
+        for(unsigned y=0;y<f->height;++y){const HdJobOffset at=bg->row_offsets[y];
+            if(at.x<-(1<<25) || at.x>(1<<25) || at.y<-(1<<25) || at.y>(1<<25))return false;}
     }
     if(!cyc_hd_gpu_cache_prepare(&s->cache,f,s->cache_slots,s->max_buffer))return false;
     *asset_bytes=(uint64_t)s->cache_slots*HD_GPU_PAGE_SIZE*HD_GPU_PAGE_SIZE*4+
@@ -263,7 +265,7 @@ SDL_Texture *cyc_hd_gpu_render(CycHdGpu *s,const HdJobFrame *f,unsigned requeste
     if(requested>64)requested=64;
     /* Reserve a second source generation for driver-managed buffer replacement.
      * A target replacement releases its old storage before requesting the new. */
-    uint64_t fixed=2*asset_bytes+(uint64_t)f->width*f->height*sizeof(HdJobPixel)+(uint64_t)(f->background_count?f->background_count:1)*32+
+    uint64_t fixed=2*asset_bytes+(uint64_t)f->width*f->height*sizeof(HdJobPixel)+(uint64_t)(f->background_count?f->background_count:1)*(f->height+1)*16+
         2*(uint64_t)f->sprite_count*sizeof(HdJobSprite);
     unsigned scale=requested;
     while(scale && ((uint64_t)f->width*scale>s->max_texture || (uint64_t)f->height*scale>s->max_texture ||
@@ -304,15 +306,19 @@ SDL_Texture *cyc_hd_gpu_render(CycHdGpu *s,const HdJobFrame *f,unsigned requeste
         if(s->plane_w!=f->width || s->plane_h!=f->height){
             image(s,0,GL_RGBA32UI,f->width*2,f->height,GL_UNSIGNED_INT,f->pixels);s->plane_w=f->width;s->plane_h=f->height;
         }else{texture(s,0,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,(GLsizei)(f->width*2),(GLsizei)f->height,GL_RGBA_INTEGER,GL_UNSIGNED_INT,f->pixels);}
-        unsigned count=f->background_count?f->background_count:1;int32_t *rows=(int32_t *)calloc((size_t)count*8,sizeof(int32_t));
+        /* A layer is one texture row: its image, brightness and blend, then
+         * the offset of each native row. */
+        unsigned count=f->background_count?f->background_count:1,across=f->height+1;
+        int32_t *rows=(int32_t *)calloc((size_t)count*across*4,sizeof(int32_t));
         if(!rows)good=false;
         else{
             for(unsigned i=0;i<f->background_count;++i){const HdJobBackground *b=&f->backgrounds[i];
-                rows[i*8]=(int32_t)b->image;rows[i*8+1]=b->offset_x;rows[i*8+2]=b->offset_y;
-                rows[i*8+3]=(int32_t)b->brightness;rows[i*8+4]=(int32_t)b->blend;}
-            if(s->bg_h!=count){image(s,3,GL_RGBA32I,2,count,GL_INT,rows);s->bg_h=count;}
-            else{texture(s,3,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,2,(GLsizei)count,GL_RGBA_INTEGER,GL_INT,rows);}
-            upload_bytes+=(uint64_t)count*32;free(rows);
+                int32_t *row=rows+(size_t)i*across*4;
+                row[0]=(int32_t)b->image;row[1]=(int32_t)b->brightness;row[2]=(int32_t)b->blend;
+                for(unsigned y=0;y<f->height;++y){row[(y+1)*4]=b->row_offsets[y].x;row[(y+1)*4+1]=b->row_offsets[y].y;}}
+            if(s->bg_h!=count){image(s,3,GL_RGBA32I,across,count,GL_INT,rows);s->bg_h=count;}
+            else{texture(s,3,GL_TEXTURE_2D);g->TexSubImage2D(GL_TEXTURE_2D,0,0,0,(GLsizei)across,(GLsizei)count,GL_RGBA_INTEGER,GL_INT,rows);}
+            upload_bytes+=(uint64_t)count*across*16;free(rows);
         }
         /* A fresh store every frame: the driver keeps the one still in use. */
         const HdJobSprite none={0};size_t sprite_bytes=(size_t)(f->sprite_count?f->sprite_count:1)*sizeof(none);

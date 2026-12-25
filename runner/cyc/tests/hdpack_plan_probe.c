@@ -22,7 +22,8 @@ static void check_page_cache(void)
     uint32_t source=0xff123456;
     HdJobImage images[3]={{&source,8,8,255},{&source,8,8,255},{&source,8,8,255}};
     HdJobPixel pixels[4]={{0}};HdJobSprite sprites[2]={{0}};
-    HdJobBackground bg={2,0,0,255,0};
+    HdJobOffset rows[2]={{0,0},{0,0}};
+    HdJobBackground bg={2,255,0,rows};
     HdJobFrame f={0};f.pack_generation=1;f.width=f.height=f.source_scale=1;
     f.image_count=3;f.images=images;f.pixels=pixels;f.backgrounds=&bg;f.sprites=sprites;f.sprite_count=2;
     pixels[0].flags=HD_JOB_IMAGE;pixels[0].bg_image=0;pixels[0].sp_front=1;
@@ -78,7 +79,7 @@ static void check_page_cache(void)
     memset(pixels,0,sizeof pixels);f.image_count=2;f.width=f.height=1;f.source_scale=64;
     sprites[0]=(HdJobSprite){1,2u<<8,0,HD_JOB_IMAGE|HD_JOB_HMIRROR|HD_JOB_VMIRROR};
     pixels[0].sp_front=1;
-    bg=(HdJobBackground){0,2,3,255,0};f.background_count=f.under_end=f.mid_end=1;
+    bg=(HdJobBackground){0,255,0,rows};rows[0]=(HdJobOffset){2,3};f.background_count=f.under_end=f.mid_end=1;
     ++f.pack_generation;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.page_count==72*24+16 && c.needed_count==2);
@@ -88,7 +89,7 @@ static void check_page_cache(void)
     assert(c.needed_count==2 && c.needed[72*24+7]);
     /* Signed clipping and the HUD exclusion affect only under-backgrounds. */
     memset(pixels,0,sizeof pixels);f.width=f.height=2;f.hud_rows=1;
-    bg.offset_x=bg.offset_y=-1;
+    rows[0]=rows[1]=(HdJobOffset){-1,-1};
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.needed_count==1 && c.needed[0]);
     f.hud_rows=2;
@@ -96,8 +97,13 @@ static void check_page_cache(void)
     f.under_end=0;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.needed_count==1 && c.needed[0]);
-    bg.offset_x=INT32_MAX;bg.offset_y=INT32_MIN;
+    /* Rows with their own scroll need their own pages, and no others. */
+    rows[0]=(HdJobOffset){2,0};rows[1]=(HdJobOffset){4,3};
+    assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
+    assert(c.needed_count==2 && c.needed[1] && c.needed[2*72+2]);
+    rows[0]=rows[1]=(HdJobOffset){INT32_MAX,INT32_MIN};
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000) && !c.needed_count);
+    bg.row_offsets=NULL;assert(!cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));bg.row_offsets=rows;
     cyc_hd_gpu_cache_destroy(&c);
 
     /* A source cell crossing a page corner needs four pages, not its whole
@@ -113,7 +119,7 @@ static void check_page_cache(void)
     cyc_hd_gpu_cache_destroy(&c);
 
     images[0]=(HdJobImage){&source,129,1,255};f.source_scale=1;f.width=2;f.height=1;
-    memset(pixels,0,sizeof pixels);bg=(HdJobBackground){0,127,0,255,0};
+    memset(pixels,0,sizeof pixels);bg=(HdJobBackground){0,255,0,rows};rows[0]=(HdJobOffset){127,0};
     f.background_count=f.under_end=f.mid_end=1;++f.pack_generation;
     assert(cyc_hd_gpu_cache_prepare(&c,&f,2,1000000));
     assert(c.page_count==2 && c.needed_count==2 && c.needed[0] && c.needed[1]);
@@ -126,7 +132,7 @@ static void check_page_cache(void)
 }
 #endif
 
-uint8_t g_ram[0x800], g_ppuscroll_x, g_ppuscroll_y, g_ppuctrl;
+uint8_t g_ram[0x800];
 uint64_t g_frame_count;
 unsigned char *stbi_load(const char *p,int *w,int *h,int *c,int n) {
     (void)p;(void)w;(void)h;(void)c;(void)n;return NULL;
@@ -270,7 +276,14 @@ int main(void) {
         uint32_t *out=malloc(n*4);assert(out);
         for(int q=0;q<12;q++) {
             g_frame_count=(unsigned)q/3;g_ram[0x20]=q%4;
-            g_ppuscroll_x=(uint8_t)(q*17);g_ppuscroll_y=(uint8_t)(q*31);g_ppuctrl=q&3;
+            /* One scroll, a split, a row split, and a new scroll on every line. */
+            for(int y=0;y<240;y++) {
+                HdJobOffset *at=&hdpack_line_scroll()[y];
+                at->x=q*17+(q&1?256:0);at->y=q*31+(q&2?240:0);
+                if(q%4==1 && y>=64)at->x=(at->x+40)%512;
+                if(q%4==2 && y>=64)at->y=(at->y+90)%480;
+                if(q%4==3){at->x=(at->x+y)%512;at->y=(at->y+y*3)%480;}
+            }
             s_disable_orig=q&1;s_opt_debug=q%5==0;s_opt_hide_orig=q%3==0;
             uint32_t used=0;
             for(int y=0;y<240;y++)for(int x=0;x<17;x++) {

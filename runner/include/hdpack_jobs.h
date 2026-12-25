@@ -40,10 +40,14 @@ typedef struct {
     uint32_t image, uv, color, flags;
 } HdJobSprite;
 
+typedef struct { int32_t x, y; } HdJobOffset;
+
 typedef struct {
     uint32_t image;
-    int32_t offset_x, offset_y; /* native position added before source sampling */
     uint32_t brightness, blend; /* premultiplied over=0, saturating add=1/sub=2 */
+    /* One per native row: added to a pixel's native position before source
+     * sampling. A split screen scrolls each part on its own. */
+    const HdJobOffset *row_offsets;
 } HdJobBackground;
 
 typedef struct {
