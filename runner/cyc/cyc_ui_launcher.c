@@ -223,8 +223,8 @@ static const char *stem_of(const char *path, char *out, size_t n)
     return out;
 }
 
-int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
-                    const char **rom_path, bool fds, const CycFdsBiosLookup *bios, const void *mods)
+static int start_launcher(CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
+                          const char **rom_path, bool fds, const CycFdsBiosLookup *bios, const void *mods, bool show)
 {
     static CycFdsBiosLookup bios_lookup;
     static const char *const BIOS_PATTERNS[] = { "*.rom", "*.bin", "*.*" };
@@ -270,9 +270,9 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     else stem_of(*rom_path ? *rom_path : "NES", name, sizeof(name));
     gi.name = name;
 #ifdef NES_HOST_HAS_RECOMP_UI
-    gi.netplay=nes_host_lobby_init(name,*rom_path);
+    gi.netplay=show ? nes_host_lobby_init(name,*rom_path) : NULL;
     gi.netplay_supported=gi.netplay!=NULL;
-    if(s_net_returned){nes_host_lobby_returned(&gi,s_net_error);s_net_returned=0;}
+    if(show && s_net_returned){nes_host_lobby_returned(&gi,s_net_error);s_net_returned=0;}
 #endif
     gi.region = NULL;                 /* the identity is the image's SHA-256, not a region */
     gi.num_players = CYC_GAME_PLAYERS;
@@ -407,6 +407,14 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     }
 #endif
 
+    if (!show) {
+#ifdef RECOMP_LAUNCHER_HAS_SKIP_WINDOW
+        recomp_launcher_skip_window(&io, &gi);
+#endif
+        SDL_free(base);
+        return 0;
+    }
+
     char title[300];
     snprintf(title, sizeof(title), "%s - Launcher", name);
 #ifdef RECOMP_LAUNCHER_HAS_PRESERVE_SDL
@@ -434,4 +442,16 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     if (act == RECOMP_LAUNCHER_RESULT_LAUNCH && out_rom[0]) *rom_path = out_rom;
     else if (*rom_path == out_rom) snprintf(out_rom, sizeof(out_rom), "%s", in_rom);
     return act == RECOMP_LAUNCHER_RESULT_LAUNCH ? 0 : act == RECOMP_LAUNCHER_RESULT_QUIT ? 1 : 2;
+}
+
+int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
+                    const char **rom_path, bool fds, const CycFdsBiosLookup *bios, const void *mods)
+{
+    return start_launcher(settings, settings_path, extras, rom_path, fds, bios, mods, true);
+}
+
+void cyc_ui_launcher_skipped(CycSettings *settings, const char *settings_path, const CycHostExtras *extras,
+                             const char **rom_path, bool fds, const void *mods)
+{
+    (void)start_launcher(settings, settings_path, extras, rom_path, fds, NULL, mods, false);
 }

@@ -269,7 +269,7 @@ int cyc_sdl_prelaunch(const char **rom_path, const char *cli_bios, NesFdsHleAsk 
         save_settings();
         if (r != 0) return r;
         s_fds = looks_fds(*rom_path);
-    }
+    } else cyc_ui_launcher_skipped(&s_set, s_set_path, s_extras, rom_path, s_fds, cyc_session_mods_provider());
 #else
     (void)cli_bios;
 #endif
