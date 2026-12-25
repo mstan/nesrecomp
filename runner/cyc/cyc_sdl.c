@@ -38,10 +38,8 @@
  * width cyc_video.h settles on. A width change (a new mode, or Fit following a
  * window resize) is applied after the present and before the next picture.
  *
- * Save states (cyc_state.h): the Save state / Load state shortcuts (F8 / F9)
- * and the menu's rows use one slot, <exe dir>/saves/<image stem>.cycstate
- * (FDS retains .state); TCP
- * save_state / load_state take any path.
+ * Save states (cyc_state.h): the save-state browser (F7), rewind (F8) and the
+ * menu's rows; TCP save_state / load_state take any path.
  */
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
@@ -2279,6 +2277,9 @@ int cyc_sdl_main(const char *title_in, int scale)
     SDL_RendererInfo renderer = {0}; SDL_GetRendererInfo(s_ren, &renderer);
     cyc_diagnostics_note("game window ready driver=%s renderer=%s flags=%u texture=%dx%d displays=%d",
         SDL_GetCurrentVideoDriver(), renderer.name ? renderer.name : "unknown", renderer.flags, w, h, SDL_GetNumVideoDisplays());
+    char clash[128];
+    if (s_extras && cyc_bindings_clash(&s_set.bind, s_extras->input_profile, clash, sizeof clash))
+        note("Shared key", clash);
     /* From here a width request waits for the frame boundary; Fit follows
      * the drawable from the first frame. */
     cyc_video_window_ready();

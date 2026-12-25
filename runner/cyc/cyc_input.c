@@ -40,6 +40,20 @@ void cyc_bindings_profile(CycBindings *b, const CycInputProfile *profile) {
         if (profile->shortcut_pad[i]) cyc_pad_parse(profile->shortcut_pad[i], &b->shortcut[i].pad);
 }
 
+bool cyc_bindings_clash(const CycBindings *b, const CycInputProfile *profile, char *out, size_t n) {
+    for (int p = 0; p < CYC_INPUT_PLAYERS; p++) for (int i = 0; i < CYC_GAME_BUTTONS; i++) {
+        const int key = b->game_button[p][i].key;
+        for (int s = 0; key && s < CYC_SC_COUNT; s++) {
+            if (b->shortcut[s].key != key || b->shortcut_off & (1u << s)) continue;
+            char name[32]; cyc_key_text(key, name, sizeof name);
+            snprintf(out, n, "%s is %s, not %s", name, cyc_shortcut_label(s),
+                     profile && profile->game_label[i] ? profile->game_label[i] : cyc_game_button_label(i));
+            return true;
+        }
+    }
+    return false;
+}
+
 void cyc_bindings_default(CycBindings *b)
 {
     memset(b, 0, sizeof(*b));
@@ -324,7 +338,9 @@ void cyc_input_eval(const CycBindings *b, const CycInputFrame *f, CycInputState 
         out->buttons[p] = bits;
         for (int i = 0; i < CYC_GAME_BUTTONS; i++) {
             const CycBinding *pb = &b->game_button[p][i];
-            bool on = b->source[p] == 1 && key_down(f, pb->key) && !key_taken[pb->key];
+            /* A key bound to an action works like a shortcut's, also for a
+             * player whose NES buttons come from a controller. */
+            bool on = key_down(f, pb->key) && !key_taken[pb->key];
             if (!on && b->source[p] != 0 && pad >= 0 && pb->pad) {
                 uint32_t m;
                 on = pad_down(&devices[pad], pb->pad, threshold, &m) && !(m & pad_taken[pad]) &&
