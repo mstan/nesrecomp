@@ -62,6 +62,12 @@ struct Option {
     int64_t max_value = 1;
     int64_t step = 1;
     std::vector<Choice> choices;
+    /* For an option added to an existing feature: the value a profile saved
+     * before it existed takes when another option of the feature was saved as
+     * migrate_when_value. Any other profile takes the default. */
+    std::string migrate_when_option;
+    std::string migrate_when_value;
+    std::string migrate_value;
 };
 
 /*
@@ -777,7 +783,11 @@ bool read_manifest(const fs::path& path, Package& out, std::string* error) {
                     parsed = parse_int(value, option->max_value);
                 } else if (key == "step") {
                     parsed = parse_int(value, option->step);
-                } else known = false;
+                }
+                else if (key == "migrate_when_option") parsed = string_field(option->migrate_when_option);
+                else if (key == "migrate_when_value") parsed = string_field(option->migrate_when_value);
+                else if (key == "migrate_value") parsed = string_field(option->migrate_value);
+                else known = false;
                 break;
             case Section::Choice:
                 option = out.options.empty() ? nullptr : &out.options.back();
@@ -962,6 +972,17 @@ bool read_manifest(const fs::path& path, Package& out, std::string* error) {
             return false;
         }
     }
+    for (const Option& item : out.options) {
+        if (item.migrate_when_option.empty() && item.migrate_when_value.empty() && item.migrate_value.empty())
+            continue;
+        const Option* source = find_option(out, item.feature_id, item.migrate_when_option);
+        if (!source || source == &item ||
+            !validate_option_value(*source, item.migrate_when_value, nullptr) ||
+            !validate_option_value(item, item.migrate_value, nullptr)) {
+            set_error(error, "option '" + item.id + "' has an invalid migration");
+            return false;
+        }
+    }
     /*
      * Plugin conditions are resolved against declared options at load time,
      * not at activation, so a typo in when_option/when_value surfaces as a
@@ -1136,6 +1157,16 @@ void migrate_feature_selections(Runtime& runtime) {
                 if (value != previous.values.end() && validate_option_value(option, value->second, nullptr))
                     next.values[option.id] = value->second;
             }
+        }
+        /* The settled value is stored either way, so a later change of the
+         * other option never looks like an older profile. */
+        for (const Option& option : package->options) {
+            if (option.migrate_when_option.empty()) continue;
+            auto& values = package_selection(runtime, *package).features[option.feature_id].values;
+            if (values.count(option.id)) continue;
+            const auto saved = values.find(option.migrate_when_option);
+            values[option.id] = saved != values.end() && saved->second == option.migrate_when_value
+                ? option.migrate_value : option.default_value;
         }
     }
 }
