@@ -55,6 +55,8 @@ typedef struct {
 
     /* Sprites: sp_count entries (<= HD_PIXEL_SPRITES) of hdpack_sprites(). */
     uint8_t        sp_count;
+    uint8_t        tint;            /* HD_TINT_*: applied to the finished picture, so the
+                                     * colors above are the plain ones */
     uint32_t       sp_first;
 } HdPixel;
 
@@ -75,6 +77,25 @@ void hdpack_unload(void);
  * side channel to native_w x 240. Returns 0 on success, <0 if the pack had
  * to be unloaded because the allocation failed. No-op when inactive. */
 int  hdpack_resize(int native_w);
+
+/* A pack made for a patched game may check a tile where only that game shows it.
+ * `map` moves the position of each tileAtPosition condition of the loaded pack. */
+void hdpack_map_tile_positions(void (*map)(int *x, int *y));
+
+/* Rules know one screen; while a game scrolls from one room to the next, two are
+ * in view. For the background tiles of the next picture from line first_row
+ * down, conditions on CPU `address` (where the game keeps its room) read room()
+ * for the tile's own pixel, and a tileNearby place outside those lines, or past
+ * a side of the screen, shows what outside() stores in *tile. outside() returns
+ * 0 where it knows nothing: the place counts as without a room change. Layers
+ * and sprites are unaffected. NULL ends it. */
+typedef struct HdRoomChange {
+    int first_row;
+    uint32_t address;
+    uint8_t (*room)(int x, int y);
+    int (*outside)(int x, int y, int place_x, int place_y, HdPixel *tile);
+} HdRoomChange;
+void hdpack_room_change(const HdRoomChange *change);
 
 int  hdpack_active(void);    /* 1 if a pack is loaded */
 extern int hdpack_loaded;    /* the same; the recorder asks for every dot */

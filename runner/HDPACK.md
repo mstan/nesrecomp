@@ -24,7 +24,9 @@ records preserve its picture and fetch pipeline; validated loads require the
 same HD enablement, scale and package asset/patch fingerprint. Rendering is
 cached while paused and invalidated on state load; background layers scroll
 per line, from the PPU's scroll register (`t` and fine X) as each line starts,
-so a split screen scrolls each part on its own. While the background is off,
+so a split screen scrolls each part on its own.
+Greyscale and color emphasis act on the composed picture, art and layers included,
+with Mesen's arithmetic. While the background is off,
 the tile conditions of a CHR RAM pack see the tile last drawn at a pixel.
 `tools/cyc/test_cyc_hdpack.py` checks CHR RAM and banked CHR ROM, scrolling,
 sprite flips and priority, native fallback pixels and fresh-process
@@ -179,8 +181,14 @@ rarest condition: a frame evaluates each such condition once, and only the
 alternatives under those that hold.
 
 A title that shows an artwork pack over its original cartridge can map original
-background tiles to the tiles the pack's own game patch puts in their place
-(`NESModHdArtworkProvider.art_pattern`), so their art is found.
+background and sprite tiles to the tiles the pack's own game patch puts in their place
+(`NESModHdArtworkProvider.art_pattern`), so their art is found, and move the places
+the pack's `tileAtPosition` conditions look at (`tile_position`) where the original
+game's picture is laid out differently. `held_background` holds the background tiles
+while the pack holds its layers still over a picture that moves. `room_change` tells
+which room each part of a scrolling picture shows, and which tiles are still to come:
+the pack's tile rules then see every background tile in its own room, also where a
+`tileNearby` place lies behind a status bar or past the edge of the screen.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the
 existing texture/background sampler. The tested pack contains one missing

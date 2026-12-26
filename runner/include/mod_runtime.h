@@ -241,6 +241,17 @@ typedef struct NESModHdNativeArea {
 
 /* A title may present a specific revision of authored artwork over its
  * original cartridge. The descriptor and strings have static lifetime. */
+/* Two rooms scroll through the picture. Places are name-table positions, x
+ * 0-511 and y 0-479, as the picture shows them this frame. */
+typedef struct NESModHdRoomChange {
+    unsigned first_row;       /* the first line that scrolls, under a status bar */
+    unsigned room_address;    /* CPU address where the pack's conditions read the room */
+    uint8_t (*room)(unsigned x, unsigned y);  /* the room shown at a place */
+    /* The background tile and palette number the game will bring to a place it
+     * may not have drawn yet, or 0. */
+    int (*coming_tile)(unsigned x, unsigned y, uint8_t *tile, uint8_t *palette);
+} NESModHdRoomChange;
+
 typedef struct NESModHdArtworkProvider {
     const char *id;
     const char *game_id;
@@ -248,9 +259,22 @@ typedef struct NESModHdArtworkProvider {
     const char *rules_sha1;
     int (*native_area)(NESModHdNativeArea *area);
     /* Optional: artwork made for a patched cartridge names the patch's tiles.
-     * Returns the 16 pattern bytes whose art a background tile of the original
-     * cartridge uses (static lifetime), or NULL for the tile's own. */
+     * Returns the 16 pattern bytes whose art a background or sprite tile of the
+     * original cartridge uses (static lifetime), or NULL for the tile's own. */
     const uint8_t *(*art_pattern)(const uint8_t pattern[16]);
+    /* Optional: the pack's tileAtPosition conditions name places in the patched
+     * game's picture. Moves a place to where the original cartridge shows the
+     * same thing. */
+    void (*tile_position)(int *x, int *y);
+    /* Optional: nonzero while the pack holds its background layers still
+     * although the original game's picture moves. The background tiles from
+     * line *first_row down then keep the picture the hold began with. */
+    int (*held_background)(unsigned *first_row);
+    /* Optional: nonzero from the start to the end of a room change, with
+     * *change filled in. The pack's tile rules then see each background tile in
+     * its own room: a condition on the room, and tileNearby places that are
+     * still or already out of view. */
+    int (*room_change)(NESModHdRoomChange *change);
 } NESModHdArtworkProvider;
 int nes_mod_register_hd_artwork_provider(const NESModHdArtworkProvider *provider);
 

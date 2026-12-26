@@ -94,6 +94,16 @@ static void render(void) {
 #define BG "0F010203"
 #define SP "FF111213"
 
+static void move_place(int *x,int *y) { if(*x==20 && *y==20)*y=28; }
+/* The old room is 0x67, down to line 199. */
+static uint8_t room_by_line(int x,int y) {(void)x;return y<200?0x67:0x77;}
+static int rim_known=1;
+static int rim_above(int x,int y,int place_x,int place_y,HdPixel *tile) {
+    (void)x;(void)y;(void)place_x;
+    if(!rim_known || place_y!=56)return 0;
+    *tile=s_pixels[142*256+10];             /* the tile background(10,142,1,1) put there */
+    return 1;
+}
 int main(void) {
     for(int k=0;k<3;k++)for(int i=0;i<16;i++)bytes[k][i]=(uint8_t)(k*16+i);
 
@@ -183,6 +193,38 @@ int main(void) {
     s_pixels[20*256+20].bg_p1=1;s_is_chr_ram=0;render();
     expect(0,0,NATIVE,"a CHR ROM tile is forgotten");
 
+    /* Artwork over the original of a patched game: the same tile, another place. */
+    load("<condition>room,tileAtPosition,20,20," TILE_A "," BG "\n<condition>near,tileNearby,8,0," TILE_A "," BG "\n"
+         "[room]<background>layer7.png,1\n" T(0,TILE_B,BG,"[near]"));
+    hdpack_map_tile_positions(move_place);
+    background(20,20,0,1);background(12,20,1,1);render();
+    expect(0,0,NATIVE,"a moved condition no longer looks at the pack's place");
+    expect(12,20,RED,"conditions relative to a tile stay as they are");
+    background(20,28,0,1);render();
+    expect(0,0,0xff000007,"a moved condition looks where the original shows the tile");
+
+    /* A room change: each background tile is judged in the room it belongs to. */
+    load("<condition>room,memoryCheckConstant,EB,==,77\n<condition>rim,tileNearby,0,-8," TILE_B "," BG "\n"
+         "[room]<background>layer7.png,1,0,0,5\n" T(0,TILE_A,BG,"[!room&rim]") T(8,TILE_A,BG,"[room]") T(16,TILE_A,BG,"")
+         T(0,TILE_A,SP,"[room]") T(8,TILE_A,SP,""));
+    g_ram[0xeb]=0x77;
+    background(10,64,0,1);background(10,150,0,1);background(10,142,1,1);background(10,40,0,1);sprite(30,150,0,1,0);
+    render();
+    expect(10,150,GREEN,"one screen: the room in memory is every tile's");
+    const HdRoomChange rooms={64,0xeb,room_by_line,rim_above};
+    hdpack_room_change(&rooms);render();
+    expect(10,150,RED,"a tile of the old room is judged by that room");
+    expect(10,64,RED,"its neighbour behind the status bar is the room's");
+    expect(10,40,GREEN,"the status bar keeps the room in memory");
+    expect(30,150,RED,"so do sprites");expect(0,0,0xff000007,"and layers");
+    background(10,200,0,1);render();
+    expect(10,200,GREEN,"a tile of the new room is judged by that one");
+    rim_known=0;render();
+    expect(10,64,BLUE,"an unknown neighbour is what the screen shows there");
+    rim_known=1;hdpack_room_change(NULL);render();
+    expect(10,150,GREEN,"after the change the room in memory counts again");
+    g_ram[0xeb]=0;
+
     /* A status bar over a room: the lines below the split scroll on their own.
      * Each layer row is the image row at top + line + that line's scroll. */
     load("<background>ramp.png,1,1,1,10,8,16\n<background>layer39.png,1,0,0,39,0,-239\n");
@@ -214,6 +256,24 @@ int main(void) {
         expect(0,0,0xff000000u|shown[m],"the first alternative whose conditions hold");
     }
     memset(g_ram,0,sizeof g_ram);
+
+    /* Greyscale and emphasis act on the finished picture, art and layers included. */
+    load(T(0,TILE_A,BG,"") T(32,TILE_A,SP,"") "<background>layer60.png,1,0,0,5\n");
+    background(0,0,0,1)->tint=HD_TINT_GREY;background(1,0,2,1)->tint=HD_TINT_GREY;
+    background(2,0,2,0)->tint=HD_TINT_GREY;background(3,0,0,1)->tint=HD_TINT_RED;
+    background(4,0,2,1)->tint=HD_TINT_GREEN;background(5,0,0,1);sprite(5,0,0,1,0);s_pixels[5].tint=HD_TINT_BLUE;
+    background(6,0,0,1)->tint=HD_TINT_GREY|HD_TINT_RED|HD_TINT_GREEN|HD_TINT_BLUE;background(7,0,0,1);
+    s_pixels[8].tint=HD_TINT_GREY;
+    render();
+    expect(0,0,0xff555555,"greyscale takes the mean of the art's channels");
+    expect(1,0,0xff202020,"greyscale of an original color");
+    expect(2,0,0xff141414,"greyscale of a layer");
+    expect(3,0,0xffff0000,"emphasis stops at full brightness");
+    expect(4,0,0xff1c231c,"an emphasized color gains a tenth, the others lose one");
+    expect(5,0,0xffe5e5ff,"emphasis of sprite art");
+    expect(6,0,0xff4b4b4b,"greyscale comes before emphasis, and the three emphasis bits multiply");
+    expect(7,0,RED,"a pixel without a mask keeps its colors");
+    expect(8,0,0xff141414,"a pixel without tiles starts from its plain backdrop");
 
     /* CHR ROM: tiles are numbers, and a tile without rules may borrow another's. */
     chr_rom=1;

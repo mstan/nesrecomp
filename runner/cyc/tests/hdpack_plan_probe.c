@@ -303,6 +303,7 @@ int main(void) {
                 p->bg_p0=(q%4==2)?0x20:0x0f;p->bg_p1=1;p->bg_p2=2;p->bg_p3=3;
                 p->bg_ox=x&7;p->bg_oy=y&7;
                 p->backdrop=0xff112233;p->bg_argb=0xff678901;
+                p->tint=(uint8_t)(q%3==1?(x/4+y/9+q)&HD_TINT_MASK:0);
                 /* Zero to four sprites, both priorities, with and without a
                  * native color, matched and unmatched. */
                 p->sp_first=used;p->sp_count=(uint8_t)((x*3+y+q)%5==0?1+(x+y/3+q)%4:0);

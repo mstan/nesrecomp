@@ -58,6 +58,8 @@ bool cyc_hdpack_mod_prepare(void) {
         if(hdpack_load(pack->directory,hw_cart.chr_ram!=0,256)) {
             fprintf(stderr,"[Mods] Selected HD pack could not be loaded\n");return false;
         }
+        if(pack->artwork_provider && pack->artwork_provider->tile_position)
+            hdpack_map_tile_positions(pack->artwork_provider->tile_position);
         if(pack->patched_payload &&
            !cyc_mod_apply_cart_payload_guarded(pack->original_payload,
                                              pack->patched_payload,pack->payload_size)) {
@@ -200,9 +202,79 @@ void cyc_hdpack_record_output(int x,int y) {
     p->mask=(uint8_t)(ppu.greyscale|(emphasis<<5));
 }
 
-static uint32_t color(uint8_t value,uint8_t mask) {
-    return hw_palette_argb[((mask>>5)*64)+((mask&1)?(value&0x30):(value&0x3f))];
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+/* The background of the frame in which the pack began to hold its layers. For
+ * the picture only: a loaded state starts a new hold. */
+static HdRecordedPixel held[256*240];
+static uint64_t held_epoch=UINT64_MAX;
+static unsigned hold_background(const NESModHdArtworkProvider *provider) {
+    unsigned row=0;
+    if(!provider || !provider->held_background || !provider->held_background(&row) || row>=240) {
+        held_epoch=UINT64_MAX;return 240;
+    }
+    if(held_epoch!=presentation_epoch){memcpy(held,recorded,sizeof held);held_epoch=presentation_epoch;}
+    return row;
 }
+#endif
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+/* A room change. shown[] is the background as the change last displayed it, by
+ * name-table tile: a game may overwrite a room's rows as soon as they leave the
+ * picture. For the picture only, like held[]. */
+static NESModHdRoomChange change;
+static bool changing;
+static uint64_t change_epoch=UINT64_MAX;
+static struct ShownTile {uint8_t bytes[16],pal[4],valid;} shown[60][64];
+static void picture_place(int x,int y,unsigned *map_x,unsigned *map_y) {
+    unsigned v=hw_frame_lines[y].v;
+    *map_x=(unsigned)(hdpack_line_scroll()[y].x+x)&511;
+    *map_y=(v>>5&31)*8+(v>>12&7)+(v&0x800?240:0);
+}
+static uint8_t tile_room(int x,int y) {
+    unsigned map_x,map_y;picture_place(x,y,&map_x,&map_y);
+    return change.room(map_x,map_y);
+}
+static int outside_tile(int x,int y,int place_x,int place_y,HdPixel *p) {
+    static uint8_t bytes[16];
+    unsigned map_x,map_y;picture_place(x,y,&map_x,&map_y);
+    map_x=(map_x+(unsigned)(place_x-x))&511;map_y=(map_y+480u+(unsigned)(place_y-y))%480;
+    uint8_t tile,palette;
+    memset(p,0,sizeof *p);p->bg_has=1;p->bg_t16=bytes;
+    if(change.coming_tile && change.coming_tile(map_x,map_y,&tile,&palette)) {
+        unsigned base=(hw_frame_lines[y].ctrl&0x10u)<<8|(unsigned)tile<<4;
+        for(unsigned i=0;i<16;i++)bytes[i]=cyc_render_chr((uint16_t)(base+i));
+        p->bg_index=hw_cart.chr_ram?-1:(int32_t)(hw_cart_chr_index((uint16_t)base)/16);
+        const uint8_t *color=&ppu.palette[(palette&3)*4];
+        p->bg_p0=ppu.palette[0];p->bg_p1=color[1];p->bg_p2=color[2];p->bg_p3=color[3];
+        return 1;
+    }
+    const struct ShownTile *tile_shown=&shown[map_y/8][map_x/8];
+    if(!tile_shown->valid)return 0;
+    memcpy(bytes,tile_shown->bytes,16);p->bg_index=-1;
+    p->bg_p0=tile_shown->pal[0];p->bg_p1=tile_shown->pal[1];p->bg_p2=tile_shown->pal[2];p->bg_p3=tile_shown->pal[3];
+    return 1;
+}
+static void follow_room_change(const NESModHdArtworkProvider *provider) {
+    memset(&change,0,sizeof change);
+    bool now=provider && provider->room_change && provider->room_change(&change) &&
+             change.room && change.first_row<240;
+    if(!now){changing=false;hdpack_room_change(NULL);return;}
+    if(!changing || change_epoch!=presentation_epoch)memset(shown,0,sizeof shown);
+    changing=true;change_epoch=presentation_epoch;
+    for(int y=(int)change.first_row;y<240;y++) {
+        unsigned map_x,map_y;picture_place(0,y,&map_x,&map_y);
+        if((map_y&7) && y!=(int)change.first_row)continue;
+        for(int x=0;x<256;x+=8-(int)((map_x+(unsigned)x)&7)) {
+            const HdRecordedPixel *r=&recorded[y*256+x];
+            if(!r->bg_valid)continue;
+            struct ShownTile *to=&shown[map_y/8%60][((map_x+(unsigned)x)&511)/8];
+            memcpy(to->bytes,r->bg_tile,16);memcpy(to->pal,r->bg_pal,4);to->valid=1;
+        }
+    }
+    const HdRoomChange rooms={(int)change.first_row,change.room_address,tile_room,outside_tile};
+    hdpack_room_change(&rooms);
+}
+#endif
+static uint32_t color(uint8_t value) { return hw_palette_argb[value&0x3f]; }
 static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
     HdPixel *pixels=hdpack_pixels();HdSprite *sprites=hdpack_sprites();
@@ -216,27 +288,40 @@ static void prepare_pixels(void) {
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
     const NESModHdPack *pack=nes_mod_hd_pack();
     const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
-    const uint8_t *asked=NULL,*art=NULL;
+    const uint8_t *asked=NULL,*art=NULL,*sprite_asked=NULL,*sprite_art=NULL;
+    const unsigned held_from=hold_background(provider)*256u;
+    follow_room_change(provider);
 #endif
     for(unsigned i=0;i<256*240;i++) {
         const HdRecordedPixel *r=&recorded[i];HdPixel *p=&pixels[i];memset(p,0,sizeof(*p));
-        p->bg_index=r->bg_index;p->bg_t16=r->bg_tile;p->bg_has=r->bg_valid;
-        p->bg_p0=r->bg_pal[0];p->bg_p1=r->bg_pal[1];p->bg_p2=r->bg_pal[2];p->bg_p3=r->bg_pal[3];
-        p->bg_ox=r->bg_x;p->bg_oy=r->bg_y;p->bg_opaque=r->bg_color!=0;
+        const HdRecordedPixel *b=r;
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
-        if(provider && provider->art_pattern && r->bg_valid) {
-            if(!asked || memcmp(asked,r->bg_tile,16)){asked=r->bg_tile;art=provider->art_pattern(asked);}
+        if(i>=held_from)b=&held[i];
+#endif
+        p->bg_index=b->bg_index;p->bg_t16=b->bg_tile;p->bg_has=b->bg_valid;
+        p->bg_p0=b->bg_pal[0];p->bg_p1=b->bg_pal[1];p->bg_p2=b->bg_pal[2];p->bg_p3=b->bg_pal[3];
+        p->bg_ox=b->bg_x;p->bg_oy=b->bg_y;p->bg_opaque=b->bg_color!=0;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+        if(provider && provider->art_pattern && b->bg_valid) {
+            if(!asked || memcmp(asked,b->bg_tile,16)){asked=b->bg_tile;art=provider->art_pattern(asked);}
             if(art)p->bg_t16=art;
         }
 #endif
-        p->backdrop=color(r->backdrop,r->mask);
-        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop,r->mask);
+        p->tint=(uint8_t)((r->mask&1)|r->mask>>5<<1);
+        p->backdrop=color(b->backdrop);
+        p->bg_argb=color(b->bg_color?b->bg_pal[b->bg_color]:b->backdrop);
         p->sp_first=used;
         for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
             const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&63];
             const uint8_t *palette=&r->sp_pal[(tile->attr&3)*3];
             HdSprite *sp=&sprites[used++];memset(sp,0,sizeof(*sp));p->sp_count++;
             sp->index=tile->index;sp->t16=tile->bytes;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+            if(provider && provider->art_pattern) {
+                if(!sprite_asked || memcmp(sprite_asked,tile->bytes,16)){sprite_asked=tile->bytes;sprite_art=provider->art_pattern(sprite_asked);}
+                if(sprite_art)sp->t16=sprite_art;
+            }
+#endif
             sp->p1=palette[0];sp->p2=palette[1];sp->p3=palette[2];sp->palette=tile->attr&3;
             /* The shared sampler expects the fetched row (already vertically
              * flipped by the PPU); vm flips only pixels within its HD block. */
@@ -245,7 +330,7 @@ static void prepare_pixels(void) {
             unsigned bit=sp->hm?sp->ox:7u-sp->ox;
             unsigned value=(tile->bytes[tile->row]>>bit&1u)|(tile->bytes[tile->row+8]>>bit&1u)<<1;
             sp->opaque=value!=0;
-            if(value)sp->argb=color(palette[value-1],r->mask);
+            if(value)sp->argb=color(palette[value-1]);
         }
     }
 }

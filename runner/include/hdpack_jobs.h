@@ -9,8 +9,11 @@ extern "C" {
 enum {
     HD_JOB_SKIP = 0, HD_JOB_SOLID = 1, HD_JOB_IMAGE = 2,
     HD_JOB_MODE_MASK = 3, HD_JOB_HMIRROR = 16, HD_JOB_VMIRROR = 32,
-    HD_JOB_NATIVE = 64
+    HD_JOB_NATIVE = 64,
+    HD_JOB_TINT_SHIFT = 8           /* the pixel's HD_TINT_* bits */
 };
+/* The PPU's color mask. It acts on the composed picture, art included. */
+enum { HD_TINT_GREY = 1, HD_TINT_RED = 2, HD_TINT_GREEN = 4, HD_TINT_BLUE = 8, HD_TINT_MASK = 15 };
 #define HD_JOB_NO_IMAGE UINT32_MAX
 
 /* A large picture as pages: columns*rows pointers, row-major, each to 128x128
@@ -46,7 +49,8 @@ static inline const uint32_t *hdpack_image_run(const HdJobImage *im, uint32_t x,
 }
 
 /* Eight uint32 words, in this order, for two RGBA32UI job texels. flags holds
- * the background tile's mode (skip/solid/image), or HD_JOB_NATIVE. An image's
+ * the background tile's mode (skip/solid/image) and the pixel's tint, or
+ * HD_JOB_NATIVE. An image's
  * uv packs native tile offsets x|(y<<8). The pixel's sprites are the
  * sp_behind + sp_front consecutive HdJobSprites from sp_first, back to front:
  * first those under the background tile, then those over it. */
@@ -85,6 +89,7 @@ typedef struct HdJobFrame {
      * [..,under_end) under the background tile, [..,mid_end) under the front
      * sprites and the rest on top. */
     uint32_t behind_end, under_end, mid_end;
+    uint32_t tinted;                /* some pixel has a tint */
     HdNativeArea native_area;
     const HdJobImage *images;
     const HdJobPixel *pixels;

@@ -140,7 +140,7 @@ static bool mark_frame(HdGpuPageCache *cache, const HdJobFrame *frame)
     for (size_t i = 0; i < pixels; ++i) {
         const HdJobPixel *p = &frame->pixels[i];
         if (p->flags == HD_JOB_NATIVE) continue;
-        if (p->flags & ~(uint32_t)HD_JOB_MODE_MASK) return false;
+        if (p->flags & ~(uint32_t)(HD_JOB_MODE_MASK | HD_TINT_MASK << HD_JOB_TINT_SHIFT)) return false;
         if (!need_tile(cache, frame, p->flags, p->bg_image, p->bg_uv)) return false;
         /* The shader reads exactly these runs of the sprite list. */
         if (p->sp_behind > HD_JOB_PIXEL_SPRITES ||

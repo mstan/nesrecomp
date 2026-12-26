@@ -31,7 +31,7 @@ def png_read(path):
 PATTERNS=[bytes([255]*8+[0]*8),bytes([0xf0^(y*3) for y in range(8)]+[0xaa^(y*5) for y in range(8)])]
 
 
-def fixture(chr_ram, sprite16, native_picture=False, split=None):
+def fixture(chr_ram, sprite16, native_picture=False, split=None, wait=0):
     prg=bytearray([0xea]*32768);code=bytearray();labels={};fixups=[]
     def emit(*v):code.extend(v)
     def label(name):labels[name]=0x8000+len(code)
@@ -59,7 +59,7 @@ def fixture(chr_ram, sprite16, native_picture=False, split=None):
         # wait, then two writes to $2005 (columns) or $2006 (rows).
         # 'off': $2001 follows the frame counter, 16 frames on and 16 off.
         register,first,second=(1,0,0) if split=='off' else split
-        nmi=nmi[:-4]+bytes([0x98,0x48,0xa0,11,0xa2,0,0xca,0xd0,0xfd,0x88,0xd0,0xfa,0xa9,first,0x8d,register,0x20,
+        nmi=nmi[:-4]+bytes([0x98,0x48,0xa0,11,0xa2,wait,0xca,0xd0,0xfd,0x88,0xd0,0xfa,0xa9,first,0x8d,register,0x20,
                             0xa9,second,0x8d,register,0x20,0x68,0xa8])+nmi[-4:]
         if split=='off':nmi=nmi[:-6-10]+bytes([0xa5,0,0x29,0x10,0x4a,0x8d,1,0x20])+nmi[-6:]
     prg[0x100:0x100+len(nmi)]=nmi;prg[0x200:0x220]=b''.join(PATTERNS)
@@ -82,7 +82,7 @@ def main():
     si=None
     if hasattr(subprocess,'STARTUPINFO'):si=subprocess.STARTUPINFO();si.dwFlags|=subprocess.STARTF_USESHOWWINDOW;si.wShowWindow=0
     def run(name,rom,pack,frames=24,extra=()):
-        command=[str(args.host.resolve()),str(rom),'--frames',str(frames),'--no-save','--hdpack',str(pack),'--present-out',str(out/(name+'.png')),'--screenshot',str(out/(name+'-native.png')),'--hash-out',str(out/(name+'.hash')),*map(str,extra)]
+        command=[str(args.host.resolve()),str(rom),'--frames',str(frames),'--no-save',*(['--hdpack',str(pack)] if pack else []),'--present-out',str(out/(name+'.png')),'--screenshot',str(out/(name+'-native.png')),'--hash-out',str(out/(name+'.hash')),*map(str,extra)]
         result=subprocess.run(command,capture_output=True,text=True,timeout=90,startupinfo=si,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));(out/(name+'.log')).write_text(result.stdout+result.stderr);assert result.returncode==0,result.stdout+result.stderr
         return png_read(out/(name+'.png'))
     fallback=out/'fallback';fallback.mkdir(exist_ok=True);png_write(fallback/'none.png',16,16,lambda x,y:(0,0,0,0))
@@ -103,10 +103,19 @@ def main():
             if args.native_picture and not ram and not sprite16:
                 run('retained-prefix',rom,pack,frames=1,extra=['--hdpack-prefix-check'])
             for align in range(4):
-                name=f'{tag}-a{align}';w,h,rows=run(name,rom,fallback,extra=['--align',align]);nw,nh,native=png_read(out/(name+'-native.png'));assert (w,h)==(512,480)
-                for y in range(nh):
-                    expected=b''.join(native[y][x*3:x*3+3]*2 for x in range(nw));assert rows[y*2]==expected and rows[y*2+1]==expected,(name,y,'fallback changed pixels')
-                for frames,bank in ((24,0 if ram else 1),(48,0)):
+                # Frames 24-27 are greyscale, red emphasis, both and neither. A pack's
+                # picture gets them the way Mesen applies them, from the plain colors.
+                name=f'{tag}-a{align}';run(name,rom,fallback,27,extra=['--align',align]);nw,nh,native=png_read(out/(name+'-native.png'))
+                for frames,grey,red in ((24,1,0),(25,0,1),(26,1,1),(27,0,0)):
+                    w,h,rows=run(f'{name}-f{frames}',rom,fallback,frames,extra=['--align',align]);assert (w,h)==(512,480)
+                    masked={}
+                    def mask(c):
+                        if c not in masked:
+                            r,g,b=[sum(c)//3]*3 if grey else c;masked[c]=bytes([min(r*11//10,255),g*9//10,b*9//10] if red else (r,g,b))
+                        return masked[c]
+                    for y in range(nh):
+                        expected=b''.join(mask(native[y][x*3:x*3+3])*2 for x in range(nw));assert rows[y*2]==expected and rows[y*2+1]==expected,(name,frames,y,'fallback changed pixels')
+                for frames,bank in ((27,0 if ram else 1),(43,0)): # frames without greyscale or emphasis
                     hdname=f'{name}-hd{frames}';w,h,rows=run(hdname,rom,pack,frames,extra=['--align',align]);assert (w,h)==(512,480)
                     # Known fine scroll, independent of recorded HD metadata.
                     for x,y in ((100,100),(101,101),(200,180),(112,34)):
@@ -142,14 +151,27 @@ def main():
                     splitrom=out/f'{tag}-{kind}.nes';splitrom.write_bytes(fixture(ram,False,args.native_picture,split))
                     for align in range(4):
                         name=f'{tag}-{kind}-a{align}';state=out/(name+'.cycstate')
-                        w,h,rows=run(name,splitrom,layer,extra=['--align',align])
+                        w,h,rows=run(name,splitrom,layer,27,extra=['--align',align])
                         for y,(sx,sy) in ((0,(5,3)),(50,(5,3)),(150,below),(239,below)):
                             for x in (0,99,255):
                                 actual=rows[y*2][x*6:x*6+3];ix,iy=x+sx,y+sy
                                 assert actual==bytes([ix&255,iy&255,(ix>>8)<<4|iy>>8]),(name,x,y,list(actual),(ix,iy),'layer scroll')
-                        run(name+'-save',splitrom,layer,24,['--align',align,'--save-state',f'20:{state}'])
-                        run(name+'-replay',splitrom,layer,24,['--align',align,'--load-state',state])
+                        run(name+'-save',splitrom,layer,27,['--align',align,'--save-state',f'20:{state}'])
+                        run(name+'-replay',splitrom,layer,27,['--align',align,'--load-state',state])
                         assert (out/(name+'-save.png')).read_bytes()==(out/(name+'-replay.png')).read_bytes()
+                # A pack changes no picture of the console itself. $2006 lands on and
+                # around the row increment at the end of a line here: a unit of wait
+                # is 15 dots, and the first lands near dot 280.
+                if ram:
+                    for wait in [w for w in range(1,150) if 225<=(260+15*w)%341<=270]:
+                        movedrom=out/f'{tag}-moved{wait}.nes';movedrom.write_bytes(fixture(ram,False,args.native_picture,(6,0x02,0x83),wait))
+                        pictures=[]
+                        for kind,used in (('on',fallback),('off',None)):
+                            name=f'{tag}-moved{wait}-{kind}';run(name,movedrom,used,27,extra=['--shot-every',1])
+                            pictures.append([png_read(p)[2] for p in sorted(out.glob(name+'-native_*.png'))])
+                        assert len(pictures[0])==len(pictures[1])>=20
+                        for n,(a,b) in enumerate(zip(*pictures)):
+                            assert a[150:]==b[150:] and a[:80]==b[:80],(tag,wait,n,'a pack changed the console picture')
                 # The background goes off: a CHR RAM pack still sees the tile last drawn.
                 held=out/'held-pack';held.mkdir(exist_ok=True);png_write(held/'red.png',512,480,lambda x,y:(255,0,0,255))
                 key=PATTERNS[0].hex().upper() if ram else '200'  # bank 1 while it is on

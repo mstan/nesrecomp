@@ -214,9 +214,22 @@ static void increment_x(void)
     ppu.v &= 0x7FFF;
 }
 
+/* The dot machine draws in place of the native picture service while an HD
+ * pack records. The service has no $2006 quirk (below), so a pack must not
+ * bring it in: Zelda's vertical scroll trips it, and its room would show the
+ * wrong page for a frame with the pack only. */
+static inline bool standing_in(void)
+{
+#if NESRECOMP_PPU_NATIVE && defined(NESRECOMP_CYCLE_HDPACK)
+    return ppu.nat.mode && hdpack_recording();
+#else
+    return false;
+#endif
+}
+
 static void increment_y(void)
 {
-    if (ppu.copy_v) {
+    if (ppu.copy_v && !standing_in()) {
         /* $2006's copy to v landed on the previous dot: the increment sees
          * a mix of the old and new address (AccuracyCoin "t Register
          * Quirks"; modeled as their AND). */

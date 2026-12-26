@@ -250,7 +250,7 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
     for (int y = 0; y < 240; ++y) for (int x = 0; x < native_w; ++x) {
         size_t at = (size_t)y * (unsigned)native_w + (unsigned)x;
         const HdPixel *p = &s_pixels[at]; HdJobPixel *j = &owned->pixels[at];
-        j->base = p->bg_has || p->sp_count ? p->backdrop : native[at];
+        j->base = base_color(p, native[at]);
         j->bg_image = HD_JOB_NO_IMAGE;
         j->bg_uv = j->bg_color = j->flags = 0;
         j->sp_first = f->sprite_count; j->sp_behind = j->sp_front = 0;
@@ -286,6 +286,8 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
                 hidden = 1;
             }
         }
+        j->flags |= (uint32_t)(p->tint & HD_TINT_MASK) << HD_JOB_TINT_SHIFT;
+        f->tinted |= p->tint & HD_TINT_MASK;
         for (int k = 0; k < p->sp_count && !hidden; ++k) {
             if (!sprites[k].behind) continue;
             int result = job_sprite(&behind[j->sp_behind], &sprites[k], x, y);
@@ -462,6 +464,10 @@ int hdpack_render_jobs(const HdJobFrame *f, unsigned scale, uint32_t *out, size_
     if (job_sprite_blocks(f, scale, out, pitch, 1)) return -1;
     for (uint32_t i = f->mid_end; i < f->background_count; ++i)
         if (job_background_rows(f, &f->backgrounds[i], 0, scale, out, pitch)) return -1;
+    if (f->tinted) for (uint32_t y = 0; y < f->height; ++y) for (uint32_t x = 0; x < f->width; ++x) {
+        const uint32_t tint = f->pixels[(size_t)y * f->width + x].flags >> HD_JOB_TINT_SHIFT & HD_TINT_MASK;
+        if (tint) tint_block(out + (size_t)y * scale * pitch + (size_t)x * scale, pitch, tint, scale);
+    }
     job_fill_base(f, scale, out, pitch, f->native_area);
     return 0;
 }
