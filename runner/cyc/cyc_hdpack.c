@@ -202,6 +202,20 @@ void cyc_hdpack_record_output(int x,int y) {
     p->mask=(uint8_t)(ppu.greyscale|(emphasis<<5));
 }
 
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+/* The background of the frame in which the pack began to hold its layers. For
+ * the picture only: a loaded state starts a new hold. */
+static HdRecordedPixel held[256*240];
+static uint64_t held_epoch=UINT64_MAX;
+static unsigned hold_background(const NESModHdArtworkProvider *provider) {
+    unsigned row=0;
+    if(!provider || !provider->held_background || !provider->held_background(&row) || row>=240) {
+        held_epoch=UINT64_MAX;return 240;
+    }
+    if(held_epoch!=presentation_epoch){memcpy(held,recorded,sizeof held);held_epoch=presentation_epoch;}
+    return row;
+}
+#endif
 static uint32_t color(uint8_t value) { return hw_palette_argb[value&0x3f]; }
 static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
@@ -217,21 +231,26 @@ static void prepare_pixels(void) {
     const NESModHdPack *pack=nes_mod_hd_pack();
     const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
     const uint8_t *asked=NULL,*art=NULL,*sprite_asked=NULL,*sprite_art=NULL;
+    const unsigned held_from=hold_background(provider)*256u;
 #endif
     for(unsigned i=0;i<256*240;i++) {
         const HdRecordedPixel *r=&recorded[i];HdPixel *p=&pixels[i];memset(p,0,sizeof(*p));
-        p->bg_index=r->bg_index;p->bg_t16=r->bg_tile;p->bg_has=r->bg_valid;
-        p->bg_p0=r->bg_pal[0];p->bg_p1=r->bg_pal[1];p->bg_p2=r->bg_pal[2];p->bg_p3=r->bg_pal[3];
-        p->bg_ox=r->bg_x;p->bg_oy=r->bg_y;p->bg_opaque=r->bg_color!=0;
+        const HdRecordedPixel *b=r;
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
-        if(provider && provider->art_pattern && r->bg_valid) {
-            if(!asked || memcmp(asked,r->bg_tile,16)){asked=r->bg_tile;art=provider->art_pattern(asked);}
+        if(i>=held_from)b=&held[i];
+#endif
+        p->bg_index=b->bg_index;p->bg_t16=b->bg_tile;p->bg_has=b->bg_valid;
+        p->bg_p0=b->bg_pal[0];p->bg_p1=b->bg_pal[1];p->bg_p2=b->bg_pal[2];p->bg_p3=b->bg_pal[3];
+        p->bg_ox=b->bg_x;p->bg_oy=b->bg_y;p->bg_opaque=b->bg_color!=0;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+        if(provider && provider->art_pattern && b->bg_valid) {
+            if(!asked || memcmp(asked,b->bg_tile,16)){asked=b->bg_tile;art=provider->art_pattern(asked);}
             if(art)p->bg_t16=art;
         }
 #endif
         p->tint=(uint8_t)((r->mask&1)|r->mask>>5<<1);
-        p->backdrop=color(r->backdrop);
-        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop);
+        p->backdrop=color(b->backdrop);
+        p->bg_argb=color(b->bg_color?b->bg_pal[b->bg_color]:b->backdrop);
         p->sp_first=used;
         for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
             const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&63];

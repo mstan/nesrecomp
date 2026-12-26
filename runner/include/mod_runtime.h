@@ -255,6 +255,10 @@ typedef struct NESModHdArtworkProvider {
      * game's picture. Moves a place to where the original cartridge shows the
      * same thing. */
     void (*tile_position)(int *x, int *y);
+    /* Optional: nonzero while the pack holds its background layers still
+     * although the original game's picture moves. The background tiles from
+     * line *first_row down then keep the picture the hold began with. */
+    int (*held_background)(unsigned *first_row);
 } NESModHdArtworkProvider;
 int nes_mod_register_hd_artwork_provider(const NESModHdArtworkProvider *provider);
 
