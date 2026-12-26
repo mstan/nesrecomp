@@ -94,6 +94,7 @@ static void render(void) {
 #define BG "0F010203"
 #define SP "FF111213"
 
+static void move_place(int *x,int *y) { if(*x==20 && *y==20)*y=28; }
 int main(void) {
     for(int k=0;k<3;k++)for(int i=0;i<16;i++)bytes[k][i]=(uint8_t)(k*16+i);
 
@@ -182,6 +183,16 @@ int main(void) {
     expect(0,0,NATIVE,"in that tile's own colors");
     s_pixels[20*256+20].bg_p1=1;s_is_chr_ram=0;render();
     expect(0,0,NATIVE,"a CHR ROM tile is forgotten");
+
+    /* Artwork over the original of a patched game: the same tile, another place. */
+    load("<condition>room,tileAtPosition,20,20," TILE_A "," BG "\n<condition>near,tileNearby,8,0," TILE_A "," BG "\n"
+         "[room]<background>layer7.png,1\n" T(0,TILE_B,BG,"[near]"));
+    hdpack_map_tile_positions(move_place);
+    background(20,20,0,1);background(12,20,1,1);render();
+    expect(0,0,NATIVE,"a moved condition no longer looks at the pack's place");
+    expect(12,20,RED,"conditions relative to a tile stay as they are");
+    background(20,28,0,1);render();
+    expect(0,0,0xff000007,"a moved condition looks where the original shows the tile");
 
     /* A status bar over a room: the lines below the split scroll on their own.
      * Each layer row is the image row at top + line + that line's scroll. */

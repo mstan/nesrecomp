@@ -182,7 +182,9 @@ alternatives under those that hold.
 
 A title that shows an artwork pack over its original cartridge can map original
 background and sprite tiles to the tiles the pack's own game patch puts in their place
-(`NESModHdArtworkProvider.art_pattern`), so their art is found.
+(`NESModHdArtworkProvider.art_pattern`), so their art is found, and move the places
+the pack's `tileAtPosition` conditions look at (`tile_position`) where the original
+game's picture is laid out differently.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the
 existing texture/background sampler. The tested pack contains one missing

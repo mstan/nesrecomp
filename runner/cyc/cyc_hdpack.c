@@ -58,6 +58,8 @@ bool cyc_hdpack_mod_prepare(void) {
         if(hdpack_load(pack->directory,hw_cart.chr_ram!=0,256)) {
             fprintf(stderr,"[Mods] Selected HD pack could not be loaded\n");return false;
         }
+        if(pack->artwork_provider && pack->artwork_provider->tile_position)
+            hdpack_map_tile_positions(pack->artwork_provider->tile_position);
         if(pack->patched_payload &&
            !cyc_mod_apply_cart_payload_guarded(pack->original_payload,
                                              pack->patched_payload,pack->payload_size)) {

@@ -251,6 +251,10 @@ typedef struct NESModHdArtworkProvider {
      * Returns the 16 pattern bytes whose art a background or sprite tile of the
      * original cartridge uses (static lifetime), or NULL for the tile's own. */
     const uint8_t *(*art_pattern)(const uint8_t pattern[16]);
+    /* Optional: the pack's tileAtPosition conditions name places in the patched
+     * game's picture. Moves a place to where the original cartridge shows the
+     * same thing. */
+    void (*tile_position)(int *x, int *y);
 } NESModHdArtworkProvider;
 int nes_mod_register_hd_artwork_provider(const NESModHdArtworkProvider *provider);
 

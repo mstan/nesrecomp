@@ -1041,6 +1041,10 @@ static void parse_line(char *line) {
 void hdpack_invalidate_conditions(void) {
     for(int i=0;i<s_cond_count;i++)s_cond_all[i]->cached_frame=UINT64_MAX;
 }
+void hdpack_map_tile_positions(void (*map)(int *x, int *y)) {
+    for (int i = 0; i < s_cond_count; i++)
+        if (s_cond_all[i]->type == CT_TILE_AT_POS) map(&s_cond_all[i]->x, &s_cond_all[i]->y);
+}
 int hdpack_active(void) { return hdpack_loaded; }
 int hdpack_scale(void)  { return hdpack_loaded ? s_scale : 1; }
 HdPixel *hdpack_pixels(void) { return hdpack_loaded ? s_pixels : NULL; }

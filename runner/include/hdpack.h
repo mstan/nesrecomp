@@ -78,6 +78,10 @@ void hdpack_unload(void);
  * to be unloaded because the allocation failed. No-op when inactive. */
 int  hdpack_resize(int native_w);
 
+/* A pack made for a patched game may check a tile where only that game shows it.
+ * `map` moves the position of each tileAtPosition condition of the loaded pack. */
+void hdpack_map_tile_positions(void (*map)(int *x, int *y));
+
 int  hdpack_active(void);    /* 1 if a pack is loaded */
 extern int hdpack_loaded;    /* the same; the recorder asks for every dot */
 int  hdpack_scale(void);     /* upscale factor (1 when inactive) */
