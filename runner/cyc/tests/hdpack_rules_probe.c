@@ -95,6 +95,15 @@ static void render(void) {
 #define SP "FF111213"
 
 static void move_place(int *x,int *y) { if(*x==20 && *y==20)*y=28; }
+/* The old room is 0x67, down to line 199. */
+static uint8_t room_by_line(int x,int y) {(void)x;return y<200?0x67:0x77;}
+static int rim_known=1;
+static int rim_above(int x,int y,int place_x,int place_y,HdPixel *tile) {
+    (void)x;(void)y;(void)place_x;
+    if(!rim_known || place_y!=56)return 0;
+    *tile=s_pixels[142*256+10];             /* the tile background(10,142,1,1) put there */
+    return 1;
+}
 int main(void) {
     for(int k=0;k<3;k++)for(int i=0;i<16;i++)bytes[k][i]=(uint8_t)(k*16+i);
 
@@ -193,6 +202,28 @@ int main(void) {
     expect(12,20,RED,"conditions relative to a tile stay as they are");
     background(20,28,0,1);render();
     expect(0,0,0xff000007,"a moved condition looks where the original shows the tile");
+
+    /* A room change: each background tile is judged in the room it belongs to. */
+    load("<condition>room,memoryCheckConstant,EB,==,77\n<condition>rim,tileNearby,0,-8," TILE_B "," BG "\n"
+         "[room]<background>layer7.png,1,0,0,5\n" T(0,TILE_A,BG,"[!room&rim]") T(8,TILE_A,BG,"[room]") T(16,TILE_A,BG,"")
+         T(0,TILE_A,SP,"[room]") T(8,TILE_A,SP,""));
+    g_ram[0xeb]=0x77;
+    background(10,64,0,1);background(10,150,0,1);background(10,142,1,1);background(10,40,0,1);sprite(30,150,0,1,0);
+    render();
+    expect(10,150,GREEN,"one screen: the room in memory is every tile's");
+    const HdRoomChange rooms={64,0xeb,room_by_line,rim_above};
+    hdpack_room_change(&rooms);render();
+    expect(10,150,RED,"a tile of the old room is judged by that room");
+    expect(10,64,RED,"its neighbour behind the status bar is the room's");
+    expect(10,40,GREEN,"the status bar keeps the room in memory");
+    expect(30,150,RED,"so do sprites");expect(0,0,0xff000007,"and layers");
+    background(10,200,0,1);render();
+    expect(10,200,GREEN,"a tile of the new room is judged by that one");
+    rim_known=0;render();
+    expect(10,64,BLUE,"an unknown neighbour is what the screen shows there");
+    rim_known=1;hdpack_room_change(NULL);render();
+    expect(10,150,GREEN,"after the change the room in memory counts again");
+    g_ram[0xeb]=0;
 
     /* A status bar over a room: the lines below the split scroll on their own.
      * Each layer row is the image row at top + line + that line's scroll. */

@@ -185,7 +185,10 @@ background and sprite tiles to the tiles the pack's own game patch puts in their
 (`NESModHdArtworkProvider.art_pattern`), so their art is found, and move the places
 the pack's `tileAtPosition` conditions look at (`tile_position`) where the original
 game's picture is laid out differently. `held_background` holds the background tiles
-while the pack holds its layers still over a picture that moves.
+while the pack holds its layers still over a picture that moves. `room_change` tells
+which room each part of a scrolling picture shows, and which tiles are still to come:
+the pack's tile rules then see every background tile in its own room, also where a
+`tileNearby` place lies behind a status bar or past the edge of the screen.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the
 existing texture/background sampler. The tested pack contains one missing

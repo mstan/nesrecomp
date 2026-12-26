@@ -294,6 +294,9 @@ typedef struct {
     int     sprite;                    /* 0, or 1 + the sprite palette number */
 } HdMatch;
 
+static HdRoomChange s_change;          /* two rooms in view, while s_in_change */
+static int          s_in_change;
+
 /* Evaluate a tile/background's [cond] gate at pixel (x,y) (impl below). */
 static int cond_eval(struct HdCond *c, int x, int y, const HdMatch *cur);
 
@@ -1045,6 +1048,10 @@ void hdpack_map_tile_positions(void (*map)(int *x, int *y)) {
     for (int i = 0; i < s_cond_count; i++)
         if (s_cond_all[i]->type == CT_TILE_AT_POS) map(&s_cond_all[i]->x, &s_cond_all[i]->y);
 }
+void hdpack_room_change(const HdRoomChange *change) {
+    s_in_change = change != NULL;
+    if (change) s_change = *change;
+}
 int hdpack_active(void) { return hdpack_loaded; }
 int hdpack_scale(void)  { return hdpack_loaded ? s_scale : 1; }
 HdPixel *hdpack_pixels(void) { return hdpack_loaded ? s_pixels : NULL; }
@@ -1117,6 +1124,7 @@ void hdpack_unload(void) {
     free(s_bgs); s_bgs = NULL; s_bg_count = s_bg_cap = 0;
     free(s_bg_sorted); s_bg_sorted = NULL;
     free(s_actbg); s_actbg = NULL; s_nact = 0;
+    s_in_change = 0;
     free(s_bg_lists); s_bg_lists = NULL; s_bg_list_count = 0;
     free(s_bg_listed); s_bg_listed = NULL;
     for (int i = 0; i < s_bgimg_count; i++) {
@@ -1519,6 +1527,7 @@ static int key_matches(const HdCond *c, const uint8_t *t16, int32_t index, uint3
     if (c->tile_index < 0) return t16 && memcmp(t16, c->tile16, 16) == 0;  /* CHR-RAM */
     return index == c->tile_index || fallback_index(index) == c->tile_index; /* CHR-ROM */
 }
+static int bg_matches(const HdCond *c, const HdPixel *p);
 static int tile_matches(const HdCond *c, int off, int sprite) {
     const HdPixel *p = &s_pixels[off];
     if (sprite) {
@@ -1528,6 +1537,9 @@ static int tile_matches(const HdCond *c, int off, int sprite) {
         }
         return 0;
     }
+    return bg_matches(c, p);
+}
+static int bg_matches(const HdCond *c, const HdPixel *p) {
     /* With the background off, a CHR RAM pack still sees the tile last drawn
      * here (Mesen keeps its bytes and forgets a CHR ROM tile's number). A room
      * change that blanks the screen holds its layers this way. */
@@ -1536,8 +1548,35 @@ static int tile_matches(const HdCond *c, int off, int sprite) {
     if (s_version >= 100) pal |= (uint32_t)p->bg_p0 << 24;
     return key_matches(c, p->bg_t16, p->bg_index, pal);
 }
+/* During a room change a tile rule's condition on the room depends on the tile. */
+static int asks_room(const HdCond *c) {
+    return s_in_change && !c->is_ppu &&
+           ((c->type == CT_MEM_CHECK_CONST && c->operandA == s_change.address) ||
+            (c->type == CT_MEM_CHECK && (c->operandA == s_change.address || c->operandB == s_change.address)));
+}
+/* The conditions a room change answers in its own way for the background tile
+ * at x,y: their value, or -1. Kept out of cond_eval, which runs for every pixel. */
+static int cond_in_change(const HdCond *c, int x, int y) {
+    if (y < s_change.first_row) return -1;
+    if (asks_room(c)) {
+        const int room = s_change.room(x, y);
+        const int a = c->operandA == s_change.address ? room : read_cond_mem(c, c->operandA);
+        if (c->type == CT_MEM_CHECK_CONST) return cond_cmp(a & c->mask, c->op, (int)c->operandB);
+        const int b = c->operandB == s_change.address ? room : read_cond_mem(c, c->operandB);
+        return cond_cmp(a & c->mask, c->op, b & c->mask);
+    }
+    if (c->type != CT_TILE_NEARBY) return -1;
+    const int px = x + c->x, py = y + c->y;
+    HdPixel tile;
+    if (px >= 0 && px < s_native_w && py >= s_change.first_row && py < 240) return -1;
+    return s_change.outside(x, y, px, py, &tile) ? bg_matches(c, &tile) : -1;
+}
 /* x,y / cur are the current pixel and tile (used by per-pixel conditions only). */
 static int cond_eval(HdCond *c, int x, int y, const HdMatch *cur) {
+    if (s_in_change && cur && !cur->sprite) {
+        const int v = cond_in_change(c, x, y);
+        if (v >= 0) return v;
+    }
     if (c->use_cache && c->cached_frame == g_frame_count + 1) return c->cached_val;
     int r = 0;
     switch (c->type) {

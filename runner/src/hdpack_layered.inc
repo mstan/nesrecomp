@@ -4,7 +4,6 @@
 typedef struct HdTilePlan {
     HdTile *tile;
     struct HdTilePlan *key_next, *plan_next;
-    int dynamic_conds;
 } HdTilePlan;
 
 /* Immutable key ownership and a render-local condition plan. A key's tiles
@@ -40,14 +39,17 @@ static HdKeyGroup *key_group(const HdKey *key, uint32_t hash, int create) {
     return g;
 }
 
+/* One value for every tile of the picture. */
+static int cond_fixed(const HdCond *c) { return c->use_cache && !asks_room(c); }
+
 static void prepare_tile_plan(HdKeyGroup *g) {
     g->epoch = s_plan_epoch; g->plan = NULL;
     HdTilePlan **tail = &g->plan;
     for (HdTilePlan *p = g->first; p; p = p->key_next) {
         HdTile *t = p->tile;
-        int pass = 1;
+        int pass = 1, fixed = 1;
         for (int i = 0; i < t->ncond; ++i) {
-            if (!t->conds[i]->use_cache) continue;
+            if (!cond_fixed(t->conds[i])) { fixed = 0; continue; }
             int v = cond_eval(t->conds[i], 0, 0, NULL);
             if (t->neg[i]) v = !v;
             if (!v) { pass = 0; break; }
@@ -56,7 +58,7 @@ static void prepare_tile_plan(HdKeyGroup *g) {
         *tail = p; tail = &p->plan_next;
         /* No lower-priority candidate can beat this constant winner. Earlier
          * dynamic candidates may still win at their own pixels. */
-        if (!p->dynamic_conds) break;
+        if (fixed) break;
     }
     *tail = NULL;
 }
@@ -89,7 +91,7 @@ static HdTile *find_tile_planned(const HdKey *k, int x, int y, const HdMatch *cu
         HdTile *t = p->tile;
         int pass = 1;
         for (int i = 0; i < t->ncond; ++i) {
-            if (t->conds[i]->use_cache) continue;
+            if (cond_fixed(t->conds[i])) continue;
             int v = cond_eval(t->conds[i], x, y, cur);
             if (t->neg[i]) v = !v;
             if (!v) { pass = 0; break; }
@@ -107,8 +109,6 @@ static int group_add(const HdKey *key, HdTile *t) {
     p->tile = t;
     if (g->last) g->last->key_next = p; else g->first = p;
     g->last = p;
-    for (int k = 0; k < t->ncond; ++k)
-        if (!t->conds[k]->use_cache) ++p->dynamic_conds;
     return 1;
 }
 static void build_key_groups(void) {
