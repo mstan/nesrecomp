@@ -31,7 +31,7 @@ def png_read(path):
 PATTERNS=[bytes([255]*8+[0]*8),bytes([0xf0^(y*3) for y in range(8)]+[0xaa^(y*5) for y in range(8)])]
 
 
-def fixture(chr_ram, sprite16, native_picture=False, split=None):
+def fixture(chr_ram, sprite16, native_picture=False, split=None, wait=0):
     prg=bytearray([0xea]*32768);code=bytearray();labels={};fixups=[]
     def emit(*v):code.extend(v)
     def label(name):labels[name]=0x8000+len(code)
@@ -59,7 +59,7 @@ def fixture(chr_ram, sprite16, native_picture=False, split=None):
         # wait, then two writes to $2005 (columns) or $2006 (rows).
         # 'off': $2001 follows the frame counter, 16 frames on and 16 off.
         register,first,second=(1,0,0) if split=='off' else split
-        nmi=nmi[:-4]+bytes([0x98,0x48,0xa0,11,0xa2,0,0xca,0xd0,0xfd,0x88,0xd0,0xfa,0xa9,first,0x8d,register,0x20,
+        nmi=nmi[:-4]+bytes([0x98,0x48,0xa0,11,0xa2,wait,0xca,0xd0,0xfd,0x88,0xd0,0xfa,0xa9,first,0x8d,register,0x20,
                             0xa9,second,0x8d,register,0x20,0x68,0xa8])+nmi[-4:]
         if split=='off':nmi=nmi[:-6-10]+bytes([0xa5,0,0x29,0x10,0x4a,0x8d,1,0x20])+nmi[-6:]
     prg[0x100:0x100+len(nmi)]=nmi;prg[0x200:0x220]=b''.join(PATTERNS)
@@ -82,7 +82,7 @@ def main():
     si=None
     if hasattr(subprocess,'STARTUPINFO'):si=subprocess.STARTUPINFO();si.dwFlags|=subprocess.STARTF_USESHOWWINDOW;si.wShowWindow=0
     def run(name,rom,pack,frames=24,extra=()):
-        command=[str(args.host.resolve()),str(rom),'--frames',str(frames),'--no-save','--hdpack',str(pack),'--present-out',str(out/(name+'.png')),'--screenshot',str(out/(name+'-native.png')),'--hash-out',str(out/(name+'.hash')),*map(str,extra)]
+        command=[str(args.host.resolve()),str(rom),'--frames',str(frames),'--no-save',*(['--hdpack',str(pack)] if pack else []),'--present-out',str(out/(name+'.png')),'--screenshot',str(out/(name+'-native.png')),'--hash-out',str(out/(name+'.hash')),*map(str,extra)]
         result=subprocess.run(command,capture_output=True,text=True,timeout=90,startupinfo=si,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));(out/(name+'.log')).write_text(result.stdout+result.stderr);assert result.returncode==0,result.stdout+result.stderr
         return png_read(out/(name+'.png'))
     fallback=out/'fallback';fallback.mkdir(exist_ok=True);png_write(fallback/'none.png',16,16,lambda x,y:(0,0,0,0))
@@ -159,6 +159,19 @@ def main():
                         run(name+'-save',splitrom,layer,27,['--align',align,'--save-state',f'20:{state}'])
                         run(name+'-replay',splitrom,layer,27,['--align',align,'--load-state',state])
                         assert (out/(name+'-save.png')).read_bytes()==(out/(name+'-replay.png')).read_bytes()
+                # A pack changes no picture of the console itself. $2006 lands on and
+                # around the row increment at the end of a line here: a unit of wait
+                # is 15 dots, and the first lands near dot 280.
+                if ram:
+                    for wait in [w for w in range(1,150) if 225<=(260+15*w)%341<=270]:
+                        movedrom=out/f'{tag}-moved{wait}.nes';movedrom.write_bytes(fixture(ram,False,args.native_picture,(6,0x02,0x83),wait))
+                        pictures=[]
+                        for kind,used in (('on',fallback),('off',None)):
+                            name=f'{tag}-moved{wait}-{kind}';run(name,movedrom,used,27,extra=['--shot-every',1])
+                            pictures.append([png_read(p)[2] for p in sorted(out.glob(name+'-native_*.png'))])
+                        assert len(pictures[0])==len(pictures[1])>=20
+                        for n,(a,b) in enumerate(zip(*pictures)):
+                            assert a[150:]==b[150:] and a[:80]==b[:80],(tag,wait,n,'a pack changed the console picture')
                 # The background goes off: a CHR RAM pack still sees the tile last drawn.
                 held=out/'held-pack';held.mkdir(exist_ok=True);png_write(held/'red.png',512,480,lambda x,y:(255,0,0,255))
                 key=PATTERNS[0].hex().upper() if ram else '200'  # bank 1 while it is on
