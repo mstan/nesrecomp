@@ -603,6 +603,7 @@ static void eval_load(void)
             uint8_t bits = vram_fetch();
 #ifdef NESRECOMP_CYCLE_HDPACK
             cyc_hdpack_sprite_fetch(slot,address,bits,true,ppu.spr_attr[slot],ppu.sprite_row<height);
+            if (slot == 7 && ppu.scanline < 239) cyc_hdpack_sprites_past_limit(ppu.scanline + 1);
 #else
             (void)address;
 #endif
@@ -658,8 +659,7 @@ static void shift_sprites(void)
     unsigned shifted = ppu_hle_sprite_shift(ppu.spr_x, ppu.spr_lo, ppu.spr_hi,
                                             rendering(), ppu.skipped_dot != 0);
 #ifdef NESRECOMP_CYCLE_HDPACK
-    for (unsigned i = 0; i < 8; ++i)
-        if (shifted & (1u << i)) cyc_hdpack_sprite_shift(i);
+    if (shifted) cyc_hdpack_sprite_shift(shifted);
 #else
     (void)shifted;
 #endif
@@ -670,7 +670,7 @@ static void shift_sprites(void)
             ppu.spr_x[i]--;
         } else if (rendering()) {
 #ifdef NESRECOMP_CYCLE_HDPACK
-            cyc_hdpack_sprite_shift((unsigned)i);
+            cyc_hdpack_sprite_shift(1u << i);
 #endif
             ppu.spr_lo[i] <<= 1;
             ppu.spr_hi[i] <<= 1;

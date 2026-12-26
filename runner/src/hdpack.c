@@ -3,10 +3,12 @@
  *
  * See runner/HDPACK.md for the format spec and integration model. Matching is
  * byte-compatible with Mesen2 Core/NES/HdPacks (HdData.h / HdPackLoader.cpp /
- * HdNesPack.cpp). PNG decode uses stb_image (implemented in chr_codec.c).
+ * HdNesPack.cpp). Pictures decode in hdpack_image.cpp; a PNG it does not take
+ * goes to stb_image (implemented in chr_codec.c).
  */
 #include "hdpack.h"
 #include "hdpack_audio.h"
+#include "hdpack_image.h"
 #include "config.h"
 
 #include <stdio.h>
@@ -46,12 +48,12 @@ struct HdCond;  /* fwd (defined with the condition engine below) */
 
 typedef struct HdTile {
     HdKey          key;
-    uint32_t      *data;            /* w*h premultiplied ARGB8888 */
+    const uint32_t *data;           /* w*h premultiplied ARGB8888, shared (s_arts) */
     int            w, h;            /* 8*scale each */
     int            brightness;      /* 0..255 (or >255 for HDR; rare) */
     int            has_transparent; /* any pixel with alpha != 0xFF */
     int            fully_transparent;
-    uint32_t       job_image;      /* presentation-owned immutable asset ID */
+    uint32_t       job_image;      /* its entry in s_arts; also the published asset ID */
     struct HdCond **conds; int *neg; int ncond;  /* [cond] gate; 0 = unconditional */
     struct HdTile *next;            /* primary hash chain */
 } HdTile;
@@ -71,21 +73,28 @@ typedef struct HdAlias {
     struct HdAlias  *next;
 } HdAlias;
 
-/* ── PNG sheet ────────────────────────────────────────────────────────────── */
+/* ── Pictures ─────────────────────────────────────────────────────────────── */
 
-typedef struct { uint32_t *px; int w, h; } HdSheet;
+/* A PNG by its manifest name, decoded once. NULL image: it failed to load. */
+typedef struct {
+    char     name[256];
+    HdImage *image;
+    int      used;          /* a background draws it: it outlives the parsing */
+} HdPicture;
 
 /* ── Module state ─────────────────────────────────────────────────────────── */
 
 #define HD_NBUCKETS 4096   /* power of two */
 
-static int        s_active = 0;
+int               hdpack_loaded = 0;
 static int        s_scale = 1;
 static int        s_version = 0;
 static int        s_is_chr_ram = 0;
 static char       s_dir[512];
 
-static HdSheet   *s_sheets = NULL;
+static HdPicture *s_pictures = NULL;
+static int        s_picture_count = 0, s_picture_cap = 0;
+static const HdImage **s_sheets = NULL; /* <img> lines, by index; parsing only */
 static int        s_sheet_count = 0, s_sheet_cap = 0;
 
 static HdTile    *s_buckets[HD_NBUCKETS], *s_bucket_tails[HD_NBUCKETS];
@@ -94,8 +103,26 @@ static HdAlias   *s_alias_buckets[HD_NBUCKETS], *s_alias_tails[HD_NBUCKETS];
 static HdTile   **s_all = NULL;        /* every tile (for cleanup) */
 static int        s_all_count = 0, s_all_cap = 0;
 
+/* The distinct tile pictures. Packs repeat the same cell under many rules. */
+typedef struct {
+    uint32_t *data;
+    int       w, h, brightness;
+    uint32_t  hash;
+    int       next;                     /* hash chain, -1 ends */
+} HdArt;
+static HdArt     *s_arts = NULL;
+static int        s_art_count = 0, s_art_cap = 0;
+static int       *s_art_buckets = NULL; /* s_art_cap entries, a power of two */
+
+/* <fallback>: a CHR-ROM tile without rules uses another tile's. -1: none. */
+static int32_t   *s_fallback = NULL;
+static uint32_t   s_fallback_size = 0;
+static int        s_auto_fallback = 0;  /* <options>automaticFallbackTiles */
+static int        s_unlimited_sprites = 0; /* <options>disableSpriteLimit */
+
 static HdPixel   *s_pixels = NULL;     /* side channel, native_w*240 */
-static HdSprite  *s_sprites = NULL;    /* native_w*240*HD_PIXEL_SPRITES records */
+static HdSprite  *s_sprites = NULL;    /* native_w*240*HD_PIXEL_SPRITES records, and
+                                        * as many again for runs <addition> extends */
 static int        s_native_w = 0;
 
 static int        s_skipped_cond = 0;  /* tile rules naming an undefined condition */
@@ -138,6 +165,7 @@ typedef struct HdCond {
     uint64_t    cached_frame;
     int         cached_val;
     struct HdCond *next;       /* name hash chain */
+    int         index;         /* in s_cond_all, set by finalize_backgrounds */
 } HdCond;
 
 #define HDCOND_NBUCKETS 8192
@@ -148,8 +176,7 @@ static int     s_missing_cond = 0; /* background referenced an undefined conditi
 /* ── <background> layers ───────────────────────────────────────────────────── */
 
 typedef struct {
-    char      name[256];
-    uint32_t *px;            /* premultiplied ARGB, w*h */
+    HdImage  *image;
     int       w, h;
     uint32_t  job_image;
 } HdBgImg;
@@ -171,6 +198,12 @@ static HdBgImg **s_bgimgs = NULL; static int s_bgimg_count = 0, s_bgimg_cap = 0;
 static HdBg    **s_bg_sorted = NULL;  /* by ascending priority */
 static int       s_bg_unrenderable = 0; /* parsed but PNG missing */
 static HdBg    **s_actbg = NULL;        /* active this frame (ascending priority) */
+/* A pack may list thousands of alternatives a priority. Each layer is filed
+ * under the one of its conditions the fewest others share, so a frame looks
+ * only at the lists whose condition holds. The last list has no condition. */
+typedef struct { HdCond *cond; int neg, first, count; } HdBgList;
+static HdBgList *s_bg_lists = NULL; static int s_bg_list_count = 0;
+static int      *s_bg_listed = NULL;    /* indices into s_bg_sorted, ascending in a list */
 /* Active layers by priority: [0,behind) under everything (0-9), [behind,mid)
  * between the behind-BG sprites and the BG tile (10-19), [mid,fg) under the
  * front sprites (20-29), [fg,nact) on top (30-39). */
@@ -190,6 +223,10 @@ static void hd_layer_prepare(void);
 static void hd_layer_unload(void);
 static int hd_layer_upscale(const uint32_t *, int, uint32_t *, int, int, int);
 #endif
+
+static int hd_additions_apply(void);
+static void hd_additions_undo(void);
+static void hd_additions_unload(void);
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -269,26 +306,58 @@ static int tile_conds_pass(const HdTile *t, int x, int y, const HdMatch *cur) {
     return 1;
 }
 
-/* Lookup for key `k` at pixel (x,y), as Mesen's GetMatchingTile: a key's rules
- * are tried in manifest order and the first whose conditions all pass wins. The
- * wildcard palette's rules (0xFFFFFFFF, defaultTile=Y) apply only to a tile
- * with no rule of its own. */
-static HdTile *find_tile(const HdKey *k, int x, int y, const HdMatch *cur) {
-    uint32_t h = key_hash(k) & (HD_NBUCKETS - 1);
-    int known = 0;
-    for (HdTile *t = s_buckets[h]; t; t = t->next) {
+static int32_t fallback_index(int32_t index) {
+    return index >= 0 && (uint32_t)index < s_fallback_size ? s_fallback[index] : -1;
+}
+static void set_fallback(uint32_t from, uint32_t to) {
+    enum { MOST = 1 << 20 };            /* 16 MiB of CHR */
+    if (from >= MOST || to >= MOST) return;
+    if (from >= s_fallback_size) {
+        uint32_t size = s_fallback_size ? s_fallback_size : 1024;
+        while (size <= from) size *= 2;
+        int32_t *grown = (int32_t *)realloc(s_fallback, size * sizeof(*grown));
+        if (!grown) return;
+        for (uint32_t i = s_fallback_size; i < size; i++) grown[i] = -1;
+        s_fallback = grown; s_fallback_size = size;
+    }
+    s_fallback[from] = (int32_t)to;
+}
+
+/* The first rule in manifest order whose conditions all pass. *known: the key
+ * has rules at all, and then no other key is consulted. */
+static HdTile *find_rule(const HdKey *k, int x, int y, const HdMatch *cur, int *known) {
+    for (HdTile *t = s_buckets[key_hash(k) & (HD_NBUCKETS - 1)]; t; t = t->next) {
         if (!key_eq(&t->key, k)) continue;
-        known = 1;
+        *known = 1;
         if (tile_conds_pass(t, x, y, cur)) return t;
     }
-    if (known) return NULL;
-
+    return NULL;
+}
+static HdTile *find_wildcard(const HdKey *k, int x, int y, const HdMatch *cur, int *known) {
     HdKey wk = *k;
     wk.palette = 0xFFFFFFFFu;
-    uint32_t wh = key_hash(&wk) & (HD_NBUCKETS - 1);
-    for (HdAlias *a = s_alias_buckets[wh]; a; a = a->next)
-        if (key_eq(&a->key, &wk) && tile_conds_pass(a->tile, x, y, cur)) return a->tile;
+    for (HdAlias *a = s_alias_buckets[key_hash(&wk) & (HD_NBUCKETS - 1)]; a; a = a->next) {
+        if (!key_eq(&a->key, &wk)) continue;
+        *known = 1;
+        if (tile_conds_pass(a->tile, x, y, cur)) return a->tile;
+    }
     return NULL;
+}
+/* Lookup for key `k` at pixel (x,y), as Mesen's GetMatchingTile: the tile's own
+ * rules, else its fallback tile's, else the fallback's and then its own rules
+ * for the wildcard palette (0xFFFFFFFF, defaultTile=Y). */
+static HdTile *find_tile(const HdKey *k, int x, int y, const HdMatch *cur) {
+    int known = 0;
+    HdTile *t = find_rule(k, x, y, cur, &known);
+    if (known) return t;
+    if (!k->is_chr_ram && fallback_index(k->tile_index) >= 0) {
+        HdKey fk = *k;
+        fk.tile_index = fallback_index(k->tile_index);
+        t = find_rule(&fk, x, y, cur, &known);
+        if (!known) t = find_wildcard(&fk, x, y, cur, &known);
+        if (known) return t;
+    }
+    return find_wildcard(k, x, y, cur, &known);
 }
 
 static void track_tile(HdTile *t) {
@@ -297,6 +366,38 @@ static void track_tile(HdTile *t) {
         s_all = (HdTile **)realloc(s_all, s_all_cap * sizeof(HdTile *));
     }
     s_all[s_all_count++] = t;
+}
+
+/* Takes over `data` and returns the art's index, an earlier one's if it looks
+ * the same; -1 when out of memory. */
+static int art_add(uint32_t *data, int w, int h, int brightness) {
+    if (s_art_count == s_art_cap) {
+        int cap = s_art_cap ? s_art_cap * 2 : 1024;
+        HdArt *arts = (HdArt *)realloc(s_arts, (size_t)cap * sizeof(*arts));
+        if (arts) s_arts = arts;
+        int *buckets = arts ? (int *)malloc((size_t)cap * sizeof(*buckets)) : NULL;
+        if (!buckets) { free(data); return -1; }
+        for (int i = 0; i < cap; i++) buckets[i] = -1;
+        for (int i = 0; i < s_art_count; i++) {
+            int *at = &buckets[s_arts[i].hash & (uint32_t)(cap - 1)];
+            s_arts[i].next = *at; *at = i;
+        }
+        free(s_art_buckets); s_art_buckets = buckets; s_art_cap = cap;
+    }
+    const size_t n = (size_t)w * h;
+    uint32_t hash = (uint32_t)brightness;
+    for (size_t i = 0; i < n; i++) { hash = (hash ^ data[i]) * 16777619u; hash ^= hash >> 15; }
+    int *bucket = &s_art_buckets[hash & (uint32_t)(s_art_cap - 1)];
+    for (int i = *bucket; i >= 0; i = s_arts[i].next) {
+        const HdArt *a = &s_arts[i];
+        if (a->hash == hash && a->brightness == brightness && a->w == w && a->h == h &&
+            !memcmp(a->data, data, n * sizeof(*data))) { free(data); return i; }
+    }
+    HdArt *a = &s_arts[s_art_count];
+    a->data = data; a->w = w; a->h = h; a->brightness = brightness;
+    a->hash = hash; a->next = *bucket;
+    *bucket = s_art_count;
+    return s_art_count++;
 }
 
 static void register_tile(HdTile *t, int default_tile) {
@@ -319,17 +420,6 @@ static void register_tile(HdTile *t, int default_tile) {
 
 /* ── PNG sheet loading ────────────────────────────────────────────────────── */
 
-static uint32_t premul(uint32_t argb) {
-    uint32_t a = argb >> 24;
-    if (a >= 0xFF) return argb;
-    uint32_t af = a + 1;
-    uint32_t r = (((argb >> 16) & 0xFF) * af) >> 8;
-    uint32_t g = (((argb >> 8) & 0xFF) * af) >> 8;
-    uint32_t b = ((argb & 0xFF) * af) >> 8;
-    return (a << 24) | (r << 16) | (g << 8) | b;
-}
-
-/* Load dir/name PNG into a new sheet slot (premultiplied). Returns index or -1. */
 static int safe_image_name(const char *name) {
     if(!name || !*name || *name=='/' || *name=='\\' || strchr(name,':'))return 0;
     const char *start=name;
@@ -340,36 +430,81 @@ static int safe_image_name(const char *name) {
     }
     return 1;
 }
-static int load_sheet(const char *name) {
-    if(!safe_image_name(name)){fprintf(stderr,"[HDPack] Unsafe image path rejected\n");return -1;}
-    char path[768];
-    snprintf(path, sizeof(path), "%s/%s", s_dir, name);
-
-    int w, h, comp;
-    unsigned char *rgba = stbi_load(path, &w, &h, &comp, 4);  /* force RGBA */
-    if (!rgba) {
-        fprintf(stderr, "[HDPack] PNG load failed: %s (%s)\n", path, stbi_failure_reason());
-        return -1;
+static HdPicture *picture_slot(const char *name) {
+    if (s_picture_count == s_picture_cap) {
+        int cap = s_picture_cap ? s_picture_cap * 2 : 64;
+        HdPicture *grown = (HdPicture *)realloc(s_pictures, (size_t)cap * sizeof(*grown));
+        if (!grown) return NULL;
+        s_pictures = grown; s_picture_cap = cap;
     }
-
-    uint32_t *px = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
-    if (!px) { stbi_image_free(rgba); return -1; }
-    for (int i = 0; i < w * h; i++) {
-        unsigned char *p = rgba + i * 4;
-        uint32_t argb = ((uint32_t)p[3] << 24) | ((uint32_t)p[0] << 16) |
-                        ((uint32_t)p[1] << 8) | (uint32_t)p[2];
-        px[i] = premul(argb);
+    HdPicture *p = &s_pictures[s_picture_count++];
+    memset(p, 0, sizeof(*p));
+    snprintf(p->name, sizeof(p->name), "%s", name);
+    return p;
+}
+static HdPicture *picture_find(const char *name) {
+    for (int i = 0; i < s_picture_count; i++)
+        if (!strcmp(s_pictures[i].name, name)) return &s_pictures[i];
+    return NULL;
+}
+/* Decodes the pictures added since `first` side by side, each at most once. */
+static void pictures_load(int first) {
+    int count = s_picture_count - first;
+    if (count <= 0) return;
+    enum { PATH = 768 };
+    char *paths = (char *)malloc((size_t)count * PATH);
+    const char **names = (const char **)malloc((size_t)count * sizeof(*names));
+    HdImage **images = (HdImage **)calloc((size_t)count, sizeof(*images));
+    if (paths && names && images) {
+        for (int i = 0; i < count; i++) {
+            char *path = paths + (size_t)i * PATH;
+            snprintf(path, PATH, "%s/%s", s_dir, s_pictures[first + i].name);
+            names[i] = path;
+        }
+        hdpack_images_load(names, (size_t)count, images);
+        for (int i = 0; i < count; i++) {
+            if (!images[i]) {           /* another kind of PNG, or an error to name */
+                int w, h, comp;
+                unsigned char *rgba = stbi_load(names[i], &w, &h, &comp, 4);
+                if (rgba) images[i] = hdpack_image_from_rgba(rgba, (uint32_t)w, (uint32_t)h);
+                if (!images[i])
+                    fprintf(stderr, "[HDPack] PNG load failed: %s (%s)\n", names[i],
+                            rgba ? "too large" : stbi_failure_reason());
+                if (rgba) stbi_image_free(rgba);
+            }
+            s_pictures[first + i].image = images[i];
+        }
     }
-    stbi_image_free(rgba);
-
+    free(paths); free(names); free(images);
+}
+static void picture_want(const char *name) {
+    if (safe_image_name(name) && !picture_find(name)) picture_slot(name);
+}
+static HdPicture *picture_get(const char *name) {
+    if (!safe_image_name(name)) { fprintf(stderr, "[HDPack] Unsafe image path rejected\n"); return NULL; }
+    HdPicture *p = picture_find(name);
+    if (!p) {
+        if (!picture_slot(name)) return NULL;
+        pictures_load(s_picture_count - 1);
+        p = &s_pictures[s_picture_count - 1];
+    }
+    return p->image ? p : NULL;
+}
+/* After parsing, tile sheets have been cut into arts; backgrounds keep theirs. */
+static void pictures_free(int keep_used) {
+    for (int i = 0; i < s_picture_count; i++)
+        if (!keep_used || !s_pictures[i].used) hdpack_image_free(s_pictures[i].image);
+    free(s_pictures); s_pictures = NULL; s_picture_count = s_picture_cap = 0;
+    free((void *)s_sheets); s_sheets = NULL; s_sheet_cap = 0;
+}
+static void load_sheet(const char *name) {
+    const HdPicture *p = picture_get(name);
+    if (!p) return;
     if (s_sheet_count == s_sheet_cap) {
         s_sheet_cap = s_sheet_cap ? s_sheet_cap * 2 : 8;
-        s_sheets = (HdSheet *)realloc(s_sheets, s_sheet_cap * sizeof(HdSheet));
+        s_sheets = (const HdImage **)realloc((void *)s_sheets, s_sheet_cap * sizeof(*s_sheets));
     }
-    s_sheets[s_sheet_count].px = px;
-    s_sheets[s_sheet_count].w = w;
-    s_sheets[s_sheet_count].h = h;
-    return s_sheet_count++;
+    s_sheets[s_sheet_count++] = p->image;
 }
 
 /* ── <tile> processing ────────────────────────────────────────────────────── */
@@ -424,11 +559,11 @@ static void process_tile(const char *cond_str, char *rest) {
     }
     if (brightness < 0) brightness = 0;
 
-    HdSheet *sh = &s_sheets[bitmap_index];
+    const HdImage *sh = s_sheets[bitmap_index];
     int W = 8 * s_scale, H = 8 * s_scale;
-    if (X < 0 || Y < 0 || X + W > sh->w || Y + H > sh->h) {
-        fprintf(stderr, "[HDPack] tile block out of bounds (img %d, %d,%d %dx%d in %dx%d)\n",
-                bitmap_index, X, Y, W, H, sh->w, sh->h);
+    if (X < 0 || Y < 0 || (int64_t)X + W > sh->width || (int64_t)Y + H > sh->height) {
+        fprintf(stderr, "[HDPack] tile block out of bounds (img %d, %d,%d %dx%d in %ux%u)\n",
+                bitmap_index, X, Y, W, H, (unsigned)sh->width, (unsigned)sh->height);
         return;
     }
 
@@ -440,20 +575,21 @@ static void process_tile(const char *cond_str, char *rest) {
     t->w = W; t->h = H;
     t->conds = tc; t->neg = tn; t->ncond = tcn;
     t->brightness = brightness;
-    t->data = (uint32_t *)malloc((size_t)W * H * sizeof(uint32_t));
+    uint32_t *data = (uint32_t *)malloc((size_t)W * H * sizeof(uint32_t));
     t->has_transparent = 0;
     t->fully_transparent = 1;
     for (int y = 0; y < H; y++) {
-        const uint32_t *src = sh->px + (size_t)(Y + y) * sh->w + X;
-        uint32_t *dst = t->data + (size_t)y * W;
+        uint32_t *dst = data + (size_t)y * W;
         for (int x = 0; x < W; x++) {
-            uint32_t v = src[x];
+            uint32_t v = hdpack_page_pixel(&sh->pages, (uint32_t)(X + x), (uint32_t)(Y + y));
             dst[x] = v;
             if ((v & 0xFF000000u) != 0xFF000000u) t->has_transparent = 1;
             if (v & 0xFF000000u) t->fully_transparent = 0;
         }
     }
-
+    const int art = art_add(data, W, H, brightness);
+    if (art < 0) { free(tc); free(tn); free(t); return; }
+    t->job_image = (uint32_t)art; t->data = s_arts[art].data;
     register_tile(t, default_tile);
 }
 
@@ -607,30 +743,14 @@ static void process_condition(char *rest) {
 /* ── <background> parsing ─────────────────────────────────────────────────── */
 
 static HdBgImg *load_bg_img(const char *name) {
-    if(!safe_image_name(name)){fprintf(stderr,"[HDPack] Unsafe background path rejected\n");return NULL;}
+    HdPicture *p = picture_get(name);
+    if (!p) return NULL;
+    p->used = 1;
     for (int i = 0; i < s_bgimg_count; i++)
-        if (!strcmp(s_bgimgs[i]->name, name)) return s_bgimgs[i];   /* dedup */
-
-    char path[768];
-    snprintf(path, sizeof(path), "%s/%s", s_dir, name);
-    int w, h, comp;
-    unsigned char *rgba = stbi_load(path, &w, &h, &comp, 4);
-    if (!rgba) {
-        fprintf(stderr, "[HDPack] background PNG load failed: %s (%s)\n", path, stbi_failure_reason());
-        return NULL;
-    }
+        if (s_bgimgs[i]->image == p->image) return s_bgimgs[i];
     HdBgImg *im = (HdBgImg *)calloc(1, sizeof(HdBgImg));
-    snprintf(im->name, sizeof(im->name), "%s", name);
-    im->w = w; im->h = h;
-    im->px = (uint32_t *)malloc((size_t)w * h * sizeof(uint32_t));
-    for (int i = 0; i < w * h; i++) {
-        unsigned char *p = rgba + i * 4;
-        uint32_t argb = ((uint32_t)p[3] << 24) | ((uint32_t)p[0] << 16) |
-                        ((uint32_t)p[1] << 8) | (uint32_t)p[2];
-        im->px[i] = premul(argb);
-    }
-    stbi_image_free(rgba);
-
+    im->image = p->image;
+    im->w = (int)p->image->width; im->h = (int)p->image->height;
     if (s_bgimg_count == s_bgimg_cap) {
         s_bgimg_cap = s_bgimg_cap ? s_bgimg_cap * 2 : 64;
         s_bgimgs = (HdBgImg **)realloc(s_bgimgs, s_bgimg_cap * sizeof(HdBgImg *));
@@ -693,6 +813,176 @@ static void finalize_backgrounds(void) {
     for (int i = 0; i < s_bg_count; i++) s_bg_sorted[i] = &s_bgs[i];
     qsort(s_bg_sorted, s_bg_count, sizeof(HdBg *), bg_priority_cmp);
     s_actbg = (HdBg **)malloc(s_bg_count * sizeof(HdBg *));
+
+    /* File every layer under its rarest condition (list 2*condition + negated),
+     * or under the last list when it has none. */
+    const int lists = s_cond_count * 2 + 1;
+    int *uses = (int *)calloc((size_t)lists, sizeof(*uses));
+    int *filed = (int *)malloc((size_t)s_bg_count * sizeof(*filed));
+    for (int i = 0; i < s_cond_count; i++) s_cond_all[i]->index = i;
+    for (int i = 0; i < s_bg_count; i++)
+        for (int k = 0; k < s_bgs[i].ncond; k++) uses[s_bgs[i].conds[k]->index * 2 + !!s_bgs[i].neg[k]]++;
+    for (int i = 0; i < s_bg_count; i++) {
+        const HdBg *b = s_bg_sorted[i];
+        filed[i] = lists - 1;
+        for (int k = 0; k < b->ncond; k++) {
+            const int list = b->conds[k]->index * 2 + !!b->neg[k];
+            if (filed[i] == lists - 1 || uses[list] < uses[filed[i]]) filed[i] = list;
+        }
+    }
+    memset(uses, 0, (size_t)lists * sizeof(*uses));
+    for (int i = 0; i < s_bg_count; i++) uses[filed[i]]++;
+    s_bg_lists = (HdBgList *)malloc((size_t)lists * sizeof(*s_bg_lists));
+    s_bg_listed = (int *)malloc((size_t)s_bg_count * sizeof(*s_bg_listed));
+    for (int i = 0, first = 0; i < lists; i++) {
+        if (!uses[i]) continue;
+        HdBgList *list = &s_bg_lists[s_bg_list_count++];
+        list->cond = i == lists - 1 ? NULL : s_cond_all[i / 2];
+        list->neg = i & 1; list->first = first; list->count = uses[i];
+        uses[i] = first;                /* now the list's fill position */
+        first += list->count;
+    }
+    for (int i = 0; i < s_bg_count; i++) s_bg_listed[uses[filed[i]]++] = i;
+    free(uses); free(filed);
+}
+
+/* ── <fallback> and <addition> ────────────────────────────────────────────── */
+
+static void process_fallback(char *rest) {
+    char *tok[3];
+    if (split_commas(rest, tok, 3) == 2) set_fallback(hex_u32(tok[0]), hex_u32(tok[1]));
+}
+
+/* automaticFallbackTiles: a CHR-ROM tile without rules uses those of the first
+ * tile with rules that looks the same. Explicit <fallback> lines win. */
+static void automatic_fallbacks(void) {
+#ifdef NESRECOMP_CYCLE_HDPACK
+    if (!s_auto_fallback || s_is_chr_ram || !hw_cart.chr) return;
+    const uint32_t tiles = hw_cart.info.chr_size / 16;
+    if (!tiles) return;
+    uint32_t size = 1024;
+    while (size < tiles * 2) size *= 2;
+    int32_t *table = (int32_t *)malloc(size * sizeof(*table));
+    if (!table) return;
+    for (uint32_t i = 0; i < size; i++) table[i] = -1;
+    unsigned added = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        const uint32_t count = pass ? tiles : (uint32_t)s_all_count;
+        for (uint32_t i = 0; i < count; i++) {
+            const int32_t index = pass ? (int32_t)i : s_all[i]->key.tile_index;
+            if (index < 0 || (uint32_t)index >= tiles) continue;
+            const uint8_t *bytes = hw_cart.chr + (size_t)index * 16;
+            uint32_t hash = 2166136261u, any = 0;
+            for (int b = 0; b < 16; b++) { hash = (hash ^ bytes[b]) * 16777619u; any |= bytes[b]; }
+            uint32_t at = hash & (size - 1);
+            while (table[at] >= 0 && memcmp(hw_cart.chr + (size_t)table[at] * 16, bytes, 16)) at = (at + 1) & (size - 1);
+            if (!pass) { if (table[at] < 0) table[at] = index; }
+            else if (any && table[at] >= 0 && table[at] != index && fallback_index(index) < 0) {
+                set_fallback((uint32_t)index, (uint32_t)table[at]); added++;
+            }
+        }
+    }
+    free(table);
+    printf("[HDPack] automatic fallback tiles=%u\n", added);
+#endif
+}
+
+/* Wherever the source tile or sprite is drawn, the pack also draws a tile of its
+ * own dx,dy pixels away, behind the sprites already there. */
+typedef struct HdAddition {
+    HdKey source;               /* palette 0xFFFFFFFF: any */
+    HdKey extra;
+    int   dx, dy, order;
+    struct HdAddition *next;    /* in manifest order */
+} HdAddition;
+#define HD_ADDITION_BUCKETS 4096
+static HdAddition *s_additions[HD_ADDITION_BUCKETS];
+static int         s_addition_count = 0;
+/* A frame may be presented twice, so the runs changed for one are put back. */
+typedef struct { uint32_t pixel, sp_first; uint8_t sp_count; } HdExtended;
+static HdExtended *s_extended = NULL;
+static size_t      s_extended_count = 0, s_extended_cap = 0;
+
+static unsigned addition_bucket(const HdKey *tile) {
+    HdKey k = *tile;
+    k.palette = 0;
+    return key_hash(&k) & (HD_ADDITION_BUCKETS - 1);
+}
+static void addition_key(HdKey *key, const char *tile, const char *palette) {
+    memset(key, 0, sizeof(*key));
+    key->palette = hex_u32(palette);
+    key->is_chr_ram = strlen(tile) >= 32;
+    if (key->is_chr_ram) {
+        key->tile_index = -1;
+        for (int i = 0; i < 16; i++) key->tile16[i] = hex_byte(tile + i * 2);
+    } else key->tile_index = (int32_t)hex_u32(tile);
+}
+static void process_addition(char *rest) {
+    char *tok[8];
+    int n = split_commas(rest, tok, 8);
+    if (s_version < 107 || n < 6) return;
+    for (int i = 0; i < n; i++) tok[i] = rstrip(tok[i]);
+    HdAddition *a = (HdAddition *)calloc(1, sizeof(*a));
+    if (!a) return;
+    addition_key(&a->source, tok[0], tok[1]);
+    addition_key(&a->extra, tok[4], tok[5]);
+    if (a->source.is_chr_ram != s_is_chr_ram || a->extra.is_chr_ram != s_is_chr_ram) { free(a); return; }
+    a->dx = atoi(tok[2]); a->dy = atoi(tok[3]);
+    if (s_version >= 108 && n >= 7 && (tok[6][0] == 'Y' || tok[6][0] == 'y')) a->source.palette = 0xFFFFFFFFu;
+    a->order = s_addition_count++;
+    HdAddition **tail = &s_additions[addition_bucket(&a->source)];
+    while (*tail) tail = &(*tail)->next;
+    *tail = a;
+}
+static const HdAddition *addition_next(const HdAddition *a, const HdKey *k) {
+    for (; a; a = a->next)
+        if ((a->source.palette == 0xFFFFFFFFu || a->source.palette == k->palette) &&
+            (k->is_chr_ram ? !memcmp(a->source.tile16, k->tile16, 16) : a->source.tile_index == k->tile_index))
+            return a;
+    return NULL;
+}
+/* Appends one sprite to a pixel's run, moved to the pool's second half first. */
+static int extend_sprites(uint32_t at, const HdSprite *sp) {
+    HdPixel *p = &s_pixels[at];
+    if (p->sp_count >= HD_PIXEL_SPRITES) return 1;
+    const uint32_t own = ((uint32_t)s_native_w * 240 + at) * HD_PIXEL_SPRITES;
+    if (p->sp_first != own || !p->sp_count) {
+        if (s_extended_count == s_extended_cap) {
+            size_t cap = s_extended_cap ? s_extended_cap * 2 : 1024;
+            HdExtended *grown = (HdExtended *)realloc(s_extended, cap * sizeof(*grown));
+            if (!grown) return 0;
+            s_extended = grown; s_extended_cap = cap;
+        }
+        const HdExtended was = { at, p->sp_first, p->sp_count };
+        s_extended[s_extended_count++] = was;
+        memcpy(&s_sprites[own], &s_sprites[p->sp_first], p->sp_count * sizeof(*s_sprites));
+        p->sp_first = own;
+    }
+    s_sprites[own + p->sp_count++] = *sp;
+    return 1;
+}
+static int add_from(const HdKey *key, const HdSprite *source, int x, int y) {
+    HdKey fallback = *key;
+    if (!key->is_chr_ram) fallback.tile_index = fallback_index(key->tile_index);
+    const HdAddition *own = addition_next(s_additions[addition_bucket(key)], key);
+    const HdAddition *other = key->is_chr_ram || fallback.tile_index < 0 || fallback.tile_index == key->tile_index
+        ? NULL : addition_next(s_additions[addition_bucket(&fallback)], &fallback);
+    while (own || other) {
+        const HdAddition *a;
+        if (own && (!other || own->order < other->order)) { a = own; own = addition_next(own->next, key); }
+        else { a = other; other = addition_next(other->next, &fallback); }
+        const int64_t nx = (int64_t)x + (source->hm ? -(int64_t)a->dx : a->dx);
+        const int64_t ny = (int64_t)y + (source->vm ? -(int64_t)a->dy : a->dy);
+        if (nx < 0 || nx >= s_native_w || ny < 0 || ny >= 240) continue;
+        HdSprite sp = *source;
+        sp.index = a->extra.tile_index; sp.t16 = a->extra.tile16;
+        sp.p0_inverted = (uint8_t)~(a->extra.palette >> 24);
+        sp.p1 = (uint8_t)(a->extra.palette >> 16); sp.p2 = (uint8_t)(a->extra.palette >> 8);
+        sp.p3 = (uint8_t)a->extra.palette;
+        sp.opaque = 0;                  /* no native color of its own */
+        if (!extend_sprites((uint32_t)(ny * s_native_w + nx), &sp)) return 0;
+    }
+    return 1;
 }
 
 /* ── Parsing driver ───────────────────────────────────────────────────────── */
@@ -726,7 +1016,14 @@ static void parse_line(char *line) {
             !hdpack_audio_define(L[1] == 'b', (unsigned)a, (unsigned)t, s_dir, tok[2]))
             s_audio_invalid = 1;
     }
-    else if (!strncmp(L, "<options>", 9))    { if (strstr(L + 9, "disableOriginalTiles")) s_disable_orig = 1; }
+    else if (!strncmp(L, "<fallback>", 10))  process_fallback(L + 10);
+    else if (!strncmp(L, "<addition>", 10))  process_addition(L + 10);
+    else if (!strncmp(L, "<options>", 9)) {
+        if (strstr(L + 9, "disableOriginalTiles"))   s_disable_orig = 1;
+        if (strstr(L + 9, "automaticFallbackTiles")) s_auto_fallback = 1;
+        if (strstr(L + 9, "disableSpriteLimit"))     s_unlimited_sprites = 1;
+        if (strstr(L + 9, "alternateRegisterRange")) hdpack_audio_alternate_registers(1);
+    }
     else if (!strncmp(L, "<overscan>", 10)) {
         char buf[64]; char *tok[4];
         snprintf(buf, sizeof(buf), "%s", L + 10);
@@ -744,24 +1041,30 @@ static void parse_line(char *line) {
 void hdpack_invalidate_conditions(void) {
     for(int i=0;i<s_cond_count;i++)s_cond_all[i]->cached_frame=UINT64_MAX;
 }
-int hdpack_active(void) { return s_active; }
-int hdpack_scale(void)  { return s_active ? s_scale : 1; }
-HdPixel *hdpack_pixels(void) { return s_active ? s_pixels : NULL; }
-HdSprite *hdpack_sprites(void) { return s_active ? s_sprites : NULL; }
+int hdpack_active(void) { return hdpack_loaded; }
+int hdpack_scale(void)  { return hdpack_loaded ? s_scale : 1; }
+HdPixel *hdpack_pixels(void) { return hdpack_loaded ? s_pixels : NULL; }
+HdSprite *hdpack_sprites(void) { return hdpack_loaded ? s_sprites : NULL; }
 HdJobOffset *hdpack_line_scroll(void) { return s_line_scroll; }
-int hdpack_recording(void)   { return s_active; }
+int hdpack_unlimited_sprites(void) { return hdpack_loaded && s_unlimited_sprites; }
 
 void hdpack_frame_begin(void) {
-    if (s_active && s_pixels)
+    if (hdpack_loaded && s_pixels)
         memset(s_pixels, 0, (size_t)s_native_w * 240 * sizeof(HdPixel));
 }
 
+/* Records for every pixel, twice when <addition> rules need room to extend. */
+static HdSprite *sprite_pool(int native_w) {
+    return (HdSprite *)calloc((size_t)native_w * 240 * HD_PIXEL_SPRITES * (s_addition_count ? 2 : 1),
+                              sizeof(HdSprite));
+}
+
 int hdpack_resize(int native_w) {
-    if (!s_active) return 0;
+    if (!hdpack_loaded) return 0;
     if (native_w <= 0) return -1;
     if (native_w == s_native_w) return 0;
     HdPixel *np = (HdPixel *)calloc((size_t)native_w * 240, sizeof(HdPixel));
-    HdSprite *ns = (HdSprite *)calloc((size_t)native_w * 240 * HD_PIXEL_SPRITES, sizeof(HdSprite));
+    HdSprite *ns = sprite_pool(native_w);
     if (!np || !ns) {
         free(np); free(ns);
         fprintf(stderr, "[HDPack] side channel realloc to %dx240 failed; pack unloaded\n",
@@ -790,13 +1093,16 @@ void hdpack_unload(void) {
     for (int i = 0; i < s_all_count; i++) {
         if (s_all[i]) {
             free(s_all[i]->conds); free(s_all[i]->neg);
-            if (!jobs_own_pixels) free(s_all[i]->data);
             free(s_all[i]);
         }
     }
     free(s_all); s_all = NULL; s_all_count = s_all_cap = 0;
-    for (int i = 0; i < s_sheet_count; i++) free(s_sheets[i].px);
-    free(s_sheets); s_sheets = NULL; s_sheet_count = s_sheet_cap = 0;
+    if (!jobs_own_pixels) for (int i = 0; i < s_art_count; i++) free(s_arts[i].data);
+    free(s_arts); s_arts = NULL; free(s_art_buckets); s_art_buckets = NULL; s_art_count = s_art_cap = 0;
+    pictures_free(1); s_sheet_count = 0;
+    free(s_fallback); s_fallback = NULL; s_fallback_size = 0;
+    s_auto_fallback = s_unlimited_sprites = 0;
+    hd_additions_unload();
 
     /* conditions */
     for (int i = 0; i < s_cond_count; i++) free(s_cond_all[i]);
@@ -807,10 +1113,11 @@ void hdpack_unload(void) {
     free(s_bgs); s_bgs = NULL; s_bg_count = s_bg_cap = 0;
     free(s_bg_sorted); s_bg_sorted = NULL;
     free(s_actbg); s_actbg = NULL; s_nact = 0;
+    free(s_bg_lists); s_bg_lists = NULL; s_bg_list_count = 0;
+    free(s_bg_listed); s_bg_listed = NULL;
     for (int i = 0; i < s_bgimg_count; i++) {
         if (!s_bgimgs[i]) continue;
-        if (!jobs_own_pixels || s_bgimgs[i]->job_image == HD_JOB_NO_IMAGE)
-            free(s_bgimgs[i]->px);
+        if (!jobs_own_pixels) hdpack_image_free(s_bgimgs[i]->image);
         free(s_bgimgs[i]);
     }
     free(s_bgimgs); s_bgimgs = NULL; s_bgimg_count = s_bgimg_cap = 0;
@@ -818,10 +1125,37 @@ void hdpack_unload(void) {
 
     free(s_pixels); s_pixels = NULL;
     free(s_sprites); s_sprites = NULL;
-    s_active = 0; s_scale = 1; s_version = 0;
+    hdpack_loaded = 0; s_scale = 1; s_version = 0;
     s_skipped_cond = 0; s_has_overscan = 0; s_native_w = 0;
     s_dir[0] = '\0';
     hd_jobs_unload();
+}
+
+static char *read_manifest(FILE *f) {
+    if (fseek(f, 0, SEEK_END)) return NULL;
+    long size = ftell(f);
+    if (size < 0 || fseek(f, 0, SEEK_SET)) return NULL;
+    char *text = (char *)malloc((size_t)size + 1);
+    if (!text) return NULL;
+    if (fread(text, 1, (size_t)size, f) != (size_t)size) { free(text); return NULL; }
+    text[size] = '\0';
+    for (long i = 0; i < size; i++) if (!text[i]) text[i] = ' ';
+    return text;
+}
+static const char *next_line(const char *line) {
+    const char *end = strchr(line, '\n');
+    return end ? end + 1 : NULL;
+}
+static void want_line_picture(const char *line) {
+    if (*line == '[') while (*line && *line != '\n' && *line++ != ']') {}
+    const int sheet = !strncmp(line, "<img>", 5);
+    if (!sheet && strncmp(line, "<background>", 12)) return;
+    line += sheet ? 5 : 12;
+    char name[256];
+    size_t n = strcspn(line, sheet ? "\r\n" : ",\r\n");
+    if (n >= sizeof(name)) return;
+    memcpy(name, line, n); name[n] = '\0';
+    picture_want(rstrip(name));
 }
 
 int hdpack_load(const char *dir, int is_chr_ram_game, int native_w) {
@@ -839,13 +1173,24 @@ int hdpack_load(const char *dir, int is_chr_ram_game, int native_w) {
     }
 
     register_builtin_conds();   /* hmirror/vmirror, before any [cond] rules resolve */
-    char line[2048];
-    while (fgets(line, sizeof(line), f)) parse_line(line);
+    char *text = read_manifest(f);
     fclose(f);
+    if (!text) { fprintf(stderr, "[HDPack] %s: hires.txt is unreadable\n", dir); hdpack_unload(); return -1; }
+    /* The pictures first, together: decoding them is most of the start-up. */
+    for (const char *line = text; line; line = next_line(line)) want_line_picture(line);
+    pictures_load(0);
+    for (char *line = text, *next; line; line = next) {
+        next = (char *)next_line(line);
+        if (next) next[-1] = '\0';
+        parse_line(line);
+    }
+    free(text);
+    pictures_free(1);
     if (s_audio_invalid || !hdpack_audio_validate_sources()) {
         fprintf(stderr, "[HDPack] Invalid or conflicting audio declaration\n");
         hdpack_unload(); return -1;
     }
+    automatic_fallbacks();
     finalize_backgrounds();
 #if defined(NESRECOMP_HDPACK_LAYER_PLANS) && NESRECOMP_HDPACK_LAYER_PLANS
     hd_layer_prepare();
@@ -861,13 +1206,14 @@ int hdpack_load(const char *dir, int is_chr_ram_game, int native_w) {
 
     s_native_w = native_w;
     s_pixels = (HdPixel *)calloc((size_t)native_w * 240, sizeof(HdPixel));
-    s_sprites = (HdSprite *)calloc((size_t)native_w * 240 * HD_PIXEL_SPRITES, sizeof(HdSprite));
+    s_sprites = sprite_pool(native_w);
     if (!s_pixels || !s_sprites) { hdpack_unload(); return -1; }
 
-    s_active = 1;
+    hdpack_loaded = 1;
     printf("[HDPack] loaded %s: ver=%d scale=%dx imgs=%d tiles=%d (%s match)\n",
            dir, s_version, s_scale, s_sheet_count, s_all_count,
            s_is_chr_ram ? "CHR-RAM content" : "CHR-ROM index");
+    printf("[HDPack] distinct tile pictures=%d additions=%d\n", s_art_count, s_addition_count);
     printf("[HDPack] conditions=%d backgrounds=%d (%d unique PNGs)%s\n",
            s_cond_count, s_bg_count, s_bgimg_count,
            s_disable_orig ? "  [disableOriginalTiles]" : "");
@@ -1021,6 +1367,10 @@ static HdKey bg_key(const HdPixel *p, HdMatch *cur) {
     if (s_version >= 100) k.palette |= (uint32_t)p->bg_p0 << 24;
     return k;
 }
+static uint32_t sprite_palette(const HdSprite *sp) {
+    uint32_t pal = ((uint32_t)sp->p1 << 16) | ((uint32_t)sp->p2 << 8) | (uint32_t)sp->p3;
+    return s_version >= 100 ? pal | (uint32_t)(uint8_t)~sp->p0_inverted << 24 : pal;
+}
 static HdKey sprite_key(const HdSprite *sp, HdMatch *cur) {
     HdKey k; memset(&k, 0, sizeof(k));
     memset(cur, 0, sizeof(*cur));
@@ -1029,8 +1379,7 @@ static HdKey sprite_key(const HdSprite *sp, HdMatch *cur) {
     k.is_chr_ram = s_is_chr_ram;
     if (s_is_chr_ram) { if (sp->t16) memcpy(k.tile16, sp->t16, 16); }
     else              k.tile_index = sp->index;
-    k.palette = ((uint32_t)sp->p1 << 16) | ((uint32_t)sp->p2 << 8) | (uint32_t)sp->p3;
-    if (s_version >= 100) k.palette |= 0xFF000000u;
+    k.palette = sprite_palette(sp);
     return k;
 }
 static HdTile *match_bg(const HdPixel *p, int x, int y) {
@@ -1040,6 +1389,54 @@ static HdTile *match_bg(const HdPixel *p, int x, int y) {
 static HdTile *match_sprite(const HdSprite *sp, int x, int y) {
     HdMatch cur; HdKey k = sprite_key(sp, &cur);
     return find_tile(&k, x, y, &cur);
+}
+
+/* Extends this frame's sprites with the pack's additions, in reading order: one
+ * may start another further on. The caller undoes it after drawing. Returns 0
+ * when out of memory. */
+static int hd_additions_apply(void) {
+    if (!s_addition_count) return 1;
+    HdKey tile; HdMatch cur;
+    const HdPixel *last = NULL;         /* neighbours mostly share the tile */
+    int last_adds = 0;
+    for (int y = 0; y < 240; y++) for (int x = 0; x < s_native_w; x++) {
+        const HdPixel *p = &s_pixels[(size_t)y * s_native_w + x];
+        for (int k = 0; k < p->sp_count; k++) {
+            const HdSprite source = s_sprites[p->sp_first + k];
+            const HdKey key = sprite_key(&source, &cur);
+            if (!add_from(&key, &source, x, y)) return 0;
+        }
+        if (!p->bg_has) continue;
+        if (!last || p->bg_index != last->bg_index || p->bg_t16 != last->bg_t16 ||
+            memcmp(&p->bg_p0, &last->bg_p0, 4)) {
+            tile = bg_key(p, &cur); last = p;
+            last_adds = 1;
+            if (!s_additions[addition_bucket(&tile)]) {
+                HdKey other = tile;
+                other.tile_index = tile.is_chr_ram ? -1 : fallback_index(tile.tile_index);
+                last_adds = other.tile_index >= 0 && s_additions[addition_bucket(&other)];
+            }
+        }
+        if (!last_adds) continue;
+        HdSprite source; memset(&source, 0, sizeof(source));
+        source.ox = p->bg_ox; source.oy = p->bg_oy;
+        if (!add_from(&tile, &source, x, y)) return 0;
+    }
+    return 1;
+}
+static void hd_additions_undo(void) {
+    while (s_extended_count) {
+        const HdExtended *was = &s_extended[--s_extended_count];
+        s_pixels[was->pixel].sp_first = was->sp_first;
+        s_pixels[was->pixel].sp_count = was->sp_count;
+    }
+}
+static void hd_additions_unload(void) {
+    for (int i = 0; i < HD_ADDITION_BUCKETS; i++) {
+        while (s_additions[i]) { HdAddition *next = s_additions[i]->next; free(s_additions[i]); s_additions[i] = next; }
+    }
+    s_addition_count = 0;
+    free(s_extended); s_extended = NULL; s_extended_count = s_extended_cap = 0;
 }
 
 /* The PPU settles priority between sprites first: an opaque behind-BG sprite
@@ -1092,16 +1489,14 @@ static int cond_cmp(int a, HdCondOp op, int b) {
 static int key_matches(const HdCond *c, const uint8_t *t16, int32_t index, uint32_t pal) {
     if (!c->ignore_palette && pal != c->palette) return 0;
     if (c->tile_index < 0) return t16 && memcmp(t16, c->tile16, 16) == 0;  /* CHR-RAM */
-    return index == c->tile_index;                                          /* CHR-ROM */
+    return index == c->tile_index || fallback_index(index) == c->tile_index; /* CHR-ROM */
 }
 static int tile_matches(const HdCond *c, int off, int sprite) {
     const HdPixel *p = &s_pixels[off];
     if (sprite) {
         const HdSprite *sp = s_sprites + p->sp_first;
         for (int i = 0; i < p->sp_count; i++) {
-            uint32_t pal = ((uint32_t)sp[i].p1 << 16) | ((uint32_t)sp[i].p2 << 8) | sp[i].p3;
-            if (s_version >= 100) pal |= 0xFF000000u;
-            if (key_matches(c, sp[i].t16, sp[i].index, pal)) return 1;
+            if (key_matches(c, sp[i].t16, sp[i].index, sprite_palette(&sp[i]))) return 1;
         }
         return 0;
     }
@@ -1185,22 +1580,26 @@ static void eval_backgrounds_for_frame(void) {
     s_nact = 0;
     s_band_behind = s_band_mid = s_band_fg = s_hud_rows = 0;
     if (!s_actbg) return;
-    int selected_priority = -1;
-    for (int i = 0; i < s_bg_count; i++) {
-        HdBg *b = s_bg_sorted[i];
-        /* Each priority is an ordered list of alternatives, not a stack. */
-        if (b->priority == selected_priority) continue;
-        int act = 1;
-        for (int k = 0; k < b->ncond; k++) {
-            int v = cond_eval(b->conds[k], 0, 0, NULL);
-            if (b->neg[k]) v = !v;
-            if (!v) { act = 0; break; }
+    /* Each priority is an ordered list of alternatives, not a stack: the first
+     * whose conditions all hold is shown. */
+    int chosen[HD_PRIORITIES];
+    for (int i = 0; i < HD_PRIORITIES; i++) chosen[i] = s_bg_count;
+    for (int i = 0; i < s_bg_list_count; i++) {
+        const HdBgList *list = &s_bg_lists[i];
+        if (list->cond && cond_eval(list->cond, 0, 0, NULL) == (list->neg != 0)) continue;
+        for (int n = list->first; n < list->first + list->count; n++) {
+            const HdBg *b = s_bg_sorted[s_bg_listed[n]];
+            if (s_bg_listed[n] >= chosen[b->priority]) continue;
+            int k = 0;
+            while (k < b->ncond && cond_eval(b->conds[k], 0, 0, NULL) != (b->neg[k] != 0)) k++;
+            if (k == b->ncond) chosen[b->priority] = s_bg_listed[n];
         }
-        if (act) {
-            scroll_layer(b, s_layer_rows[s_nact]);
-            s_actbg[s_nact++] = b;   /* preserves priority order */
-            selected_priority = b->priority;
-        }
+    }
+    for (int i = 0; i < HD_PRIORITIES; i++) {
+        if (chosen[i] == s_bg_count) continue;
+        HdBg *b = s_bg_sorted[chosen[i]];
+        scroll_layer(b, s_layer_rows[s_nact]);
+        s_actbg[s_nact++] = b;
     }
     s_band_behind = s_band_mid = s_band_fg = s_nact;
     for (int i = 0; i < s_nact; i++) {
@@ -1221,11 +1620,11 @@ static void eval_backgrounds_for_frame(void) {
         for (int sy = 0; sy < 240; sy++) {
             int py = (sy + b->rows[sy].y) * s_scale;
             if (py < 0 || py >= b->img->h) break;
-            const uint32_t *row = b->img->px + (long)py * b->img->w;
             int opaque = 0;
             for (int sx = 0; sx < s_native_w; sx++) {
                 int px = (sx + b->rows[sy].x) * s_scale;
-                if (px >= 0 && px < b->img->w && (row[px] >> 24) == 0xFF) { opaque = 1; break; }
+                if (px >= 0 && px < b->img->w &&
+                    (hdpack_page_pixel(&b->img->image->pages, (uint32_t)px, (uint32_t)py) >> 24) == 0xFF) { opaque = 1; break; }
             }
             if (!opaque) break;
             rows = sy + 1;
@@ -1251,12 +1650,11 @@ static void blend_bg_block(uint32_t *dst, int hd_w, const HdBg *b, int sx, int s
     for (int dy = 0; dy < s; dy++) {
         int py = (sy + at.y) * s + dy;
         if (py < 0 || py >= im->h) continue;
-        const uint32_t *row = im->px + (long)py * im->w;
         uint32_t *out = dst + (long)dy * hd_w;
         for (int dx = 0; dx < s; dx++) {
             int px = (sx + at.x) * s + dx;
             if (px < 0 || px >= im->w) continue;
-            uint32_t v = row[px];
+            uint32_t v = hdpack_page_pixel(&im->image->pages, (uint32_t)px, (uint32_t)py);
             if (b->brightness != 255) v = adjust_brightness(v, b->brightness);
             uint32_t a = v >> 24;
             if (!a) continue;
@@ -1284,7 +1682,7 @@ static void draw_sprite(uint32_t *dst, int hd_w, const HdSprite *sp, const HdTil
 }
 
 void hdpack_upscale(const uint32_t *native_fb, int native_w, uint32_t *hd_buf) {
-    if (!s_active) return;
+    if (!hdpack_loaded) return;
 #if !(defined(NESRECOMP_HDPACK_PLAN_REFERENCE) && NESRECOMP_HDPACK_PLAN_REFERENCE) && \
     !(defined(NESRECOMP_HDPACK_JOBS_REFERENCE) && NESRECOMP_HDPACK_JOBS_REFERENCE)
     const HdJobFrame *jobs = hdpack_prepare_jobs(native_fb, native_w);
@@ -1300,9 +1698,10 @@ void hdpack_upscale(const uint32_t *native_fb, int native_w, uint32_t *hd_buf) {
     int s = s_scale, hd_w = native_w * s;
     int hide_orig = s_disable_orig || s_opt_hide_orig;
 
+    hd_additions_apply();               /* out of memory: without the rest of them */
     eval_backgrounds_for_frame();
 #if defined(NESRECOMP_HDPACK_LAYER_PLANS) && NESRECOMP_HDPACK_LAYER_PLANS
-    if (hd_layer_upscale(native_fb, native_w, hd_buf, s, hd_w, hide_orig)) return;
+    if (hd_layer_upscale(native_fb, native_w, hd_buf, s, hd_w, hide_orig)) { hd_additions_undo(); return; }
 #endif
 
     for (int sy = 0; sy < 240; sy++) {
@@ -1342,6 +1741,7 @@ void hdpack_upscale(const uint32_t *native_fb, int native_w, uint32_t *hd_buf) {
             for (int i = s_band_fg; i < s_nact; i++) blend_bg_block(dst, hd_w, s_actbg[i], sx, sy, s);
         }
     }
+    hd_additions_undo();
 }
 
 #if defined(NESRECOMP_HDPACK_LAYER_PLANS) && NESRECOMP_HDPACK_LAYER_PLANS

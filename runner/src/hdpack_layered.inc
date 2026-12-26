@@ -71,10 +71,16 @@ static HdTile *find_tile_planned(const HdKey *k, int x, int y, const HdMatch *cu
     if (!entry->valid || !key_eq(&entry->key, k)) {
         entry->key = *k; entry->valid = 1;
         entry->group = key_group(k, hash, 0);
-        if (!entry->group) {
-            HdKey wildcard = *k; wildcard.palette = 0xffffffffu;
-            entry->group = key_group(&wildcard, key_hash(&wildcard), 0);
+        HdKey other = *k;
+        if (!entry->group && !k->is_chr_ram && fallback_index(k->tile_index) >= 0) {
+            other.tile_index = fallback_index(k->tile_index);
+            entry->group = key_group(&other, key_hash(&other), 0);
+            other.palette = 0xffffffffu;
+            if (!entry->group) entry->group = key_group(&other, key_hash(&other), 0);
+            other.tile_index = k->tile_index;
         }
+        other.palette = 0xffffffffu;
+        if (!entry->group) entry->group = key_group(&other, key_hash(&other), 0);
     }
     HdKeyGroup *g = entry->group;
     if (!g) return NULL;
@@ -130,10 +136,9 @@ static void blend_bg_rows(uint32_t *dst, int hd_w, const HdBg *b, int first_y, i
         const int left = ox < 0 ? -ox : 0;
         const int right = im->w - ox < hd_w ? im->w - ox : hd_w;
         if (left >= right || y < -oy || y >= im->h - oy) continue;
-        const uint32_t *src = im->px + (long)(y + oy) * im->w + ox + left;
         uint32_t *out = dst + (long)y * hd_w + left;
         for (int x = left; x < right; ++x) {
-            uint32_t v = *src++;
+            uint32_t v = hdpack_page_pixel(&im->image->pages, (uint32_t)(x + ox), (uint32_t)(y + oy));
             if (b->brightness != 255) v = adjust_brightness(v, b->brightness);
             uint32_t a = v >> 24;
             if (a) {

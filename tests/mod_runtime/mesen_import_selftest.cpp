@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
         std::string error;
         check(NESRecomp::mod_runtime_initialize(argv[3], argv[4], crc, &error), error.c_str());
         const auto* provider = NESRecomp::mod_runtime_launcher_provider();
-        if (mode != "resume" && mode != "resume-patch") {
+        if (mode.rfind("resume", 0) != 0) {
             if (mode != "preloaded") {
                 const bool installed = provider->install_archive(provider->ctx, argv[2]);
                 check(installed, provider->last_error(provider->ctx));
@@ -40,7 +40,15 @@ int main(int argc, char** argv) {
             check(provider->feature_resource_get(provider->ctx, package_id, "hd-pack", 0, &resource), "resource info");
             check(resource.required && !resource.verified && std::strstr(resource.file_patterns, "*.zip"), "resource contract");
             check(!provider->feature_enable(provider->ctx, package_id, "hd-pack", 1), "enabled without a download");
-            const bool imported = provider->feature_resource_set_path(provider->ctx, package_id, "hd-pack", "source-pack", argv[6]);
+            check(resource.import_on_select && provider->feature_resource_import, "the launcher would import on its window's thread");
+            char why[256] = {}; int told = 0;
+            const auto select_file = [&](const char* path) {
+                return provider->feature_resource_import(provider->ctx, package_id, "hd-pack", "source-pack", path, argv[5],
+                    [](void* user, float, const char* text) { if (text && *text) ++*static_cast<int*>(user); }, &told, why, sizeof why) != 0;
+            };
+            const bool imported = select_file(argv[6]);
+            check(told > 0, "the import did not say what it is doing");
+            check(imported || (why[0] && !std::strcmp(why, provider->last_error(provider->ctx))), "a refusal without its reason");
             if (mode == "reject" || mode == "missing-patch") {
                 check(!imported, "unsafe or unsupported download accepted");
                 check(!nes_mod_hd_pack(), "invalid import exposed assets");
@@ -58,6 +66,9 @@ int main(int argc, char** argv) {
             }
             check(imported, provider->last_error(provider->ctx));
             check(provider->feature_resource_get(provider->ctx, package_id, "hd-pack", 0, &resource) && resource.verified, "Browse did not report import");
+            check(!select_file(argv[5]) && why[0], "the game's own ROM was taken for a pack");
+            check(provider->feature_resource_get(provider->ctx, package_id, "hd-pack", 0, &resource) && resource.verified &&
+                  !std::strcmp(resource.path, argv[6]), "a refused download replaced the chosen pack");
             const bool enabled = provider->feature_enable(provider->ctx, package_id, "hd-pack", 1);
             check(enabled, provider->last_error(provider->ctx));
         }
@@ -75,6 +86,14 @@ int main(int argc, char** argv) {
         if (mode == "patch" || mode == "resume-patch")
             check(pack->patched_payload && pack->patched_payload[0] == 0xa9,
                   "synthetic memory overlay was not staged");
+        if (mode == "cartridge" || mode == "resume-cartridge") {
+            // The synthetic patch adds one CHR bank filled with $5A.
+            check(pack->patched_image && pack->image_size == original.size()+8192 && !pack->patched_payload,
+                  "resized cartridge was not staged");
+            check(!std::memcmp(pack->patched_image+16, original.data()+16, original.size()-16) &&
+                  pack->patched_image[5] == 1 && pack->patched_image[original.size()] == 0x5a &&
+                  pack->patched_image[pack->image_size-1] == 0x5a, "resized cartridge has the wrong bytes");
+        } else check(mode == "preloaded" || !pack->patched_image, "unexpected cartridge replacement");
         check(mode != "bad-base", "unsupported original revision accepted");
         const auto cache = fs::path(pack->directory).parent_path();
         check(fs::is_directory(cache/"notices"), "creator notices not retained");
@@ -87,7 +106,8 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         const std::string mode = argv[1];
         const std::string message = error.what();
-        if (mode == "bad-base" && message.find("does not support this original ROM revision") != std::string::npos) {
+        if (mode == "bad-base" && (message.find("does not support this original ROM revision") != std::string::npos ||
+                                   message.find("requires a different original ROM revision") != std::string::npos)) {
             std::cout << "PASS: incompatible original ROM refused: " << error.what() << '\n'; return 0;
         }
         std::cerr << "FAIL: " << error.what() << '\n'; return 1;

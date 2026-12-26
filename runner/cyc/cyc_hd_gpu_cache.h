@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 enum {
-    HD_GPU_PAGE_SIZE = 128,
+    HD_GPU_PAGE_SIZE = HD_IMAGE_PAGE,
     HD_GPU_PAGE_MAX_SLOTS = 2048,
     HD_GPU_PAGE_MAX_LOGICAL = 1024 * 1024
 };

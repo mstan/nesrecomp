@@ -65,6 +65,8 @@ bool cyc_hdpack_mod_prepare(void) {
             fprintf(stderr,"[Mods] HD overlay conflicts with the loaded cartridge\n");
             return false;
         }
+        /* Only a cartridge made for the pack talks to its audio registers. */
+        if(pack->patched_image)hdpack_audio_connect();
         memcpy(fingerprint,pack->fingerprint,sizeof fingerprint);
     }
     nes_mod_lock_hd_pack();
@@ -87,52 +89,65 @@ static void fetch_tile(HdFetchedTile *tile,uint16_t address,uint8_t value,bool h
      * pattern fetches. Other tile rows are a content key, not guest reads. */
     tile->bytes[row+(high?8:0)]=value;
 }
-void cyc_hdpack_bg_fetch(uint16_t address,uint8_t value,bool high) {
-    if(hdpack_recording())fetch_tile(&pipeline.bg_fetch,address,value,high);
+void cyc_hdpack_record_bg_fetch(uint16_t address,uint8_t value,bool high) {
+    fetch_tile(&pipeline.bg_fetch,address,value,high);
 }
-void cyc_hdpack_bg_reload(void) {
-    if(!hdpack_recording())return;
-    for(unsigned i=0;i<8;i++){pipeline.bg[i]=pipeline.bg_fetch;pipeline.bg[i].x=(uint8_t)(7-i);}
+void cyc_hdpack_record_bg_reload(void) {
+    for(unsigned i=0;i<8;i++) {
+        HdFetchedTile *tile=&pipeline.bg[(pipeline.bg_head+i)&15];
+        *tile=pipeline.bg_fetch;tile->x=(uint8_t)(7-i);
+    }
 }
-void cyc_hdpack_bg_shift(void) {
-    if(!hdpack_recording())return;
-    for(unsigned i=15;i;i--)pipeline.bg[i]=pipeline.bg[i-1];
-    memset(&pipeline.bg[0],0,sizeof pipeline.bg[0]);
+void cyc_hdpack_record_bg_shift(void) {
+    pipeline.bg_head=(pipeline.bg_head+15)&15;
+    memset(&pipeline.bg[pipeline.bg_head],0,sizeof pipeline.bg[0]);
 }
-void cyc_hdpack_sprite_fetch(unsigned slot,uint16_t address,uint8_t value,bool high,unsigned attr,bool in_range) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_sprite_fetch(unsigned slot,uint16_t address,uint8_t value,bool high,unsigned attr,bool in_range) {
     HdFetchedTile *tile=&pipeline.sprite[slot];
     fetch_tile(tile,address,value,high);
     /* An unused slot still fetches a tile; the sprite unit outputs nothing. */
     tile->attr=(uint8_t)attr;tile->valid=in_range;
     if(!high)pipeline.sprite_x[slot]=0;
 }
-void cyc_hdpack_sprite_rows_begin(void) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_sprites_past_limit(unsigned line) {
+    if(!hdpack_unlimited_sprites())return;
+    for(unsigned x=0;x<256;x++)pipeline.row_cover[x]&=0xff;
+    for(unsigned i=0,slot=0,height=ppu.sprite16?16:8;i<64;i++) {
+        const uint8_t *oam=&ppu.oam[i*4];
+        unsigned row=line-1u-oam[0];
+        if(row>=height || slot++<8)continue;
+        if(oam[2]&0x80)row=height-1-row;
+        uint16_t address=(uint16_t)(height==16?(oam[1]&1)<<12|(oam[1]&0xfe)<<4|(row&8)<<1|(row&7):
+                                    ppu.sprite_table<<12|oam[1]<<4|row);
+        cyc_hdpack_record_sprite_row(slot-1,address,cyc_render_chr(address),
+                                     cyc_render_chr((uint16_t)(address+8)),oam[2],oam[3]);
+    }
+}
+void cyc_hdpack_record_sprite_rows_begin(void) {
     memset(pipeline.sprite,0,sizeof pipeline.sprite);memset(pipeline.row_cover,0,sizeof pipeline.row_cover);
 }
-void cyc_hdpack_sprite_row(unsigned slot,uint16_t address,uint8_t lo,uint8_t hi,unsigned attr,unsigned x) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_sprite_row(unsigned slot,uint16_t address,uint8_t lo,uint8_t hi,unsigned attr,unsigned x) {
     HdFetchedTile *tile=&pipeline.sprite[slot];
     fetch_tile(tile,address,lo,false);fetch_tile(tile,address+8,hi,true);
     tile->attr=(uint8_t)attr;tile->x=(uint8_t)x;
-    for(unsigned i=x;i<x+8 && i<256;i++)pipeline.row_cover[i]|=(uint8_t)(1u<<slot);
+    for(unsigned i=x;i<x+8 && i<256;i++)pipeline.row_cover[i]|=UINT64_C(1)<<slot;
 }
-void cyc_hdpack_sprite_shift(unsigned slot) {
-    if(hdpack_recording() && pipeline.sprite_x[slot]<8)pipeline.sprite_x[slot]++;
+void cyc_hdpack_record_sprite_shift(unsigned slots) {
+    uint64_t all;memcpy(&all,pipeline.sprite_x,8);
+    if(all==UINT64_C(0x0808080808080808))return;    /* every sprite has passed */
+    for(unsigned i=0;i<8;i++)pipeline.sprite_x[i]+=(uint8_t)(slots>>i&(pipeline.sprite_x[i]<8));
 }
-void cyc_hdpack_clock(void) {
-    if(!hdpack_recording())return;
-    pipeline.color[3]=pipeline.color[2];pipeline.color[2]=pipeline.color[1];pipeline.color[1]=pipeline.color[0];
+void cyc_hdpack_record_clock(void) {
+    unsigned next=(pipeline.color_head+3)&3;
+    pipeline.color[next]=pipeline.color[pipeline.color_head];pipeline.color_head=next;
 }
-void cyc_hdpack_line(unsigned y) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_line(unsigned y) {
     pipeline.line_scroll[y].t=ppu.t;pipeline.line_scroll[y].fine_x=ppu.fine_x;
 }
 static HdRecordedPixel *pixel(unsigned bg_color,unsigned bg_palette) {
-    HdRecordedPixel *p=&pipeline.color[0];memset(p,0,sizeof(*p));
+    HdRecordedPixel *p=&pipeline.color[pipeline.color_head];memset(p,0,sizeof(*p));
     p->bg_index=-1;p->backdrop=ppu.palette[0];
-    const HdFetchedTile *bg=&pipeline.bg[15-ppu.fine_x];
+    const HdFetchedTile *bg=&pipeline.bg[(pipeline.bg_head+15-ppu.fine_x)&15];
     if(ppu.show_bg && (ppu.dot>8 || ppu.show_bg8) && bg->valid) {
         p->bg_valid=1;p->bg_index=bg->index;memcpy(p->bg_tile,bg->bytes,16);
         p->bg_x=bg->x;p->bg_y=bg->row;p->bg_color=(uint8_t)bg_color;p->bg_pal[0]=ppu.palette[0];
@@ -147,37 +162,38 @@ static bool cover(HdRecordedPixel *p,unsigned *count,unsigned slot,unsigned x) {
     const HdFetchedTile *tile=&pipeline.sprite[slot];
     if(!tile->valid || x>7)return true;
     pipeline.line_sprite[ppu.scanline][slot]=*tile;
-    p->sp[*count]=(uint8_t)(HD_SPRITE_REF|slot<<3|x);
+    p->sp[*count]=(uint16_t)(HD_SPRITE_REF|slot<<3|x);
     return ++*count<HD_PIXEL_SPRITES;
+}
+static void cover_slots(HdRecordedPixel *p,unsigned *count,uint64_t slots,unsigned x) {
+    for(unsigned i=0;slots;i++,slots>>=1)
+        if((slots&1) && !cover(p,count,i,x-pipeline.sprite[i].x))return;
 }
 static void sprite_palettes(HdRecordedPixel *p) {
     for(unsigned i=0;i<12;i++)p->sp_pal[i]=ppu.palette[17+i+i/3];
 }
-void cyc_hdpack_pixel(unsigned bg_color,unsigned bg_palette) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_pixel(unsigned bg_color,unsigned bg_palette) {
     HdRecordedPixel *p=pixel(bg_color,bg_palette);
     if(ppu.scanline>=240 || !ppu.show_spr || (ppu.dot<=8 && !ppu.show_spr8))return;
     unsigned count=0;
     for(unsigned i=0;i<8;i++)
         if((ppu.spr_x[i]==0 || ppu.skipped_dot) && !cover(p,&count,i,pipeline.sprite_x[i]))break;
+    uint64_t more=hdpack_unlimited_sprites()?pipeline.row_cover[ppu.dot-1]&~UINT64_C(0xff):0;
+    if(count<HD_PIXEL_SPRITES)cover_slots(p,&count,more,ppu.dot-1);
     if(count)sprite_palettes(p);
 }
-void cyc_hdpack_row_pixel(unsigned bg_color,unsigned bg_palette,bool sprites) {
-    if(!hdpack_recording())return;
+void cyc_hdpack_record_row_pixel(unsigned bg_color,unsigned bg_palette,bool sprites) {
     HdRecordedPixel *p=pixel(bg_color,bg_palette);
-    unsigned x=ppu.dot-1,slots=sprites && x<256 && ppu.scanline<240?pipeline.row_cover[x]:0,count=0;
-    if(!slots)return;
-    for(unsigned i=0;i<8;i++)
-        if((slots>>i&1) && !cover(p,&count,i,x-pipeline.sprite[i].x))break;
+    unsigned x=ppu.dot-1,count=0;
+    if(sprites && x<256 && ppu.scanline<240)cover_slots(p,&count,pipeline.row_cover[x],x);
     if(count)sprite_palettes(p);
 }
-void cyc_hdpack_blank(uint8_t backdrop) {
-    if(!hdpack_recording())return;
-    memset(&pipeline.color[0],0,sizeof pipeline.color[0]);pipeline.color[0].bg_index=-1;pipeline.color[0].backdrop=backdrop;
+void cyc_hdpack_record_blank(uint8_t backdrop) {
+    HdRecordedPixel *p=&pipeline.color[pipeline.color_head];
+    memset(p,0,sizeof *p);p->bg_index=-1;p->backdrop=backdrop;
 }
-void cyc_hdpack_output(int x,int y) {
-    if(!hdpack_recording())return;
-    HdRecordedPixel *p=&recorded[y*256+x],drawn=*p;*p=pipeline.color[3];
+void cyc_hdpack_record_output(int x,int y) {
+    HdRecordedPixel *p=&recorded[y*256+x],drawn=*p;*p=pipeline.color[(pipeline.color_head+3)&3];
     if(!p->bg_valid){memcpy(p->bg_tile,drawn.bg_tile,16);memcpy(p->bg_pal,drawn.bg_pal,4);}
     unsigned emphasis=ppu.emphasis;
     if(hw_pal())emphasis=(emphasis&4)|((emphasis&1)<<1)|((emphasis&2)>>1);
@@ -217,7 +233,7 @@ static void prepare_pixels(void) {
         p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop,r->mask);
         p->sp_first=used;
         for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
-            const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&7];
+            const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&63];
             const uint8_t *palette=&r->sp_pal[(tile->attr&3)*3];
             HdSprite *sp=&sprites[used++];memset(sp,0,sizeof(*sp));p->sp_count++;
             sp->index=tile->index;sp->t16=tile->bytes;

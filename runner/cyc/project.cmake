@@ -513,8 +513,11 @@ endfunction()
 # host runs the program compiled from it (cyc_native_program_select) with that
 # image's region, and mods target every image's identity. An image whose ROM
 # is not supplied is left out: a build carries the dumps it was given.
+# OVERLAY: a cartridge that exists only while the game runs, made from the
+# player's ROM by an HD pack's own patch (NESModHdPack patched_image). It is
+# compiled the same way, but is no ROM to choose and no identity mods name.
 function(nesrecomp_add_cycle_image)
-    cmake_parse_arguments(IMG "" "NAME;ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;REGION" "" ${ARGN})
+    cmake_parse_arguments(IMG "OVERLAY" "NAME;ROM;GAME_CONFIG;SEED_FILE;CAPTURE_FILE;REGION" "" ${ARGN})
     if(IMG_UNPARSED_ARGUMENTS OR NOT IMG_NAME MATCHES "^[a-z0-9_]+$")
         message(FATAL_ERROR "nesrecomp_add_cycle_image: NAME (a-z, 0-9, _) is required; unknown arguments: ${IMG_UNPARSED_ARGUMENTS}")
     endif()
@@ -526,9 +529,9 @@ function(nesrecomp_add_cycle_image)
         return()
     endif()
     set_property(GLOBAL APPEND PROPERTY NESRECOMP_CYC_IMAGES "${IMG_NAME}")
-    foreach(key ROM GAME_CONFIG SEED_FILE CAPTURE_FILE REGION)
+    foreach(key ROM GAME_CONFIG SEED_FILE CAPTURE_FILE REGION OVERLAY)
         set(value "${IMG_${key}}")
-        if(value AND NOT key STREQUAL "REGION")
+        if(value AND NOT key MATCHES "^(REGION|OVERLAY)$")
             get_filename_component(value "${value}" ABSOLUTE)
         endif()
         set_property(GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${IMG_NAME}_${key} "${value}")
@@ -589,8 +592,11 @@ function(_nesrecomp_cyc_add_images target root recompiler primary_region images 
     foreach(name IN LISTS images)
         _nesrecomp_cyc_prepare_image(${target} "${root}" "${recompiler}" ${name} ${index} image_sources image_launcher image_crc)
         list(APPEND sources ${image_sources})
-        list(APPEND launcher "${image_launcher}")
-        list(APPEND crcs "${image_crc}")
+        get_property(image_overlay GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${name}_OVERLAY)
+        if(NOT image_overlay)
+            list(APPEND launcher "${image_launcher}")
+            list(APPEND crcs "${image_crc}")
+        endif()
         get_property(image_region GLOBAL PROPERTY NESRECOMP_CYC_IMAGE_${name}_REGION)
         _nesrecomp_cyc_region_value("${image_region}" region)
         list(APPEND programs "${name}|${region}")

@@ -13,14 +13,37 @@ enum {
 };
 #define HD_JOB_NO_IMAGE UINT32_MAX
 
-/* Immutable source pixels. Brightness is normalized to [0,65025], which
- * preserves saturated HDR channel results while bounding shader products.
+/* A large picture as pages: columns*rows pointers, row-major, each to 128x128
+ * premultiplied ARGB pixels, or NULL where the picture is empty. Equal pages
+ * may share their pixels. */
+#define HD_IMAGE_PAGE 128u
+typedef struct {
+    uint32_t columns, rows;
+    const uint32_t *const *page;
+} HdJobPages;
+
+/* Immutable source pixels, flat or, with pixels NULL, in pages. Brightness is
+ * normalized to [0,65025], which preserves saturated HDR channel results while
+ * bounding shader products.
  * Tile images carry tile brightness; background images carry 255, and each
  * background draw supplies its own brightness. IDs index this pack's array. */
 typedef struct {
     const uint32_t *pixels;
     uint32_t width, height, brightness;
+    const HdJobPages *pages;
 } HdJobImage;
+
+/* The pixels from (x,y), inside the image, to the right: *run of them lie side
+ * by side at the result, or are all transparent when it is NULL. */
+static inline const uint32_t *hdpack_image_run(const HdJobImage *im, uint32_t x, uint32_t y,
+                                               uint32_t *run)
+{
+    if (im->pixels) { *run = im->width - x; return im->pixels + (size_t)y * im->width + x; }
+    const uint32_t left = HD_IMAGE_PAGE - x % HD_IMAGE_PAGE;
+    *run = left < im->width - x ? left : im->width - x;
+    const uint32_t *page = im->pages->page[(size_t)(y / HD_IMAGE_PAGE) * im->pages->columns + x / HD_IMAGE_PAGE];
+    return page ? page + (y % HD_IMAGE_PAGE) * HD_IMAGE_PAGE + x % HD_IMAGE_PAGE : NULL;
+}
 
 /* Eight uint32 words, in this order, for two RGBA32UI job texels. flags holds
  * the background tile's mode (skip/solid/image), or HD_JOB_NATIVE. An image's

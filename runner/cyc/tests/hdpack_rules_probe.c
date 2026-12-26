@@ -46,9 +46,10 @@ const char *stbi_failure_reason(void) { return "not in this fixture"; }
 static uint8_t bytes[3][16];
 static uint32_t native[256*240],direct[256*240],planned[256*240],rendered[256*240];
 
+static int chr_rom;
 static void load(const char *rules) {
     hdpack_unload();
-    snprintf(s_dir,sizeof s_dir,"pack");s_is_chr_ram=1;
+    snprintf(s_dir,sizeof s_dir,"pack");s_is_chr_ram=!chr_rom;
     register_builtin_conds();
     char text[4096];snprintf(text,sizeof text,"<ver>108\n<scale>1\n<img>cells.png\n%s",rules);
     for(char *line=strtok(text,"\n");line;line=strtok(NULL,"\n")) {
@@ -56,8 +57,8 @@ static void load(const char *rules) {
     }
     finalize_backgrounds();build_key_groups();
     s_native_w=256;s_pixels=calloc(256*240,sizeof *s_pixels);
-    s_sprites=calloc(256*240*HD_PIXEL_SPRITES,sizeof *s_sprites);assert(s_pixels&&s_sprites);
-    s_active=1;s_opt_debug=s_opt_hide_orig=0;
+    s_sprites=sprite_pool(256);assert(s_pixels&&s_sprites);
+    hdpack_loaded=1;s_opt_debug=s_opt_hide_orig=0;
     for(int i=0;i<256*240;i++){native[i]=NATIVE;s_pixels[i].backdrop=BACKDROP;}
 }
 static HdPixel *background(int x,int y,int tile,int opaque) {
@@ -200,6 +201,58 @@ int main(void) {
     expect(9,101,RAMP(9+8+101,101+16+240+50),"every line has its own scroll");
     expect(9,238,RAMP(9+8+238,238+16+240+119),"every line has its own scroll");
     for(int y=0;y<240;y++)hdpack_line_scroll()[y]=(HdJobOffset){0,0};
+
+    /* Many alternatives: the first that holds, whatever condition it is filed under. */
+    load("<condition>a,memoryCheckConstant,20,==,1\n<condition>b,memoryCheckConstant,21,==,1\n"
+         "<condition>c,memoryCheckConstant,22,==,1\n"
+         "[a&b]<background>layer1.png,1,0,0,30\n[b&c]<background>layer2.png,1,0,0,30\n"
+         "[!a&c]<background>layer3.png,1,0,0,30\n[a]<background>layer4.png,1,0,0,30\n"
+         "<background>layer6.png,1,0,0,30\n[c]<background>layer8.png,1,0,0,30\n");
+    for(int m=0;m<8;m++) {
+        static const uint32_t shown[8]={6,4,6,1,3,4,2,1};
+        g_ram[0x20]=m&1;g_ram[0x21]=m>>1&1;g_ram[0x22]=m>>2&1;render();
+        expect(0,0,0xff000000u|shown[m],"the first alternative whose conditions hold");
+    }
+    memset(g_ram,0,sizeof g_ram);
+
+    /* CHR ROM: tiles are numbers, and a tile without rules may borrow another's. */
+    chr_rom=1;
+    load("<fallback>21,20\n<fallback>31,30\n<fallback>41,40\n"
+         T(0,"20",BG,"") "<tile>0,30," BG ",8,0,1,Y\n" T(8,"31",BG,"[hmirror]")
+         "<tile>0,40,0F040506,16,0,1,Y\n<tile>0,41,0F070809,8,0,1,Y\n");
+    for(int i=0;i<4;i++)background(i,0,0,1)->bg_index=(int[]){0x21,0x31,0x41,0x20}[i];
+    render();
+    expect(0,0,RED,"a tile without rules uses its fallback's");
+    expect(1,0,BG_NATIVE,"rules of its own that fail do not fall back");
+    expect(2,0,BLUE,"the fallback's default tile precedes its own");
+    expect(3,0,RED,"the fallback itself");
+
+    load("<fallback>12,11\n" T(0,"50",SP,"") T(8,"51","FA111213","") T(16,"52",SP,"")
+         "<addition>10,FF000000,2,1,50," SP ",Y\n<addition>11," SP ",3,0,51,FA111213\n"
+         "<addition>20," BG ",0,2,52," SP "\n<addition>50," SP ",1,0,52," SP "\n");
+    for(int again=0;again<2;again++) {
+        sprite(100,100,2,1,0)->index=0x10;
+        HdSprite *f=sprite(110,100,2,1,0);f->index=0x10;f->hm=1;f->vm=1;
+        HdSprite *g=sprite(114,100,2,1,0);g->index=0x10;g->hm=1;
+        sprite(120,100,2,1,0)->index=0x12;
+        sprite(130,100,2,1,0)->index=0x10;sprite(132,101,2,1,0)->index=0x77;
+        background(140,100,2,1)->bg_index=0x20;
+        render();
+        expect(100,100,SP_NATIVE,"the source of an addition is drawn as before");
+        expect(102,101,RED,"an addition draws its tile beside the source");
+        expect(103,101,BLUE,"an added tile may start another");
+        expect(108,99,RED,"a flipped source mirrors the distance");
+        expect(107,99,NATIVE,"pixels are read in order: one already passed starts none");
+        expect(112,101,RED,"a tile flipped across only");
+        expect(111,101,BLUE,"passes its flip on");
+        expect(123,100,GREEN,"an addition through a fallback, with its own palette byte");
+        expect(132,101,SP_NATIVE,"an addition goes behind the sprites already there");
+        expect(140,102,BLUE,"a background tile may start one");
+        assert(s_pixels[101*256+102].sp_count==0 && s_pixels[101*256+132].sp_count==1);
+        memset(s_pixels,0,256*240*sizeof *s_pixels);
+        for(int i=0;i<256*240;i++)s_pixels[i].backdrop=BACKDROP;
+    }
+    chr_rom=0;
 
     hdpack_unload();
     if(failures)return 1;

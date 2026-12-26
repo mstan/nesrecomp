@@ -176,9 +176,13 @@ static bool upload_assets(CycHdGpu *s,const HdJobFrame *f,uint64_t bytes,uint64_
         uint32_t w=im->width-x,h=im->height-y;
         if(w>HD_GPU_PAGE_SIZE)w=HD_GPU_PAGE_SIZE;
         if(h>HD_GPU_PAGE_SIZE)h=HD_GPU_PAGE_SIZE;
-        texture(s,1,GL_TEXTURE_2D_ARRAY);g->PixelStorei(GL_UNPACK_ROW_LENGTH,(GLint)im->width);
+        /* A page is the pages' own unit; an empty one still needs its zeros. */
+        static const uint32_t empty[HD_GPU_PAGE_SIZE*HD_GPU_PAGE_SIZE];
+        uint32_t run;const uint32_t *source=hdpack_image_run(im,x,y,&run);
+        const bool flat=im->pixels!=NULL;
+        texture(s,1,GL_TEXTURE_2D_ARRAY);g->PixelStorei(GL_UNPACK_ROW_LENGTH,flat?(GLint)im->width:HD_IMAGE_PAGE);
         g->TexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,(GLint)slot,(GLsizei)w,(GLsizei)h,1,
-            GL_RED_INTEGER,GL_UNSIGNED_INT,im->pixels+(size_t)y*im->width+x);
+            GL_RED_INTEGER,GL_UNSIGNED_INT,source?source:empty);
         *uploaded+=(uint64_t)w*h*4;dirty=true;
     }
     g->PixelStorei(GL_UNPACK_ROW_LENGTH,0);

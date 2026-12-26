@@ -49,7 +49,10 @@ const void *cyc_session_mods_provider(void);
  * prepared configuration), so the commit runs the selection the lobby
  * settled, a host's set adopted for the session included, and never
  * persists it; offline it is PLAY's commit of the player's own selection. */
-bool cyc_session_mods_start(const char *image_path, bool online, char *err, size_t err_len);
+/* `committed` runs once the selection is settled and before any plugin starts:
+ * the host inserts the cartridge an HD pack brings. */
+bool cyc_session_mods_start(const char *image_path, bool online, bool (*committed)(char *err, size_t err_len),
+                            char *err, size_t err_len);
 /* Activate the committed plugins again after the selection changed in the
  * running game (the runtime menu's Mods rows). */
 void cyc_session_mods_reapply(void);
@@ -72,8 +75,12 @@ void cyc_session_input(uint8_t buttons[2]);
 void cyc_session_logical_input(const uint8_t *buttons, unsigned seats);
 void cyc_session_game_input(const uint32_t *buttons, unsigned seats);
 unsigned cyc_session_audio_rate(unsigned fallback);
-/* rate is the actual producer/device rate, including negotiated SDL changes. */
-void cyc_session_audio_mix(int16_t *samples, size_t count, unsigned rate);
+/* Channels worth playing: two when the HD pack has stereo tracks, else one. */
+unsigned cyc_session_audio_channels(void);
+/* rate is the actual producer/device rate, including negotiated SDL changes.
+ * samples holds count mono ones and has room for count times channels, which it
+ * holds interleaved on return. */
+void cyc_session_audio_mix(int16_t *samples, size_t count, unsigned channels, unsigned rate);
 /* True while a PCM overlay consumes every produced sample (see cyc_core.h
  * cyc_audio_output_unobserved). */
 bool cyc_session_audio_consumers(void);

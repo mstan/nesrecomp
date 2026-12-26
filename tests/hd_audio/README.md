@@ -1,6 +1,7 @@
 The Ogg fixtures are original procedural sine tones, not game audio. Generate
 with FFmpeg's `sine` source: mono 440 Hz at 22050 Hz for 0.05 seconds; stereo
-660 Hz at 48000 Hz for 0.07 seconds, encoded with libvorbis. They exercise the
+660 Hz at 48000 Hz for 0.07 seconds, encoded with libvorbis; `sides.ogg` has
+500 Hz on the left and 900 Hz on the right, also 0.07 seconds at 48000 Hz. They exercise the
 native stream decoder, resampler, transport and current-build state contract.
 
 Configure this directory with CMake, build, and run CTest. The runtime decoder

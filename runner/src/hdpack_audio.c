@@ -12,10 +12,11 @@
 
 enum { MAX_TRACKS = 512, MAX_VOICES = 8, STATE_WORDS = 8 + MAX_VOICES * 6 };
 typedef struct { unsigned key; char *path; } Track;
+typedef struct { int16_t mono, side[2]; } Sample;   /* the downmix, left and right */
 typedef struct {
     stb_vorbis *decoder;
     unsigned key, frame, fraction, rate, length, channels;
-    int16_t a, b;
+    Sample a, b;
     unsigned looping;
 } Voice;
 static Track tracks[MAX_TRACKS];
@@ -23,6 +24,9 @@ static unsigned track_count;
 static Voice voices[MAX_VOICES]; /* zero is the single BGM owner */
 static unsigned album, loop_music, paused, bgm_volume = 128, sfx_volume = 128;
 static unsigned track_error, replacement;
+static int stereo;                      /* a track has two channels */
+int hdpack_audio_connected;
+static int alternate_registers;
 
 static unsigned key_of(int music, unsigned a, unsigned t) {
     return (music ? 0x10000u : 0) | (a << 8) | t;
@@ -42,6 +46,15 @@ void hdpack_audio_reset(void) {
     memset(tracks, 0, sizeof(tracks)); track_count = 0;
     album = loop_music = paused = track_error = replacement = 0;
     bgm_volume = sfx_volume = 128;
+    hdpack_audio_connected = alternate_registers = stereo = 0;
+}
+void hdpack_audio_alternate_registers(int alternate) { alternate_registers = alternate != 0; }
+void hdpack_audio_connect(void) { hdpack_audio_connected = 1; }
+unsigned hdpack_audio_register(unsigned address, int write) {
+    if (!hdpack_audio_connected) return 0;
+    if (!alternate_registers) return address >= 0x4100 && address <= (write ? 0x4106u : 0x4104u) ? address : 0;
+    if (write) return address >= 0x3002 && address <= 0x3062 && (address & 15) == 2 ? 0x4100 + (address >> 4 & 7) : 0;
+    return address == 0x4018 || address == 0x4019 ? address + 0xe8 : 0;
 }
 int hdpack_audio_define(int music, unsigned a, unsigned t,
                         const char *directory, const char *filename) {
@@ -72,19 +85,21 @@ int hdpack_audio_available(int music, unsigned a, unsigned t) {
 int hdpack_audio_current_music(void) {
     return voices[0].decoder ? (int)(voices[0].key & 0xffff) : -1;
 }
-static int read_sample(Voice *v, int16_t *out) {
+static int16_t pcm16(float value) {
+    return (int16_t)(value > 32767 ? 32767 : value < -32768 ? -32768 : value);
+}
+static int read_sample(Voice *v, Sample *out) {
     /* Pull one frame through stb's interleaved float API. Its internal packet
-     * buffer amortizes decode; stereo is downmixed into the runner's mono bus. */
+     * buffer amortizes decode. */
     float sample[2];
     int n = stb_vorbis_get_samples_float_interleaved(v->decoder, 2, sample, 2);
     if (!n && v->looping && stb_vorbis_seek_start(v->decoder))
         n = stb_vorbis_get_samples_float_interleaved(v->decoder, 2, sample, 2);
     if (!n) return 0;
-    float value = v->channels == 1 ? sample[0] * 32768.0f :
-                                    (sample[0] + sample[1]) * 16384.0f;
-    if (value > 32767) value = 32767;
-    if (value < -32768) value = -32768;
-    *out = (int16_t)value;
+    if (v->channels == 1) sample[1] = sample[0];
+    out->mono = pcm16(v->channels == 1 ? sample[0] * 32768.0f : (sample[0] + sample[1]) * 16384.0f);
+    out->side[0] = pcm16(sample[0] * 32768.0f);
+    out->side[1] = pcm16(sample[1] * 32768.0f);
     return 1;
 }
 static int open_voice(Voice *v, unsigned key, unsigned looping,
@@ -115,6 +130,7 @@ int hdpack_audio_validate_sources(void) {
             fprintf(stderr,"[HD audio] Invalid or unavailable source: %s\n",tracks[i].path);
             return 0;
         }
+        if (v.channels == 2) stereo = 1;
         close_voice(&v);
     }
     return 1;
@@ -168,21 +184,26 @@ int hdpack_audio_active(void) {
     for(unsigned i=0;i<MAX_VOICES;++i) if(voices[i].decoder) return 1;
     return 0;
 }
-void hdpack_audio_mix(int16_t *samples, size_t count, unsigned rate) {
-    if (!samples || !rate) return;
+int hdpack_audio_stereo(void) { return stereo; }
+void hdpack_audio_mix(int16_t *samples, size_t count, unsigned channels, unsigned rate) {
+    if (!samples || !rate || channels < 1 || channels > 2) return;
     int playing=0;
     for(unsigned i=0;i<MAX_VOICES;++i)
         if(voices[i].decoder && (i || !paused)) {playing=1;break;}
     if(!playing) return;
     for (size_t n = 0; n < count; ++n) {
-        int mixed = samples[n];
+        int16_t *out = samples + n * channels;
+        int mixed[2] = {out[0], out[channels - 1]};
         for (unsigned i = 0; i < MAX_VOICES; ++i) {
             Voice *v = &voices[i];
             if (!v->decoder || (!i && paused)) continue;
             /* Fraction is a source-frame fraction in Q32, independent of the
              * host sample rate and therefore valid across device changes. */
-            int value = v->a + (int)(((int64_t)v->b-v->a) * v->fraction / 4294967296LL);
-            mixed += value * (int)(i ? sfx_volume : bgm_volume) / 255;
+            for (unsigned c = 0; c < channels; ++c) {
+                const int a = channels == 1 ? v->a.mono : v->a.side[c], b = channels == 1 ? v->b.mono : v->b.side[c];
+                const int value = a + (int)(((int64_t)b - a) * v->fraction / 4294967296LL);
+                mixed[c] += value * (int)(i ? sfx_volume : bgm_volume) / 255;
+            }
             uint64_t phase = (uint64_t)v->fraction + ((uint64_t)v->rate << 32) / rate;
             while (phase >= 4294967296ULL && v->decoder) {
                 phase -= 4294967296ULL;
@@ -195,9 +216,8 @@ void hdpack_audio_mix(int16_t *samples, size_t count, unsigned rate) {
             }
             if (v->decoder) v->fraction = (unsigned)phase;
         }
-        if (mixed > 32767) mixed = 32767;
-        if (mixed < -32768) mixed = -32768;
-        samples[n] = (int16_t)mixed;
+        for (unsigned c = 0; c < channels; ++c)
+            out[c] = (int16_t)(mixed[c] > 32767 ? 32767 : mixed[c] < -32768 ? -32768 : mixed[c]);
     }
 }
 static void state_put32(uint8_t *p, unsigned value) {

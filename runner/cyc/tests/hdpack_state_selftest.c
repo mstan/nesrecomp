@@ -94,19 +94,27 @@ int main(void) {
         /* Active records retain the original complete format, even if zero. */
         active=1;memset(data,0,size);
         int full=save_part(part,buf,1024*1024);assert(full==(int)(sizeof(HdStateHeader)+size));
-        HdStateHeader h;memcpy(&h,buf,sizeof h);assert(h.version==6 && h.active==1);
+        HdStateHeader h;memcpy(&h,buf,sizeof h);assert(h.version==8 && h.active==1);
         assert(load_checked(part,buf,full));
         check_epoch_free_save(part,buf,full,again,1024*1024);
         active=0;assert(!load_checked(part,buf,full));
     }
-    static const struct {uint8_t sp[HD_PIXEL_SPRITES];bool ok;} refs[]={
-        {{0x80},true},{{0x80,0xbf,0x89,0x92},true},{{0x3f},false},{{0,0x80},false},{{0x80,0,0x80},false},{{0xc0},false}};
+    static const struct {uint16_t sp[HD_PIXEL_SPRITES];bool ok;} refs[]={
+        {{0x8000},true},{{0x8000,0x81ff,0x8009,0x8012},true},{{0x1ff},false},{{0,0x8000},false},
+        {{0x8000,0,0x8000},false},{{0x8200},false}};
     active=1;
     for(unsigned i=0;i<sizeof refs/sizeof refs[0];i++) {
         memset(recorded,0,sizeof recorded);memcpy(recorded[17].sp,refs[i].sp,sizeof refs[i].sp);
         int n=save_part(0,buf,1024*1024);assert(validate_checked(0,buf,n)==(refs[i].ok?1:0));
     }
     memset(recorded,0,sizeof recorded);
+    /* Ring heads index their rings: refuse any other value. */
+    for(unsigned i=0;i<4;i++) {
+        memset(&pipeline,0,sizeof pipeline);
+        pipeline.bg_head=i<2?15+i:0;pipeline.color_head=i<2?0:1+i;
+        int n=save_part(4,buf,1024*1024);assert(validate_checked(4,buf,n)==(i&1?0:1));
+    }
+    memset(&pipeline,0,sizeof pipeline);
     printf("HD state exact_payload_roundtrips=210 full_bytes=%zu compact_bytes=%zu saved_bytes=%zu\n",full_total,compact_total,full_total-compact_total);
     free(buf);free(again);free(expected);return 0;
 }

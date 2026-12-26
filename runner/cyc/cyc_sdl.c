@@ -155,6 +155,8 @@ int cyc_sdl_net_name_load(char *out,size_t cap) {
 }
 #endif
 
+static char        s_state_variant[16];             /* another cartridge on the same image: its slot */
+void cyc_sdl_state_variant(const char *suffix) { snprintf(s_state_variant, sizeof(s_state_variant), "%s", suffix); }
 void cyc_sdl_image_path(const char *path) { snprintf(s_image, sizeof(s_image), "%s", path ? path : ""); }
 
 void cyc_sdl_option(const char *name, const char *value)
@@ -321,6 +323,7 @@ static SDL_AudioDeviceID s_audio_dev;
 static int s_audio_rate;
 static int s_audio_device_rate;
 static recomp_audio *s_audio_bridge;
+static int         s_audio_channels = 1;            /* two for an HD pack with stereo music */
 /* Under the device lock: the bridge holds PCM pushed since its last reset,
  * when the newest push was, and how many unplanned stalls were faded out. */
 static bool s_audio_fed;
@@ -359,7 +362,7 @@ static void SDLCALL audio_callback(void *user, Uint8 *stream, int bytes)
 {
     (void)user;
     int16_t *out = (int16_t *)stream;
-    const int frames = bytes / (int)sizeof(int16_t);
+    const int channels = s_audio_channels, frames = bytes / (int)sizeof(int16_t) / channels;
     if (!s_audio_bridge || !s_audio_fed) {
         memset(stream, 0, (size_t)bytes);
         return;
@@ -367,14 +370,14 @@ static void SDLCALL audio_callback(void *user, Uint8 *stream, int bytes)
     recomp_audio_pull(s_audio_bridge, out, frames);
     if (SDL_GetPerformanceCounter() - s_audio_last_push >
         SDL_GetPerformanceFrequency() * AUDIO_STALL_MS / 1000) {
-        for (int i = 0; i < frames; ++i)
-            out[i] = (int16_t)((int32_t)out[i] * (frames - 1 - i) / frames);
+        for (int i = 0; i < frames * channels; ++i)
+            out[i] = (int16_t)((int32_t)out[i] * (frames - 1 - i / channels) / frames);
         audio_reset_locked();
         s_audio_stall_silences++;
     }
 }
 
-/* One heard block of the machine's PCM, volume applied, to the device. */
+/* One heard block of n PCM frames, volume applied, to the device. */
 static void audio_push(const int16_t *pcm, size_t n)
 {
     SDL_LockAudioDevice(s_audio_dev);
@@ -546,7 +549,7 @@ static void state_slot(char *out, size_t n)
     char dir[1100];
     if (!cyc_user_path(dir, sizeof(dir), "saves")) exe_path(dir, sizeof(dir), "saves");
     make_dir(dir);
-    snprintf(out, n, "%s/%s.%s", dir, stem, s_fds ? "state" : "cycstate");
+    snprintf(out, n, "%s/%s%s.%s", dir, stem, s_state_variant, s_fds ? "state" : "cycstate");
 }
 
 static bool save_state_to(const char *path, char *err, size_t n)
@@ -2309,7 +2312,8 @@ int cyc_sdl_main(const char *title_in, int scale)
     SDL_AudioSpec want = { 0 }, have;
     want.freq = machine_rate;
     want.format = AUDIO_S16SYS;
-    want.channels = 1;
+    s_audio_channels = (int)cyc_session_audio_channels();
+    want.channels = (Uint8)s_audio_channels;
     want.samples = 1024;
     want.callback = audio_callback;
     SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, SDL_AUDIO_ALLOW_FREQUENCY_CHANGE);
@@ -2318,7 +2322,7 @@ int cyc_sdl_main(const char *title_in, int scale)
         rab_config bridge;
         rab_config_defaults(&bridge);
         bridge.delivery_profile = RECOMP_AUDIO_GENESIS;
-        bridge.channels = 1;
+        bridge.channels = s_audio_channels;
         bridge.source_rate = machine_rate;
         bridge.host_rate = have.freq;
         s_audio_bridge = recomp_audio_create(&bridge);
@@ -2333,8 +2337,8 @@ int cyc_sdl_main(const char *title_in, int scale)
     s_audio_rate = dev ? machine_rate : 0;
     s_audio_device_rate = dev ? have.freq : 0;
     if (dev && cyc_audio_enable(machine_rate)) SDL_PauseAudioDevice(dev, s_review_paused?1:0);
-    cyc_diagnostics_note("audio device=%u driver=%s rate=%d device_rate=%d bridge=recomp-audio-core game_controllers=%d", dev,
-        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", s_audio_rate, s_audio_device_rate,
+    cyc_diagnostics_note("audio device=%u driver=%s rate=%d device_rate=%d channels=%d bridge=recomp-audio-core game_controllers=%d", dev,
+        SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none", s_audio_rate, s_audio_device_rate, s_audio_channels,
         SDL_NumJoysticks());
 #ifdef NESRECOMP_NET
     if(cyc_net_boot()!=0)s_running=false;
@@ -2665,7 +2669,7 @@ int cyc_sdl_main(const char *title_in, int scale)
             loading = s_fds && cyc_host_frame_unpaced();
             fast = !online&&(st.shortcut[CYC_SC_FAST_FORWARD] || loading);
         }
-        int16_t pcm[4096];
+        int16_t pcm[4096 * 2];
         size_t n;
         /* Every sample still goes through the title's and the HD pack's
          * mixers (they keep state). Heard audio goes to the bridge; anything
@@ -2676,12 +2680,12 @@ int cyc_sdl_main(const char *title_in, int scale)
         const bool heard = dev && !fast && !open && !inactive && !s_review_paused && s_set.audio_enabled;
         if (!heard && !replay) audio_silence();
         while ((n = cyc_audio_read(pcm, 4096)) > 0) {
-            cyc_session_audio_mix(pcm,n,(unsigned)s_audio_rate);
+            cyc_session_audio_mix(pcm,n,(unsigned)s_audio_channels,(unsigned)s_audio_rate);
             audio_samples_produced += n;
             if (replay || !heard)
                 continue;
             if (s_set.volume < 100)
-                for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);
+                for (size_t i = 0; i < n * (size_t)s_audio_channels; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);
             audio_push(pcm, n);
             audio_samples_queued += n;
         }

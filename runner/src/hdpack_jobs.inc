@@ -7,6 +7,8 @@ typedef struct HdJobPack {
     uint64_t generation;
     uint32_t count;
     HdJobImage *images;
+    HdImage **pictures;            /* those of the images kept in pages */
+    uint32_t picture_count;
 } HdJobPack;
 
 typedef struct HdOwnedJobFrame {
@@ -37,6 +39,8 @@ static void job_pack_release(HdJobPack *pack)
     if (!pack || --pack->refs) return;
     for (uint32_t i = 0; i < pack->count; ++i)
         free((void *)pack->images[i].pixels);
+    for (uint32_t i = 0; i < pack->picture_count; ++i) hdpack_image_free(pack->pictures[i]);
+    free(pack->pictures);
     free(pack->images);
     free(pack);
 }
@@ -63,48 +67,33 @@ static void hd_jobs_unload(void)
 static HdJobPack *job_pack_get(void)
 {
     if (s_job_pack) return s_job_pack;
-    size_t count = (size_t)s_all_count + (size_t)s_bgimg_count;
-    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(HdJobImage)) return NULL;
+    const uint32_t count = (uint32_t)s_art_count + (uint32_t)s_bgimg_count;
     HdJobPack *pack = (HdJobPack *)calloc(1, sizeof(*pack));
     if (!pack) return NULL;
     pack->images = (HdJobImage *)calloc(count ? count : 1, sizeof(*pack->images));
-    if (!pack->images) { free(pack); return NULL; }
-    /* These immutable allocations are currently owned by HdTile/HdBgImg.
-     * Commit ownership only after the complete asset list has been checked. */
-    size_t at = 0;
-    for (int i = 0; i < s_all_count; ++i) {
-        HdTile *t = s_all[i];
-        if (!t || !t->data || t->w <= 0 || t->h <= 0) goto fail;
-        HdJobImage *im = &pack->images[at++];
-        im->pixels = t->data; im->width = (uint32_t)t->w; im->height = (uint32_t)t->h;
-        im->brightness = job_brightness(t->brightness);
+    pack->pictures = (HdImage **)calloc(s_bgimg_count ? (size_t)s_bgimg_count : 1, sizeof(*pack->pictures));
+    if (!pack->images || !pack->pictures) { free(pack->images); free(pack->pictures); free(pack); return NULL; }
+    /* From here the pack owns the pixels; the loader's records only refer to them. */
+    for (int i = 0; i < s_art_count; ++i) {
+        const HdArt *a = &s_arts[i];
+        HdJobImage *im = &pack->images[i];
+        im->pixels = a->data; im->width = (uint32_t)a->w; im->height = (uint32_t)a->h;
+        im->brightness = job_brightness(a->brightness);
     }
     for (int i = 0; i < s_bgimg_count; ++i) {
         HdBgImg *b = s_bgimgs[i];
-        /* A failed PNG lookup remains in the loader cache, although every
-         * background referencing it was dropped. It owns no usable image
-         * and must not disable jobs for the rest of a valid pack. */
-        if (!b || !b->px || b->w <= 0 || b->h <= 0) continue;
-        HdJobImage *im = &pack->images[at++];
-        im->pixels = b->px; im->width = (uint32_t)b->w; im->height = (uint32_t)b->h;
+        b->job_image = (uint32_t)(s_art_count + i);
+        HdJobImage *im = &pack->images[b->job_image];
+        im->pages = &b->image->pages; im->width = b->image->width; im->height = b->image->height;
         im->brightness = 255;
-    }
-    for (int i = 0; i < s_all_count; ++i) s_all[i]->job_image = (uint32_t)i;
-    uint32_t bg_image = (uint32_t)s_all_count;
-    for (int i = 0; i < s_bgimg_count; ++i) {
-        HdBgImg *b = s_bgimgs[i];
-        if (!b) continue;
-        b->job_image = HD_JOB_NO_IMAGE;
-        if (b->px && b->w > 0 && b->h > 0) b->job_image = bg_image++;
+        pack->pictures[pack->picture_count++] = b->image;
     }
     pack->refs = 1;
     if (!++s_job_generation) ++s_job_generation;
     pack->generation = s_job_generation;
-    pack->count = (uint32_t)at;
+    pack->count = count;
     s_job_pack = pack;
     return pack;
-fail:
-    free(pack->images); free(pack); return NULL;
 }
 
 void hdpack_jobs_retain(const HdJobFrame *frame)
@@ -209,7 +198,7 @@ static int native_area_valid(HdNativeArea area, unsigned w, unsigned h)
 const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, int native_w,
                                                        HdNativeArea area)
 {
-    if (!s_active || !native || !s_pixels || !s_sprites || native_w <= 0 ||
+    if (!hdpack_loaded || !native || !s_pixels || !s_sprites || native_w <= 0 ||
         native_w != s_native_w || s_scale <= 0 || s_scale > 64 ||
         (size_t)native_w > SIZE_MAX / 240 / sizeof(HdJobPixel) ||
         !native_area_valid(area, (unsigned)native_w, 240)) return NULL;
@@ -228,12 +217,11 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
     f->pack_generation = pack->generation; f->images = pack->images;
     f->image_count = pack->count; f->pixels = owned->pixels;
     f->backgrounds = owned->backgrounds;
+    if (!hd_additions_apply()) goto fail;
     eval_backgrounds_for_frame();
     f->hud_rows = (uint32_t)s_hud_rows;
     for (int i = 0; i < s_nact; ++i) {
         HdBg *b = s_actbg[i];
-        if (!b->img || b->img->job_image == HD_JOB_NO_IMAGE ||
-            b->img->job_image >= pack->count) goto fail;
         /* Omit layers no row of which shows anything. */
         int visible = 0;
         for (int y = i < s_band_mid ? s_hud_rows : 0; y < 240 && !visible; ++y) {
@@ -312,6 +300,7 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
             f->sprite_count += count;
         }
     }
+    hd_additions_undo();
     f->sprites = owned->sprites;
     for (unsigned y = area.y0; y < area.y1; ++y) for (unsigned x = area.x0; x < area.x1; ++x) {
         const size_t at = (size_t)y * (unsigned)native_w + x;
@@ -324,6 +313,7 @@ const HdJobFrame *hdpack_prepare_jobs_with_native_area(const uint32_t *native, i
     f->serial = s_job_serial;
     return f;
 fail:
+    hd_additions_undo();
     hdpack_jobs_release(f); return NULL;
 }
 
@@ -349,7 +339,7 @@ static int job_background_rows(const HdJobFrame *f, const HdJobBackground *b,
 {
     if (b->image >= f->image_count) return -1;
     const HdJobImage *im = &f->images[b->image];
-    if (!im->pixels || !im->width || !im->height || b->brightness > 65025 || b->blend > 2 ||
+    if ((!im->pixels && !im->pages) || !im->width || !im->height || b->brightness > 65025 || b->blend > 2 ||
         !b->row_offsets) return -1;
     const int64_t width = (int64_t)f->width * scale, height = (int64_t)f->height * scale;
     const int64_t image_w = ((int64_t)im->width * scale + f->source_scale - 1) / f->source_scale;
@@ -359,13 +349,24 @@ static int job_background_rows(const HdJobFrame *f, const HdJobBackground *b,
         const int64_t ox = (int64_t)at.x * scale, oy = (int64_t)at.y * scale;
         const int64_t left = ox < 0 ? -ox : 0, right = image_w - ox < width ? image_w - ox : width;
         if (left >= right || y + oy < 0 || y + oy >= image_h) continue;
-        size_t sy = (size_t)((y + oy) * f->source_scale / scale);
-        uint32_t *dst = out + (size_t)y * pitch + (size_t)left;
-        for (int64_t x = left; x < right; ++x) {
-            size_t sx = (size_t)((x + ox) * f->source_scale / scale);
-            *dst = job_color_over(*dst, im->pixels[sy * im->width + sx],
-                                  b->brightness, b->blend);
-            ++dst;
+        const uint32_t sy = (uint32_t)((y + oy) * f->source_scale / scale);
+        uint32_t *row = out + (size_t)y * pitch;
+        for (int64_t x = left; x < right;) {
+            const uint32_t sx = (uint32_t)((x + ox) * f->source_scale / scale);
+            uint32_t run;
+            const uint32_t *src = hdpack_image_run(im, sx, sy, &run);
+            /* The output pixels that sample inside this run. */
+            int64_t end = (((int64_t)sx + run) * scale + f->source_scale - 1) / f->source_scale - ox;
+            if (end > right) end = right;
+            if (!src) { x = end; continue; }
+            if (scale == f->source_scale) {
+                for (; x < end; ++x, ++src)
+                    row[x] = job_color_over(row[x], *src, b->brightness, b->blend);
+            } else {
+                for (; x < end; ++x)
+                    row[x] = job_color_over(row[x], src[(uint32_t)((x + ox) * f->source_scale / scale) - sx],
+                                            b->brightness, b->blend);
+            }
         }
     }
     return 0;

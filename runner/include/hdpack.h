@@ -34,6 +34,8 @@ typedef struct {
     uint8_t        palette;         /* sprite palette number 0-3 */
     uint8_t        behind;          /* OAM priority bit: drawn behind the BG tile */
     uint8_t        opaque;          /* the native sprite pixel is not color 0 */
+    uint8_t        p0_inverted;     /* the key's high palette byte, inverted: 0 for a guest
+                                     * sprite's 0xFF; an <addition> names its own */
 } HdSprite;
 #define HD_PIXEL_SPRITES 4          /* Mesen's per-pixel limit */
 
@@ -75,12 +77,14 @@ void hdpack_unload(void);
 int  hdpack_resize(int native_w);
 
 int  hdpack_active(void);    /* 1 if a pack is loaded */
+extern int hdpack_loaded;    /* the same; the recorder asks for every dot */
 int  hdpack_scale(void);     /* upscale factor (1 when inactive) */
 
 /* Side channel the renderer writes into (NULL when inactive). Indexed
  * [y*native_w + x]. */
 HdPixel *hdpack_pixels(void);
-int      hdpack_recording(void);   /* 1 == renderer should fill hdpack_pixels() */
+static inline int hdpack_recording(void) { return hdpack_loaded; } /* renderer should fill hdpack_pixels() */
+int      hdpack_unlimited_sprites(void); /* the pack shows sprites past the PPU's 8 a line */
 /* The background scroll each visible line began with: 0-511 across and 0-479
  * down over the four nametables. The renderer fills the 240 entries for every
  * frame from the PPU's scroll register (t) as each line starts. */

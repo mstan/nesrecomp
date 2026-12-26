@@ -45,21 +45,28 @@ static void scroll_from(int row,int x,int y) {
     for(;row<240;++row)hdpack_line_scroll()[row]=(HdJobOffset){x,y};
 }
 static HdBg backgrounds[4];
-static HdBg *sorted[4],*active[4];
 static HdBgImg image;
-static uint32_t pixels[8*64];
+static uint8_t pixels[8*64*4];          /* RGBA, all transparent or all opaque */
+/* As at the end of loading: the picture's pages, then the layers' order and lists. */
+static void finalize(void) {
+    hdpack_image_free(image.image);
+    image.image=hdpack_image_from_rgba(pixels,(uint32_t)image.w,(uint32_t)image.h);assert(image.image);
+    free(s_bg_sorted);free(s_actbg);free(s_bg_lists);free(s_bg_listed);s_bg_list_count=0;
+    finalize_backgrounds();
+}
 static void setup(void) {
     memset(backgrounds,0,sizeof backgrounds);memset(hw_frame_lines,0,sizeof hw_frame_lines);
-    memset(&image,0,sizeof image);memset(pixels,0,sizeof pixels);
-    image.w=8;image.h=64;image.px=pixels;
+    memset(pixels,0,sizeof pixels);
+    image.w=8;image.h=64;
     s_scale=1;s_native_w=8;s_bg_count=1;s_nact=0;
-    s_bgs=backgrounds;s_bg_sorted=sorted;s_actbg=active;
+    s_bgs=backgrounds;
     s_hud_rows=0;s_band_mid=s_band_fg=0;
     for(int i=0;i<4;++i) {
-        sorted[i]=&backgrounds[i];backgrounds[i].img=&image;
+        backgrounds[i].img=&image;
         backgrounds[i].priority=i*10;backgrounds[i].brightness=255;
     }
     backgrounds[0].hscroll=backgrounds[0].vscroll=1;
+    finalize();
 }
 int main(void) {
     setup();scroll_from(0,300,277);
@@ -80,15 +87,16 @@ int main(void) {
     no.operandB=1;no.op=OP_EQ;
     HdCond *conditions[]={&no};int neg[]={0};
     backgrounds[0].conds=conditions;backgrounds[0].neg=neg;backgrounds[0].ncond=1;
+    s_cond_all=conditions;s_cond_count=1;finalize();
     eval_backgrounds_for_frame();
-    CHECK(s_nact==2 && active[0]==&backgrounds[1] && active[1]==&backgrounds[3],
+    CHECK(s_nact==2 && s_actbg[0]==&backgrounds[1] && s_actbg[1]==&backgrounds[3],
           "first matching alternative per priority, distinct priorities retained");
     /* Comparator has an explicit authored-order tie break, independent of qsort. */
-    CHECK(bg_priority_cmp(&sorted[0],&sorted[1])<0,
+    CHECK(bg_priority_cmp(&s_bg_sorted[0],&s_bg_sorted[1])<0,
           "equal-priority alternatives preserve manifest order");
 
-    setup();s_bg_count=2;backgrounds[1].priority=39;
-    for(unsigned i=0;i<sizeof pixels/sizeof pixels[0];++i)pixels[i]=0xff112233;
+    s_cond_count=0;setup();s_bg_count=2;backgrounds[1].priority=39;
+    memset(pixels,0xff,sizeof pixels);finalize();
     /* A fixed status bar over a room that changes screens. */
     scroll_from(0,0,0);scroll_from(64,0,301);
     eval_backgrounds_for_frame();
@@ -100,7 +108,7 @@ int main(void) {
     CHECK(backgrounds[0].rows[63].x==0 && backgrounds[0].rows[64].x==148 && backgrounds[0].rows[64].y==0 &&
           backgrounds[0].rows[239].y==0,"a horizontal change moves the columns and never the rows");
 
-    s_nact=3;s_band_mid=2;s_band_fg=3;s_hud_rows=64;s_actbg=NULL;
+    s_nact=3;s_band_mid=2;s_band_fg=3;s_hud_rows=64;free(s_actbg);s_actbg=NULL;
     eval_backgrounds_for_frame();
     CHECK(s_nact==0 && s_band_mid==0 && s_band_fg==0 && s_hud_rows==0,
           "empty active table clears stale bands and HUD");
