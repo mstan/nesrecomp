@@ -3233,6 +3233,13 @@ int provider_feature_enable(void* ctx, const char* package_id,
     return 1;
 }
 
+/* Unpacking a large HD pack download takes seconds: the launcher's own worker
+ * does it and shows that it is busy. The hook has no macro of its own; every
+ * launcher with this one has it, and an older one imports where it selects. */
+#if defined(RECOMP_LAUNCHER_HAS_VERIFIED_ROM_CHANGED)
+#define NES_MOD_BACKGROUND_IMPORT 1
+#endif
+
 int provider_feature_resource_count(void*, const char* package_id,
                                     const char* feature_id) {
     if (!package_id || !feature_id) return 0;
@@ -3294,6 +3301,9 @@ int provider_feature_resource_get(
         copy_text(out->file_patterns, "*.zip,hires.txt");
         copy_text(out->file_description, "Mesen HD pack downloads");
         out->required = 1; out->verified = verdict.verified ? 1 : 0;
+#if defined(NES_MOD_BACKGROUND_IMPORT)
+        out->import_on_select = 1;
+#endif
         return 1;
     }
     return 0;
@@ -3408,6 +3418,33 @@ int provider_diagnostic_get(
     }
     return 0;
 }
+
+#if defined(NES_MOD_BACKGROUND_IMPORT)
+int provider_feature_resource_import(
+    void*, const char* package_id, const char* feature_id, const char* resource_id,
+    const char* path, const char*, void (*progress)(void*, float, const char*),
+    void* progress_user, char* error, size_t error_size) {
+    const Package* package = package_id && resource_id && path ? selected_package(state(), package_id) : nullptr;
+    if (!package) return 0;
+    if (progress) progress(progress_user, -1.0f, "Unpacking the HD pack...");
+    /* A download that is refused leaves the one already chosen. */
+    PackageSelection& selection = package_selection(state(), *package);
+    const auto resources = selection.resources;
+    const auto imported = selection.imported_resources;
+    if (provider_feature_resource_set_path(nullptr, package_id, feature_id, resource_id, path)) return 1;
+    const std::string why = state().error;
+    if (error && error_size) std::snprintf(error, error_size, "%s", why.c_str());
+    selection.resources = resources;
+    selection.imported_resources = imported;
+    state().resource_cache.clear();
+    for (const HdPack& pack : package->hd_packs)
+        if (pack.source == "mesen" && pack.resource_id == resource_id && resources.count(pack.resource_id))
+            verify_hd_source(state(), *package, pack, true);
+    refresh_validation();
+    state().error = why;
+    return 0;
+}
+#endif
 
 RecompLauncherCModProvider provider = {
     nullptr,
@@ -3623,6 +3660,9 @@ const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
      * access out until it is done, so the window goes on handling input. */
 #if defined(RECOMP_LAUNCHER_HAS_WORKER_MOD_COMMIT)
     provider.commit_worker_safe = 1;
+#endif
+#if defined(NES_MOD_BACKGROUND_IMPORT)
+    provider.feature_resource_import = provider_feature_resource_import;
 #endif
     return &provider;
 }
