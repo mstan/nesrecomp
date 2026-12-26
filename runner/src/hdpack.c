@@ -1348,6 +1348,30 @@ static void blit_over(uint32_t *dst, int hd_w, const HdTile *t,
     }
 }
 
+/* Greyscale and color emphasis as Mesen draws them for a pack: the grey is the
+ * channels' mean, and each emphasized color gains a tenth over the other two,
+ * which lose one. Integer steps, as the GPU consumer repeats them. */
+static uint32_t tint_color(uint32_t color, uint32_t tint) {
+    uint32_t c[3] = { color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF };
+    if (tint & HD_TINT_GREY) c[0] = c[1] = c[2] = (c[0] + c[1] + c[2]) / 3;
+    uint32_t div = 1;
+    for (int e = 0; e < 3; e++) {
+        if (!(tint & (HD_TINT_RED << e))) continue;
+        for (int i = 0; i < 3; i++) c[i] *= i == e ? 11 : 9;
+        div *= 10;
+    }
+    for (int i = 0; i < 3; i++) { c[i] /= div; if (c[i] > 255) c[i] = 255; }
+    return 0xFF000000u | c[0] << 16 | c[1] << 8 | c[2];
+}
+static void tint_block(uint32_t *dst, size_t pitch, uint32_t tint, unsigned s) {
+    for (unsigned y = 0; y < s; y++, dst += pitch)
+        for (unsigned x = 0; x < s; x++) dst[x] = tint_color(dst[x], tint);
+}
+/* What lies under every layer. A tinted pixel starts from its plain backdrop. */
+static uint32_t base_color(const HdPixel *p, uint32_t native) {
+    return p->bg_has || p->sp_count || p->tint ? p->backdrop : native;
+}
+
 static void fill_block(uint32_t *dst, int hd_w, uint32_t color, int s) {
     for (int y = 0; y < s; y++) {
         uint32_t *o = dst + (long)y * hd_w;
@@ -1712,7 +1736,7 @@ void hdpack_upscale(const uint32_t *native_fb, int native_w, uint32_t *hd_buf) {
             const HdSprite *sprites = s_sprites + p->sp_first;
 
             /* base: backdrop where the pixel was recorded, else the universal native pixel */
-            fill_block(dst, hd_w, p->bg_has || p->sp_count ? p->backdrop : native_fb[idx], s);
+            fill_block(dst, hd_w, base_color(p, native_fb[idx]), s);
 
             /* priority 0..9, then behind-BG sprites, then priority 10..19. Layers under
              * the BG tile are suppressed inside an opaque HUD overlay's top strip so its
@@ -1739,6 +1763,7 @@ void hdpack_upscale(const uint32_t *native_fb, int native_w, uint32_t *hd_buf) {
 
             /* foreground backgrounds (priority 30..39, over everything) */
             for (int i = s_band_fg; i < s_nact; i++) blend_bg_block(dst, hd_w, s_actbg[i], sx, sy, s);
+            if (p->tint) tint_block(dst, (size_t)hd_w, p->tint, (unsigned)s);
         }
     }
     hd_additions_undo();

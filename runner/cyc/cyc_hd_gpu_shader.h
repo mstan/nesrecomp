@@ -41,6 +41,9 @@ static const char hd_gpu_fragment[] =
     "uint sprite_run(uint u,uint first,uint count,ivec2 sub){"
     "for(uint i=0u;i<count;++i){uvec4 s=texelFetch(sprites,int(first+i));"
     "u=tile(u,s.w&3u,s.x,s.y,s.z,s.w,sub);}return u;}\n"
+    "uint tinted(uint u,uint t){uvec3 c=rgb(u);if((t&1u)!=0u)c=uvec3((c.r+c.g+c.b)/3u);"
+    "uint d=1u;if((t&2u)!=0u){c*=uvec3(11u,9u,9u);d*=10u;}if((t&4u)!=0u){c*=uvec3(9u,11u,9u);d*=10u;}"
+    "if((t&8u)!=0u){c*=uvec3(9u,9u,11u);d*=10u;}return color(min(c/d,uvec3(255u)),255u);}\n"
     "void main(){ivec2 p=ivec2(gl_FragCoord.xy),n=p/output_scale;"
     "ivec2 sub=(p%output_scale)*source_scale/output_scale;"
     "uvec4 a=texelFetch(jobs,ivec2(n.x*2,n.y),0);"
@@ -52,5 +55,6 @@ static const char hd_gpu_fragment[] =
     "u=tile(u,b.w&3u,a.y,a.z,a.w,0u,sub);"
     "u=band(u,under_end,mid_end,n,sub);"
     "u=sprite_run(u,b.x+b.y,b.z,sub);"
-    "u=band(u,mid_end,bg_count,n,sub);}"
+    "u=band(u,mid_end,bg_count,n,sub);"
+    "if((b.w&0xf00u)!=0u)u=tinted(u,(b.w>>8u)&15u);}"
     "result=vec4(vec3(rgb(u))/255.0,float(u>>24u)/255.0);}\n";

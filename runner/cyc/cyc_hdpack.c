@@ -200,9 +200,7 @@ void cyc_hdpack_record_output(int x,int y) {
     p->mask=(uint8_t)(ppu.greyscale|(emphasis<<5));
 }
 
-static uint32_t color(uint8_t value,uint8_t mask) {
-    return hw_palette_argb[((mask>>5)*64)+((mask&1)?(value&0x30):(value&0x3f))];
-}
+static uint32_t color(uint8_t value) { return hw_palette_argb[value&0x3f]; }
 static void prepare_pixels(void) {
     hdpack_invalidate_conditions();
     HdPixel *pixels=hdpack_pixels();HdSprite *sprites=hdpack_sprites();
@@ -229,8 +227,9 @@ static void prepare_pixels(void) {
             if(art)p->bg_t16=art;
         }
 #endif
-        p->backdrop=color(r->backdrop,r->mask);
-        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop,r->mask);
+        p->tint=(uint8_t)((r->mask&1)|r->mask>>5<<1);
+        p->backdrop=color(r->backdrop);
+        p->bg_argb=color(r->bg_color?r->bg_pal[r->bg_color]:r->backdrop);
         p->sp_first=used;
         for(unsigned j=0;j<HD_PIXEL_SPRITES && r->sp[j];j++) {
             const HdFetchedTile *tile=&pipeline.line_sprite[i>>8][r->sp[j]>>3&63];
@@ -245,7 +244,7 @@ static void prepare_pixels(void) {
             unsigned bit=sp->hm?sp->ox:7u-sp->ox;
             unsigned value=(tile->bytes[tile->row]>>bit&1u)|(tile->bytes[tile->row+8]>>bit&1u)<<1;
             sp->opaque=value!=0;
-            if(value)sp->argb=color(palette[value-1],r->mask);
+            if(value)sp->argb=color(palette[value-1]);
         }
     }
 }

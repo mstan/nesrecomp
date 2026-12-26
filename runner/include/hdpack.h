@@ -55,6 +55,8 @@ typedef struct {
 
     /* Sprites: sp_count entries (<= HD_PIXEL_SPRITES) of hdpack_sprites(). */
     uint8_t        sp_count;
+    uint8_t        tint;            /* HD_TINT_*: applied to the finished picture, so the
+                                     * colors above are the plain ones */
     uint32_t       sp_first;
 } HdPixel;
 

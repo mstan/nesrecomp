@@ -159,7 +159,7 @@ static void upscale_planned(const uint32_t *native_fb, int native_w, uint32_t *h
             int i = y * native_w + x;
             const HdPixel *p = &s_pixels[i];
             fill_block(hd_buf + (long)(y * s) * hd_w + (long)x * s, hd_w,
-                       p->bg_has || p->sp_count ? p->backdrop : native_fb[i], s);
+                       base_color(p, native_fb[i]), s);
         }
     for (int i = 0; i < s_band_behind; ++i)
         blend_bg_rows(hd_buf, hd_w, s_actbg[i], s_hud_rows, s);
@@ -194,6 +194,11 @@ static void upscale_planned(const uint32_t *native_fb, int native_w, uint32_t *h
         }
     for (int i = s_band_fg; i < s_nact; ++i)
         blend_bg_rows(hd_buf, hd_w, s_actbg[i], 0, s);
+    for (int y = 0; y < 240; ++y)
+        for (int x = 0; x < native_w; ++x) {
+            const uint32_t tint = s_pixels[y * native_w + x].tint;
+            if (tint) tint_block(hd_buf + (long)(y * s) * hd_w + (long)x * s, (size_t)hd_w, tint, (unsigned)s);
+        }
 }
 
 static void hd_layer_prepare(void) {

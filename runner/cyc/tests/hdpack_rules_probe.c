@@ -215,6 +215,24 @@ int main(void) {
     }
     memset(g_ram,0,sizeof g_ram);
 
+    /* Greyscale and emphasis act on the finished picture, art and layers included. */
+    load(T(0,TILE_A,BG,"") T(32,TILE_A,SP,"") "<background>layer60.png,1,0,0,5\n");
+    background(0,0,0,1)->tint=HD_TINT_GREY;background(1,0,2,1)->tint=HD_TINT_GREY;
+    background(2,0,2,0)->tint=HD_TINT_GREY;background(3,0,0,1)->tint=HD_TINT_RED;
+    background(4,0,2,1)->tint=HD_TINT_GREEN;background(5,0,0,1);sprite(5,0,0,1,0);s_pixels[5].tint=HD_TINT_BLUE;
+    background(6,0,0,1)->tint=HD_TINT_GREY|HD_TINT_RED|HD_TINT_GREEN|HD_TINT_BLUE;background(7,0,0,1);
+    s_pixels[8].tint=HD_TINT_GREY;
+    render();
+    expect(0,0,0xff555555,"greyscale takes the mean of the art's channels");
+    expect(1,0,0xff202020,"greyscale of an original color");
+    expect(2,0,0xff141414,"greyscale of a layer");
+    expect(3,0,0xffff0000,"emphasis stops at full brightness");
+    expect(4,0,0xff1c231c,"an emphasized color gains a tenth, the others lose one");
+    expect(5,0,0xffe5e5ff,"emphasis of sprite art");
+    expect(6,0,0xff4b4b4b,"greyscale comes before emphasis, and the three emphasis bits multiply");
+    expect(7,0,RED,"a pixel without a mask keeps its colors");
+    expect(8,0,0xff141414,"a pixel without tiles starts from its plain backdrop");
+
     /* CHR ROM: tiles are numbers, and a tile without rules may borrow another's. */
     chr_rom=1;
     load("<fallback>21,20\n<fallback>31,30\n<fallback>41,40\n"

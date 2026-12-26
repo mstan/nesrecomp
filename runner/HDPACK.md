@@ -24,7 +24,9 @@ records preserve its picture and fetch pipeline; validated loads require the
 same HD enablement, scale and package asset/patch fingerprint. Rendering is
 cached while paused and invalidated on state load; background layers scroll
 per line, from the PPU's scroll register (`t` and fine X) as each line starts,
-so a split screen scrolls each part on its own. While the background is off,
+so a split screen scrolls each part on its own.
+Greyscale and color emphasis act on the composed picture, art and layers included,
+with Mesen's arithmetic. While the background is off,
 the tile conditions of a CHR RAM pack see the tile last drawn at a pixel.
 `tools/cyc/test_cyc_hdpack.py` checks CHR RAM and banked CHR ROM, scrolling,
 sprite flips and priority, native fallback pixels and fresh-process
