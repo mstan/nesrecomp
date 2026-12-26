@@ -181,7 +181,7 @@ rarest condition: a frame evaluates each such condition once, and only the
 alternatives under those that hold.
 
 A title that shows an artwork pack over its original cartridge can map original
-background tiles to the tiles the pack's own game patch puts in their place
+background and sprite tiles to the tiles the pack's own game patch puts in their place
 (`NESModHdArtworkProvider.art_pattern`), so their art is found.
 
 Zelda Remastered's cycle preview uses its locally IPS-patched ROM and the

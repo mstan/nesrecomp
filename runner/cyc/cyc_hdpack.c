@@ -214,7 +214,7 @@ static void prepare_pixels(void) {
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
     const NESModHdPack *pack=nes_mod_hd_pack();
     const NESModHdArtworkProvider *provider=pack?pack->artwork_provider:NULL;
-    const uint8_t *asked=NULL,*art=NULL;
+    const uint8_t *asked=NULL,*art=NULL,*sprite_asked=NULL,*sprite_art=NULL;
 #endif
     for(unsigned i=0;i<256*240;i++) {
         const HdRecordedPixel *r=&recorded[i];HdPixel *p=&pixels[i];memset(p,0,sizeof(*p));
@@ -236,6 +236,12 @@ static void prepare_pixels(void) {
             const uint8_t *palette=&r->sp_pal[(tile->attr&3)*3];
             HdSprite *sp=&sprites[used++];memset(sp,0,sizeof(*sp));p->sp_count++;
             sp->index=tile->index;sp->t16=tile->bytes;
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+            if(provider && provider->art_pattern) {
+                if(!sprite_asked || memcmp(sprite_asked,tile->bytes,16)){sprite_asked=tile->bytes;sprite_art=provider->art_pattern(sprite_asked);}
+                if(sprite_art)sp->t16=sprite_art;
+            }
+#endif
             sp->p1=palette[0];sp->p2=palette[1];sp->p3=palette[2];sp->palette=tile->attr&3;
             /* The shared sampler expects the fetched row (already vertically
              * flipped by the PPU); vm flips only pixels within its HD block. */
