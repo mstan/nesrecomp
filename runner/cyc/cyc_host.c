@@ -191,6 +191,7 @@
 #include "cyc_session.h"
 #ifdef NESRECOMP_CYCLE_HDPACK_MODS
 #include "cyc_hdpack.h"
+#include "mod_runtime.h"
 #endif
 #include "cyc_state.h"
 #include "cyc_video.h"
@@ -218,6 +219,7 @@
 
 #if defined(CYC_WITH_SDL) && !defined(CYC_ORACLE)
 int cyc_sdl_main(const char *title, int scale);
+void cyc_sdl_state_variant(const char *suffix);
 void cyc_sdl_option(const char *name, const char *value);
 void cyc_sdl_present_out(const char *path, long every);
 void cyc_sdl_image_path(const char *path);
@@ -1164,6 +1166,48 @@ bool cyc_game_image_accepted(uint32_t prg_hash) {
     return false;
 }
 
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+/* The committed HD pack's patch made another cartridge of the player's ROM (more
+ * graphics banks, a battery): insert it before any mod touches the machine. It
+ * runs its own compiled program where this build has one. */
+static bool s_pack_cartridge;
+static bool insert_pack_cartridge(char *err, size_t err_len)
+{
+    s_pack_cartridge = false;                       /* a session restart may drop the pack */
+#if defined(CYC_WITH_SDL)
+    cyc_sdl_state_variant("");
+#endif
+    const NESModHdPack *pack = nes_mod_hd_pack();
+    if (!pack || !pack->patched_image) return true;
+    NesCartInfo info;
+    if (!nes_cart_image(pack->patched_image, pack->image_size, &info) ||
+        !cyc_load_ines(pack->patched_image, pack->image_size)) {
+        snprintf(err, err_len, "The HD pack's patched cartridge is not supported.");
+        return false;
+    }
+    s_pack_cartridge = true;
+#if defined(CYC_WITH_SDL)
+    cyc_sdl_state_variant(".hd");                   /* the original's save state stays its own */
+#endif
+    if (!cyc_native_program_name) return true;
+#ifdef CYC_MULTI_PROGRAM
+    cyc_native_program_select(cyc_prg_hash());
+#endif
+    if (cyc_prg_hash() == cyc_native_prg_hash &&
+        nes_cart_identity_compatible_region(&info, cyc_native_cart_hash, cyc_cart_region() == CYC_REGION_PAL)) {
+        cyc_diagnostics_note("HD pack cartridge %08X: running its own compiled program", cyc_prg_hash());
+        return true;
+    }
+    if (cyc_run_native) {
+        cyc_run_native = false;
+        cyc_diagnostics_note("HD pack cartridge %08X was not compiled into this build: running the cycle interpreter", cyc_prg_hash());
+        cyc_path_report_fallback("HD pack cartridge %08X (compiled %08X): the whole run is interpreted",
+                                 cyc_prg_hash(), cyc_native_prg_hash);
+    }
+    return true;
+}
+#endif
+
 #ifdef CYC_ORACLE
 int main(int argc, char **argv) {
 #else
@@ -1757,7 +1801,12 @@ session_restart:
 #ifdef NESRECOMP_NET
         net_online = netcfg.enabled != 0;
 #endif
-        if (!cyc_session_mods_start(rom_path, net_online, err, sizeof(err))) {
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+        bool (*committed)(char *, size_t) = insert_pack_cartridge;
+#else
+        bool (*committed)(char *, size_t) = NULL;
+#endif
+        if (!cyc_session_mods_start(rom_path, net_online, committed, err, sizeof(err))) {
             cyc_diagnostics_error("%s\n", err);
 #if defined(CYC_WITH_SDL)
             if (!headless) cyc_sdl_error_box("Mods", err);
@@ -1765,6 +1814,28 @@ session_restart:
             return 2;
         }
     }
+#ifdef NESRECOMP_CYCLE_HDPACK_MODS
+    if (s_pack_cartridge) {
+        const NESModHdPack *pack = nes_mod_hd_pack();
+        nes_cart_image(pack->patched_image, pack->image_size, &cart_info);
+        /* A cartridge of its own keeps its battery save beside the original's. */
+        bool own_save = !headless && !no_save && (!save_file || save_file == cartridge_save_path);
+#ifdef NESRECOMP_NET
+        if (cyc_net_guest()) own_save = false;
+#endif
+        if (own_save) {
+            save_file = cyc_nvram_size(0) ? cartridge_save_path : NULL;
+            if (save_file && !default_save_path(rom_path, "hd.sav", cartridge_save_path, sizeof(cartridge_save_path))) {
+                fprintf(stderr, "cannot create cartridge save path\n");
+                return 2;
+            }
+        }
+        if (!save_paths_distinct(save_file, rom_path)) {
+            fprintf(stderr, "save files must be different from the ROM image\n"); return 2;
+        }
+        if (!save_load(save_file, 0)) return 2;
+    }
+#endif
     if (!console_given) console = (CycConsole)cyc_native_console;   /* game.toml [game] console */
 #else
     (void)console_given;
@@ -2058,7 +2129,7 @@ session_restart:
             size_t n;
             while ((n = cyc_audio_read(pcm, 4096)) > 0) {
 #ifndef CYC_ORACLE
-                cyc_session_audio_mix(pcm,n,WAV_RATE);
+                cyc_session_audio_mix(pcm,n,1,WAV_RATE);
 #endif
                 if(wav_f&&!replay){fwrite(pcm, sizeof(int16_t), n, wav_f);wav_samples += (uint32_t)n;}
             }

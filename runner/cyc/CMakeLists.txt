@@ -86,6 +86,11 @@ foreach(kind rules scroll)
     add_test(NAME cyc_hdpack_${kind} COMMAND cyc_hdpack_${kind}_test)
 endforeach()
 
+add_executable(cyc_hdpack_image_test tests/hdpack_image_selftest.cpp)
+target_include_directories(cyc_hdpack_image_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+add_test(NAME cyc_hdpack_image COMMAND cyc_hdpack_image_test)
+
 # Every cartridge board source; each test that links the boards uses this list.
 set(CYC_TEST_BOARD_SOURCES hw_mapper.c vendor/emu2413/emu2413.c ${NESRECOMP_DISK_SOURCES})
 if(NOT NESRECOMP_DISK_SOURCES)

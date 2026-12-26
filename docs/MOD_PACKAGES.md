@@ -22,21 +22,34 @@ description = "Select your original downloaded ZIP."
 
 The owning feature gets a normal Mods **Select file** control. The player
 selects the original outer ZIP, a direct pack ZIP, or an extracted `hires.txt`.
-The native runtime discovers one pack by `hires.txt`, expands nested ZIPs,
-preserves creator notices, and imports only the chosen pack into a private
-`mods/imports` cache. The `.nesmod` contains the recipe alone, without creator
+The native runtime discovers one pack by `hires.txt`, reads nested ZIPs in
+place, preserves creator notices, and imports the files the game loads
+(`hires.txt`, PNG, OGG, IPS) of only the chosen pack into a private
+`mods/imports` cache. Editor files in a pack are left out, whatever their size.
+A `hires.txt` without its pictures is no pack. When a download holds several
+packs, `rules_sha1` in the recipe names the wanted one: the SHA-1 of its
+`hires.txt`, or several separated by commas in order of preference. The `.nesmod` contains the recipe alone, without creator
 textures, audio, IPS or ROM bytes. `tools/package_recipe.py` packages such a
 manifest without adding any files. No Python is needed by players.
 
 At Play, the runtime checks any `<supportedRom>` declaration against the
 selected original ROM. Pack identity includes all imported assets. Cycle saves
 verify that identity and the running game keeps its selected pack until restart.
-Downloads may declare a geometry-preserving IPS overlay. Its original-image
-identity, records and expected result are validated in owned memory before any
-loaded cartridge bytes change. A conflicting earlier cartridge write rejects
+Downloads may declare an IPS patch for each original revision; the one naming
+the selected ROM's SHA-1 applies. Its original-image identity, records and
+expected result are validated in owned memory before any loaded cartridge
+bytes change. A patch that keeps the cartridge's size and header is an overlay:
+the game's own program runs with its bytes changed under a guard. A conflicting earlier cartridge write rejects
 the transaction without overwriting that write. The original image stays
 read-only and remains the recompilation input. Patched instructions still need
 native execution coverage; an accepted overlay is not proof of that coverage.
+A patch that gives the cartridge another size or board makes a cartridge of its
+own (`NESModHdPack.patched_image`). The host inserts it before power-on, keeps
+its battery RAM in a save file of its own (`<rom>.hd.sav`), and connects the
+Mesen audio registers such patches drive. A title compiles it with
+`nesrecomp_add_cycle_image(... OVERLAY)` from the builder's own pack; a build
+without that program runs it on the interpreter and says so. Title hooks that
+know the original's addresses must check `nes_mod_hd_pack()->patched_image`.
 Native guards retain unchanged compiled chunks. If execution reaches modified
 ROM without a validated native view, the runtime reports its PC and PRG bank
 once and runs those instructions on the interpreter over the modified image,
@@ -45,8 +58,9 @@ overlays and cheat read substitutions keep native clock intervals: native ROM
 reads take the live byte. A native hook or provider can still supply faster
 behavior without rejecting the underlying cartridge or RAM write.
 The local cache reference persists independently of the download path, so the
-original ZIP can be removed after import. Input expansion is bounded across
-three ZIP levels (256 MiB, 4096 entries) and staging is removed on failure.
+original ZIP can be removed after import. An import is bounded to 256 MiB of
+game files, 4096 entries in each archive and three ZIP levels, and staging is
+removed on failure.
 
 Other titles use this same recipe with their own target/feature metadata;
 there are no title-specific archive filenames in the importer. Existing
@@ -92,8 +106,7 @@ creator notices. It validates IPS overlays in memory and includes their records
 and expected result identity, without writing a modified ROM. Install the
 archive through **Mods**, then enable its feature.
 The older folder/config adapter remains for explicit legacy integrations.
-Replacement
-pack music/sounds and some Mesen conditions remain unsupported. An installed
+[HDPACK.md](../runner/HDPACK.md) lists what is supported. An installed
 pack should be tested against its original and unmatched-pixel presentation,
 state continuation and the game's other display features.
 

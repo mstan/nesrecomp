@@ -22,10 +22,27 @@ set(RECOMP_AUDIO_BUILD_TESTS "${_nes_saved_audio_tests}")
 add_library(nes_presentation_core INTERFACE)
 target_include_directories(nes_presentation_core INTERFACE
     "${NESRECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/include")
+# HD pack downloads and pictures: ZIP members and PNG layers inflated in pieces, on
+# the persistence provider's zlib. Its Z_PREFIX and headers stay in this library.
+set(_nes_pack_src "${CMAKE_CURRENT_LIST_DIR}/../runner/src")
+add_library(nes_pack_io STATIC "${_nes_pack_src}/nes_inflate.c" "${_nes_pack_src}/nes_zip.cpp"
+    "${_nes_pack_src}/hdpack_image.cpp")
+target_include_directories(nes_pack_io PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner/include")
+target_compile_features(nes_pack_io PRIVATE cxx_std_17)
+find_package(Threads)
+if(Threads_FOUND)
+    target_link_libraries(nes_pack_io PRIVATE Threads::Threads)
+endif()
+if(TARGET recomp_persistence_zlib)
+    target_link_libraries(nes_pack_io PRIVATE recomp_persistence_zlib)
+else()
+    find_package(ZLIB 1.2.9 REQUIRED)
+    target_link_libraries(nes_pack_io PRIVATE ZLIB::ZLIB)
+endif()
 add_library(nes_shared_runtime INTERFACE)
 # recomp-audio-core: the SDL host's clock-domain bridge to the audio device (cyc_sdl.c).
 target_link_libraries(nes_shared_runtime INTERFACE recomp-mod-core::core
     recomp-persistence-core::core recomp-input::core recomp-diagnostics-core::core
-    recomp-audio::core nes_presentation_core)
+    recomp-audio::core nes_presentation_core nes_pack_io)
 # Existing standalone fixtures compile the same production source files.
 link_libraries(nes_shared_runtime)

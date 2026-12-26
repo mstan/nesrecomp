@@ -3,6 +3,7 @@
 #include <recomp_mod/sha256.h>
 
 #include "crc32.h"
+#include "nes_zip.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -132,6 +134,9 @@ struct HdPack {
     std::string label;
     std::string description;
     std::string artwork_provider;
+    /* SHA-1 of the hires.txt this recipe was made for, comma-separated. It
+     * settles a download that holds several packs; others still import. */
+    std::string rules_sha1;
     bool require_patch = false;
 
 };
@@ -206,8 +211,8 @@ struct ResourceCache {
 
 struct ImportedHdPack {
     fs::path directory;
-    std::string patch;
-    std::string patch_rom_sha1;
+    struct Patch { std::string file, rom_sha1; };
+    std::vector<Patch> patches;             /* one for each original revision */
     std::vector<std::string> supported_roms;
     std::string source_digest;
     const NESModHdArtworkProvider* artwork_provider = nullptr;
@@ -265,6 +270,7 @@ struct Runtime {
     std::string committed_hd_directory;
     std::vector<uint8_t> committed_hd_payload;
     std::vector<uint8_t> committed_hd_original_payload;
+    std::vector<uint8_t> committed_hd_image;
     NESModHdPack committed_hd{};
     std::string committed_hd_key;
     bool hd_locked = false;
@@ -312,10 +318,12 @@ std::string external_rom_key(const std::string& package_id,
 bool snapshot_committed_external_rom_paths(Runtime& runtime,
                                            const Validation& plan,
                                            std::string* error);
-/* IPS addresses the original complete image. Stage every operation in owned
- * memory; geometry/header/trainer changes are a different cartridge contract. */
+/* IPS addresses the original complete image, in owned memory. A patch may give
+ * the cartridge another size: records past the end extend it (the gap is zero)
+ * and a size after EOF cuts it. */
+constexpr size_t kMaxPatchedImage = 32u * 1024u * 1024u;
 bool hd_apply_ips(const std::vector<uint8_t>& patch, std::vector<uint8_t>& image,
-                  size_t payload_start, std::string* error) {
+                  std::string* error) {
     auto fail = [&]() {
         if (error) *error = "Invalid or incompatible HD pack IPS patch";
         return false;
@@ -328,7 +336,9 @@ bool hd_apply_ips(const std::vector<uint8_t>& patch, std::vector<uint8_t>& image
             if (p == patch.size()) return true;
             if (patch.size() - p != 3) return fail();
             const size_t size = ((size_t)patch[p] << 16) | ((size_t)patch[p+1] << 8) | patch[p+2];
-            return size == image.size() ? true : fail();
+            if (size > image.size()) return fail();
+            image.resize(size);
+            return true;
         }
         const size_t at = ((size_t)patch[p] << 16) | ((size_t)patch[p+1] << 8) | patch[p+2];
         p += 3;
@@ -339,14 +349,15 @@ bool hd_apply_ips(const std::vector<uint8_t>& patch, std::vector<uint8_t>& image
             if (patch.size() - p < 3) return fail();
             size = ((size_t)patch[p] << 8) | patch[p+1]; p += 2;
         }
-        if (!size || at < payload_start || at > image.size() ||
-            size > image.size() - at || patch.size() - p < (rle ? 1 : size)) return fail();
+        if (!size || at + size > kMaxPatchedImage || patch.size() - p < (rle ? 1 : size)) return fail();
+        if (at + size > image.size()) image.resize(at + size, 0);
         if (rle) std::memset(image.data() + at, patch[p++], size);
         else { std::memcpy(image.data() + at, patch.data() + p, size); p += size; }
     }
     return fail();
 }
 
+std::vector<std::string> comma_list(const std::string& value);
 bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
                       const fs::path& rom, std::string* error);
 ResourceVerdict verify_hd_source(Runtime& runtime, const Package& package,
@@ -818,6 +829,7 @@ bool read_manifest(const fs::path& path, Package& out, std::string* error) {
                 else if (key == "label") parsed = string_field(hd_pack->label);
                 else if (key == "description") parsed = string_field(hd_pack->description);
                 else if (key == "artwork_provider") parsed = string_field(hd_pack->artwork_provider);
+                else if (key == "rules_sha1") parsed = string_field(hd_pack->rules_sha1);
                 else if (key == "require_patch") parsed = parse_bool(value, hd_pack->require_patch);
                 else known = false;
                 break;
@@ -938,11 +950,12 @@ bool read_manifest(const fs::path& path, Package& out, std::string* error) {
             ? item.directory.empty() && item.patch.empty() && valid_id(item.resource_id) &&
               !item.label.empty() && resource_ids.emplace(item.resource_id, nullptr).second &&
               (item.patched_rom_crc32.empty() || valid_crc32(item.patched_rom_crc32))
-            : item.source.empty() && item.resource_id.empty() && !item.require_patch && package_relative_path(item.directory) &&
+            : item.source.empty() && item.resource_id.empty() && item.rules_sha1.empty() && !item.require_patch && package_relative_path(item.directory) &&
               (item.patch.empty() || package_relative_path(item.patch)) &&
               (item.patch.empty() == item.patched_rom_crc32.empty()) &&
               (item.patch.empty() || valid_crc32(item.patched_rom_crc32));
-        if (!owner || !descriptor_valid ||
+        const auto rules = comma_list(item.rules_sha1);
+        if (!owner || !descriptor_valid || !std::all_of(rules.begin(), rules.end(), valid_sha1) ||
             (!item.artwork_provider.empty() && (!external || item.require_patch ||
                                                !item.patch.empty() || !item.patched_rom_crc32.empty() ||
                                                !valid_id(item.artwork_provider))) ||
@@ -1584,42 +1597,73 @@ uint32_t rol32(uint32_t value, unsigned bits) {
     return (value << bits) | (value >> (32 - bits));
 }
 
-std::string sha1_hex(const std::vector<uint8_t>& input) {
-    uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu,
-                     0x10325476u, 0xC3D2E1F0u};
-    std::vector<uint8_t> data = input;
-    const uint64_t bits = (uint64_t)data.size() * 8u;
-    data.push_back(0x80);
-    while ((data.size() % 64) != 56) data.push_back(0);
-    for (int shift = 56; shift >= 0; shift -= 8)
-        data.push_back((uint8_t)(bits >> shift));
-    for (size_t block = 0; block < data.size(); block += 64) {
-        uint32_t w[80] = {};
-        for (int i = 0; i < 16; ++i) {
-            const size_t p = block + (size_t)i * 4;
-            w[i] = ((uint32_t)data[p] << 24) |
-                   ((uint32_t)data[p + 1] << 16) |
-                   ((uint32_t)data[p + 2] << 8) | data[p + 3];
+class Sha1 {
+public:
+    void update(const uint8_t* data, size_t size) {
+        bytes_ += size;
+        while (size) {
+            if (!held_ && size >= 64) { block(data); data += 64; size -= 64; continue; }
+            const size_t n = std::min(size, sizeof(hold_) - held_);
+            std::memcpy(hold_ + held_, data, n);
+            held_ += n; data += n; size -= n;
+            if (held_ == 64) { block(hold_); held_ = 0; }
         }
+    }
+    std::string hex() {
+        const uint64_t bits = bytes_ * 8u;
+        const uint8_t one = 0x80, zero = 0;
+        update(&one, 1);
+        while (held_ != 56) update(&zero, 1);
+        uint8_t length[8];
+        for (int i = 0; i < 8; ++i) length[i] = (uint8_t)(bits >> (56 - 8 * i));
+        update(length, sizeof(length));
+        char out[41];
+        std::snprintf(out, sizeof(out), "%08x%08x%08x%08x%08x", h_[0], h_[1], h_[2], h_[3], h_[4]);
+        return out;
+    }
+private:
+    void block(const uint8_t* data) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i)
+            w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
+                   ((uint32_t)data[i * 4 + 2] << 8) | data[i * 4 + 3];
         for (int i = 16; i < 80; ++i)
             w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4];
         for (int i = 0; i < 80; ++i) {
             uint32_t f, k;
             if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
             else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
-            else if (i < 60) {
-                f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu;
-            } else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
             const uint32_t temp = rol32(a, 5) + f + e + k + w[i];
             e = d; d = c; c = rol32(b, 30); b = a; a = temp;
         }
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+        h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d; h_[4] += e;
     }
-    char out[41];
-    std::snprintf(out, sizeof(out), "%08x%08x%08x%08x%08x",
-                  h[0], h[1], h[2], h[3], h[4]);
-    return out;
+    uint32_t h_[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    uint8_t hold_[64];
+    size_t held_ = 0;
+    uint64_t bytes_ = 0;
+};
+
+std::string sha1_hex(const std::vector<uint8_t>& input) {
+    Sha1 sha;
+    sha.update(input.data(), input.size());
+    return sha.hex();
+}
+
+bool sha1_file(const fs::path& path, std::string& out, std::string* error) {
+    std::ifstream in(path, std::ios::binary);
+    std::vector<uint8_t> chunk(256 * 1024);
+    Sha1 sha;
+    while (in) {
+        in.read((char*)chunk.data(), (std::streamsize)chunk.size());
+        sha.update(chunk.data(), (size_t)in.gcount());
+    }
+    if (!in.eof()) { set_error(error, "cannot read " + path.string()); return false; }
+    out = sha.hex();
+    return true;
 }
 
 /* Validate every path component, including directory links, before opening
@@ -1685,9 +1729,8 @@ bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
             }
             imported = ready->second;
             directory = imported.directory;
-            /* A qualified artwork-only feature intentionally consumes just
-             * the art. Other recipes may apply the download's guarded IPS. */
-            if (descriptor->artwork_provider.empty()) patch_relative = imported.patch;
+            /* A qualified artwork-only feature intentionally consumes just the
+             * art. Other recipes apply the download's IPS for this ROM below. */
         } else if (!hd_asset_path(*package, descriptor->directory, directory, error)) return false;
         std::error_code ec;
         if (!fs::is_directory(directory, ec) || !fs::is_regular_file(directory / "hires.txt", ec)) {
@@ -1719,10 +1762,22 @@ bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
         if (imported.artwork_provider) add(imported.artwork_provider->id);
         std::vector<uint8_t> content;
         for (const auto& file : files) {
-            if (!read_file(file, content, error)) return false;
-            add(file.lexically_relative(directory).generic_string()); add(sha1_hex(content));
+            std::string hash;
+            if (!sha1_file(file, hash, error)) return false;
+            add(file.lexically_relative(directory).generic_string()); add(hash);
         }
-        std::vector<uint8_t> payload, original_payload;
+        std::vector<uint8_t> payload, original_payload, patched_image;
+        if (patch_relative.empty() && descriptor->artwork_provider.empty() && !imported.patches.empty()) {
+            if (rom.empty() || !read_file(rom, content, error)) {
+                set_error(error, "HD overlay requires the verified original iNES image"); return false;
+            }
+            const std::string hash = sha1_hex(content);
+            for (const auto& patch : imported.patches)
+                if (patch.rom_sha1 == hash && patch_relative.empty()) patch_relative = patch.file;
+            if (patch_relative.empty()) {
+                set_error(error, "The selected Mesen pack requires a different original ROM revision"); return false;
+            }
+        }
         if (!patch_relative.empty()) {
             fs::path patch_path;
             Package asset_owner = *package;
@@ -1735,20 +1790,27 @@ bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
                 std::memcmp(image.data(), "NES\x1a", 4)) {
                 set_error(error, "HD overlay requires the verified original iNES image"); return false;
             }
-            if (!imported.patch_rom_sha1.empty() && sha1_hex(image) != imported.patch_rom_sha1) {
-                set_error(error, "The selected Mesen pack requires a different original ROM revision"); return false;
-            }
             const size_t start = 16 + ((image[6] & 4) ? 512 : 0);
             if (start > image.size()) {
                 set_error(error, "The original image has a truncated trainer"); return false;
             }
-            original_payload.assign(image.begin() + start, image.end());
-            if (!hd_apply_ips(content, image, start, error)) return false;
+            const std::vector<uint8_t> original = image;
+            if (!hd_apply_ips(content, image, error)) return false;
+            /* The same cartridge gets its new bytes under a guard. One of another
+             * size or board is a cartridge of its own, inserted in its place. */
+            const bool same_board = image.size() == original.size() &&
+                std::equal(image.begin(), image.begin() + start, original.begin());
+            if (image.size() <= 16 || std::memcmp(image.data(), "NES\x1a", 4)) {
+                set_error(error, "The HD pack's patch does not give a valid cartridge image"); return false;
+            }
             char crc[9]; std::snprintf(crc, sizeof(crc), "%08x", crc32_compute(image.data()+16, image.size()-16));
             if (!descriptor->patched_rom_crc32.empty() && descriptor->patched_rom_crc32 != crc) {
                 set_error(error, "HD overlay does not match its declared CRC32"); return false;
             }
-            payload.assign(image.begin() + start, image.end());
+            if (same_board) {
+                original_payload.assign(original.begin() + start, original.end());
+                payload.assign(image.begin() + start, image.end());
+            } else patched_image = std::move(image);
         } else if (descriptor->require_patch || !descriptor->patched_rom_crc32.empty()) {
             set_error(error, "The selected Mesen pack is missing its required IPS patch"); return false;
         } else if (!imported.supported_roms.empty()) {
@@ -1771,6 +1833,9 @@ bool snapshot_hd_pack(Runtime& runtime, const Validation& plan,
         runtime.committed_hd.patched_payload = runtime.committed_hd_payload.empty() ? nullptr : runtime.committed_hd_payload.data();
         runtime.committed_hd.original_payload = runtime.committed_hd_original_payload.empty() ? nullptr : runtime.committed_hd_original_payload.data();
         runtime.committed_hd.payload_size = (uint32_t)runtime.committed_hd_payload.size();
+        runtime.committed_hd_image = std::move(patched_image);
+        runtime.committed_hd.patched_image = runtime.committed_hd_image.empty() ? nullptr : runtime.committed_hd_image.data();
+        runtime.committed_hd.image_size = (uint32_t)runtime.committed_hd_image.size();
         for (unsigned i = 0; i < 20; ++i)
             runtime.committed_hd.fingerprint[i] = (uint8_t)std::strtoul(hash.substr(i*2, 2).c_str(), nullptr, 16);
         return true;
@@ -2022,14 +2087,74 @@ bool safe_archive_name(const std::string& name) {
 
 /* User downloads are imported privately; distributable .nesmod recipes contain
  * only the integration contract. Discovery is by hires.txt, never a game or
- * archive filename. A cache contains just the chosen pack and creator notices. */
-struct MesenBudget { uint64_t bytes = 0; size_t entries = 0; };
+ * archive filename. A cache contains just the chosen pack and creator notices.
+ *
+ * A download is a folder or a ZIP, read in place; ZIPs inside it are looked
+ * into as well. Only what the game loads is copied: packs also carry editor
+ * files, which may be larger than everything else together. */
+struct MesenFile {
+    std::string name;               /* relative to the tree, '/' separators */
+    uint64_t size = 0;
+    fs::path path;                  /* in a folder */
+    ZipMember member;               /* in a ZIP */
+};
+struct MesenTree {
+    std::vector<MesenFile> files;
+    std::unique_ptr<ZipFile> zip;
+};
+struct MesenPack { std::shared_ptr<MesenTree> tree; std::string folder, rules_sha1; };
+struct MesenDownload {
+    fs::path scratch;
+    std::vector<std::shared_ptr<MesenTree>> trees;
+    std::vector<MesenPack> packs;
+    size_t entries = 0;
+    uint64_t unpacked = 0;
+};
 
-bool mesen_files(const fs::path& root, std::vector<fs::path>& files,
-                 std::string* error) {
+std::string lower_extension(const std::string& name) {
+    std::string extension = fs::path(name).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return extension;
+}
+std::string file_name(const std::string& name) { return name.substr(name.find_last_of('/') + 1); }
+bool mesen_notice(const std::string& name) {
+    const std::string file = file_name(name), extension = lower_extension(name);
+    return file != "hires.txt" && (extension == ".txt" || extension == ".md" || file == "LICENSE" || file == "COPYING");
+}
+bool mesen_asset(const std::string& name) {
+    const std::string extension = lower_extension(name);
+    return file_name(name) == "hires.txt" || extension == ".png" || extension == ".ogg" || extension == ".ips";
+}
+
+bool mesen_read(MesenTree& tree, const MesenFile& file, const ZipFile::Sink& sink, std::string* error) {
+    if (tree.zip) return tree.zip->read(file.member, sink, error);
+    std::ifstream in(file.path, std::ios::binary);
+    std::vector<uint8_t> chunk(256 * 1024);
+    while (in) {
+        in.read((char*)chunk.data(), (std::streamsize)chunk.size());
+        if (in.gcount() && !sink(chunk.data(), (size_t)in.gcount())) return false;
+    }
+    if (in.eof()) return true;
+    set_error(error, "cannot read " + file.path.string()); return false;
+}
+bool mesen_copy(MesenTree& tree, const MesenFile& file, const fs::path& to, std::string* error) {
+    std::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    if (!ec && out && mesen_read(tree, file, [&](const uint8_t* data, size_t size) {
+            return (bool)out.write((const char*)data, (std::streamsize)size);
+        }, error)) {
+        out.close();
+        if (out) return true;
+    }
+    if (!error || error->empty()) set_error(error, "Cannot copy imported Mesen assets");
+    return false;
+}
+
+bool mesen_folder(const fs::path& root, MesenTree& tree, std::string* error) {
     std::error_code ec;
     if (hd_path_is_link(root, ec)) { set_error(error, "Mesen input directory must not be a link"); return false; }
-    uint64_t bytes = 0; size_t count = 0;
+    size_t count = 0;
     for (fs::recursive_directory_iterator it(root, ec), end; it != end && !ec; it.increment(ec)) {
         const auto status = it->symlink_status(ec);
         if (ec || hd_path_is_link(it->path(), ec) ||
@@ -2037,66 +2162,124 @@ bool mesen_files(const fs::path& root, std::vector<fs::path>& files,
             ++count > kMaxArchiveFiles) {
             set_error(error, "Mesen pack has links, unsupported files or too many directory entries"); return false;
         }
-        if (!safe_archive_name(it->path().lexically_relative(root).generic_string())) {
+        MesenFile file;
+        file.name = it->path().lexically_relative(root).generic_string();
+        if (!safe_archive_name(file.name)) {
             set_error(error, "Mesen pack contains an unsafe asset path"); return false;
         }
         if (!fs::is_regular_file(status)) continue;
-        bytes += it->file_size(ec);
-        if (ec || bytes > kMaxArchiveBytes) { set_error(error, "Mesen pack exceeds the size limit"); return false; }
-        files.push_back(it->path());
+        file.path = it->path(); file.size = it->file_size(ec);
+        tree.files.push_back(std::move(file));
     }
     if (ec) { set_error(error, "Cannot inspect Mesen pack: " + ec.message()); return false; }
-    std::sort(files.begin(), files.end());
+    std::sort(tree.files.begin(), tree.files.end(), [](const MesenFile& a, const MesenFile& b) { return a.name < b.name; });
     return true;
 }
 
-bool extract_mesen_zip(const std::vector<uint8_t>& bytes, const fs::path& target,
-                       MesenBudget& budget, std::string* error) {
-    std::vector<ZipEntry> entries;
-    if (!parse_zip(bytes, entries, error)) return false;
-    budget.entries += entries.size();
-    for (const auto& entry : entries) budget.bytes += entry.size;
-    if (budget.entries > kMaxArchiveFiles || budget.bytes > kMaxArchiveBytes) {
+bool mesen_zip(MesenDownload& download, MesenTree& tree, std::string* error) {
+    download.entries += tree.zip->members().size();
+    if (tree.zip->members().size() > kMaxArchiveFiles || download.entries > 16 * kMaxArchiveFiles) {
         set_error(error, "Nested Mesen download exceeds the total size/file limit"); return false;
     }
-    return extract_zip(bytes, entries, target, error);
-}
-
-bool discover_mesen(const fs::path& directory, const fs::path& scratch,
-                     MesenBudget& budget, unsigned depth,
-                     std::vector<fs::path>& candidates, std::vector<fs::path>& notices,
-                     std::string* error) {
-    std::vector<fs::path> files;
-    if (!mesen_files(directory, files, error)) return false;
-    const size_t before = candidates.size();
-    for (const auto& file : files) {
-        if (file.filename() == "hires.txt") candidates.push_back(file.parent_path());
-        const std::string extension = file.extension().string();
-        if (file.filename() != "hires.txt" && (extension == ".txt" || extension == ".md" ||
-            file.filename() == "LICENSE" || file.filename() == "COPYING")) notices.push_back(file);
-    }
-    if (fs::is_regular_file(directory / "hires.txt")) {
-        candidates.resize(before); candidates.push_back(directory); return true;
-    }
-    if (candidates.size() != before) return true;
-    for (const auto& file : files) {
-        std::string extension = file.extension().string();
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-        if (extension != ".zip") continue;
-        if (depth >= 3) { set_error(error, "Mesen download has too many nested ZIP levels"); return false; }
-        std::vector<uint8_t> bytes;
-        if (!read_file(file, bytes, error)) return false;
-        const fs::path target = scratch / ("nested-" + std::to_string(budget.entries));
-        if (!extract_mesen_zip(bytes, target, budget, error) ||
-            !discover_mesen(target, scratch, budget, depth + 1, candidates, notices, error)) return false;
+    std::set<std::string> names;
+    for (const ZipMember& member : tree.zip->members()) {
+        std::string name = member.directory ? member.name.substr(0, member.name.size() - 1) : member.name;
+        if (!safe_archive_name(name) ||
+            ((member.attributes >> 16) & 0170000u) == 0120000u || (member.attributes & 0x400u)) {
+            set_error(error, "unsafe ZIP path: " + member.name); return false;
+        }
+        std::string folded = name;
+        std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        if (!names.insert(folded).second) { set_error(error, "duplicate ZIP path: " + name); return false; }
+        if (member.directory) continue;
+        MesenFile file; file.name = std::move(name); file.size = member.size; file.member = member;
+        tree.files.push_back(std::move(file));
     }
     return true;
+}
+
+/* A pack needs its pictures: a rules file alone replaces the one of a pack that
+ * is somewhere else. */
+bool mesen_pack_usable(MesenPack& pack, const MesenFile& rules, std::string* error, bool& usable) {
+    std::set<std::string> names;
+    for (const MesenFile& file : pack.tree->files) names.insert(file.name);
+    std::string line;
+    bool wanted = false, present = false;
+    auto finish_line = [&]() {
+        size_t at = 0;
+        if (!line.empty() && line[0] == '[') at = line.find(']') == std::string::npos ? 0 : line.find(']') + 1;
+        const bool image = line.compare(at, 5, "<img>") == 0;
+        if (image || line.compare(at, 12, "<background>") == 0) {
+            std::string name = line.substr(at + (image ? 5 : 12));
+            if (!image) name = name.substr(0, name.find(','));
+            name = trim(name);
+            std::replace(name.begin(), name.end(), '\\', '/');
+            wanted = true; present = names.count(pack.folder + name) != 0;
+        }
+        line.clear();
+    };
+    Sha1 sha;
+    if (!mesen_read(*pack.tree, rules, [&](const uint8_t* data, size_t size) {
+            sha.update(data, size);
+            for (size_t i = 0; i < size && !present; ++i) {
+                if (data[i] == '\n') finish_line();
+                else if (line.size() < 4096) line.push_back((char)data[i]);
+            }
+            return true;
+        }, error)) return false;
+    if (!present) finish_line();
+    pack.rules_sha1 = sha.hex();
+    usable = present || !wanted;
+    return true;
+}
+
+bool discover_mesen(MesenDownload& download, std::shared_ptr<MesenTree> tree, unsigned depth, std::string* error) {
+    download.trees.push_back(tree);
+    const size_t before = download.packs.size();
+    for (const MesenFile& file : tree->files) {
+        if (file_name(file.name) != "hires.txt") continue;
+        MesenPack pack; pack.tree = tree;
+        pack.folder = file.name.substr(0, file.name.size() - 9);
+        bool usable = false;
+        if (!mesen_pack_usable(pack, file, error, usable)) return false;
+        if (!usable) continue;
+        if (pack.folder.empty()) { download.packs.resize(before); download.packs.push_back(pack); return true; }
+        download.packs.push_back(pack);
+    }
+    if (download.packs.size() != before) return true;
+    for (const MesenFile& file : tree->files) {
+        if (lower_extension(file.name) != ".zip") continue;
+        if (depth >= 3) { set_error(error, "Mesen download has too many nested ZIP levels"); return false; }
+        auto inner = std::make_shared<MesenTree>();
+        inner->zip = std::make_unique<ZipFile>();
+        if (!tree->zip) {
+            if (!inner->zip->open(file.path, error)) return false;
+        } else if (!file.member.method) {
+            if (!tree->zip->open_stored(file.member, *inner->zip, error)) return false;
+        } else {
+            download.unpacked += file.size;
+            if (download.unpacked > 8 * kMaxArchiveBytes) {
+                set_error(error, "Nested Mesen download exceeds the total size/file limit"); return false;
+            }
+            const fs::path unpacked = download.scratch / ("nested-" + std::to_string(download.trees.size()) + ".zip");
+            if (!mesen_copy(*tree, file, unpacked, error) || !inner->zip->open(unpacked, error)) return false;
+        }
+        if (!mesen_zip(download, *inner, error) || !discover_mesen(download, inner, depth + 1, error)) return false;
+    }
+    return true;
+}
+
+std::vector<std::string> comma_list(const std::string& value) {
+    std::vector<std::string> out;
+    std::istringstream in(value);
+    for (std::string item; std::getline(in, item, ',');) out.push_back(trim(item));
+    return out;
 }
 
 bool mesen_metadata(const fs::path& directory, ImportedHdPack& out, std::string* error) {
     std::ifstream input(directory / "hires.txt");
     if (!input) { set_error(error, "The Mesen pack has no hires.txt"); return false; }
-    out.directory = directory; out.patch.clear(); out.patch_rom_sha1.clear(); out.supported_roms.clear();
+    out.directory = directory; out.patches.clear(); out.supported_roms.clear();
     bool version = false; std::string line;
     while (std::getline(input, line)) {
         line = trim(line);
@@ -2110,16 +2293,16 @@ bool mesen_metadata(const fs::path& directory, ImportedHdPack& out, std::string*
         if (line.rfind("<patch>", 0) != 0) continue;
         const std::string value = line.substr(7);
         const size_t comma = value.find(',');
-        if (!out.patch.empty() || comma == std::string::npos) {
-            set_error(error, "The Mesen pack must declare one valid IPS patch"); return false;
-        }
-        out.patch = trim(value.substr(0, comma)); out.patch_rom_sha1 = trim(value.substr(comma + 1));
-        std::transform(out.patch_rom_sha1.begin(), out.patch_rom_sha1.end(), out.patch_rom_sha1.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        ImportedHdPack::Patch entry;
+        if (comma != std::string::npos) { entry.file = trim(value.substr(0, comma)); entry.rom_sha1 = trim(value.substr(comma + 1)); }
+        std::transform(entry.rom_sha1.begin(), entry.rom_sha1.end(), entry.rom_sha1.begin(), [](unsigned char c) { return (char)std::tolower(c); });
         Package assets; assets.root = directory; fs::path patch;
-        if (!package_relative_path(out.patch) || !valid_sha1(out.patch_rom_sha1) ||
-            !hd_asset_path(assets, out.patch, patch, error) || !fs::is_regular_file(patch)) {
+        if (!package_relative_path(entry.file) || !valid_sha1(entry.rom_sha1) ||
+            !hd_asset_path(assets, entry.file, patch, error) || !fs::is_regular_file(patch) ||
+            std::any_of(out.patches.begin(), out.patches.end(), [&](const auto& other) { return other.rom_sha1 == entry.rom_sha1; })) {
             set_error(error, "The Mesen pack has an invalid or missing IPS patch"); return false;
         }
+        out.patches.push_back(std::move(entry));
     }
     if (!version) { set_error(error, "Selected download is not a Mesen HD pack"); return false; }
     return true;
@@ -2176,54 +2359,60 @@ bool import_mesen_pack(Runtime& runtime, const HdPack& descriptor, const fs::pat
         std::chrono::high_resolution_clock::now().time_since_epoch().count()));
     if (!fs::create_directory(scratch, ec) || ec) { set_error(error, "Cannot create Mesen import staging"); return false; }
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{scratch};
-    MesenBudget budget; std::vector<fs::path> candidates, notices;
+    MesenDownload download; download.scratch = scratch;
+    auto tree = std::make_shared<MesenTree>();
     std::string digest;
     if (fs::is_directory(source, ec)) {
-        std::vector<fs::path> files;
-        if (!mesen_files(source, files, error)) return false;
-        std::vector<uint8_t> identity, content;
-        for (const auto& file : files) {
-            if (!read_file(file, content, error)) return false;
-            const std::string value = file.lexically_relative(source).generic_string() + ":" + sha1_hex(content);
-            identity.insert(identity.end(), value.begin(), value.end()); identity.push_back(0);
+        if (!mesen_folder(source, *tree, error)) return false;
+        Sha1 identity;
+        for (const auto& file : tree->files) {
+            if (!mesen_asset(file.name) && !mesen_notice(file.name)) continue;
+            std::string value;
+            if (!sha1_file(file.path, value, error)) return false;
+            value = file.name + ":" + value;
+            identity.update((const uint8_t*)value.c_str(), value.size() + 1);
         }
-        digest = sha1_hex(identity);
+        digest = identity.hex();
         if (cached_mesen(runtime, digest, out, nullptr)) return true;
-        if (!discover_mesen(source, scratch, budget, 0, candidates, notices, error)) return false;
     } else {
-        std::vector<uint8_t> bytes;
-        if (!read_file(source, bytes, error)) return false;
-        digest = sha1_hex(bytes);
+        tree->zip = std::make_unique<ZipFile>();
+        if (!tree->zip->open(source, error)) return false;
+        const uintmax_t size = fs::file_size(source, ec);
+        /* The import's folder name, not a trust decision. The directory already
+         * holds the CRC32 of everything in a download too large to hash whole. */
+        if (size > kMaxArchiveBytes) digest = sha1_hex(tree->zip->directory());
+        else if (!sha1_file(source, digest, error)) return false;
         if (cached_mesen(runtime, digest, out, nullptr)) return true;
-        const fs::path unpacked = scratch / "input";
-        if (!extract_mesen_zip(bytes, unpacked, budget, error)) return false;
-        bytes.clear(); bytes.shrink_to_fit();
-        if (!discover_mesen(unpacked, scratch, budget, 1, candidates, notices, error)) return false;
+        if (!mesen_zip(download, *tree, error)) return false;
     }
-    if (candidates.size() != 1) {
-        set_error(error, candidates.empty() ? "No Mesen HD pack found in this download" :
+    if (!discover_mesen(download, tree, tree->zip ? 1 : 0, error)) return false;
+    const MesenPack* chosen = download.packs.size() == 1 ? &download.packs[0] : nullptr;
+    if (!chosen) {
+        for (const std::string& rules : comma_list(descriptor.rules_sha1))
+            for (const MesenPack& pack : download.packs)
+                if (!chosen && pack.rules_sha1 == rules) chosen = &pack;
+    }
+    if (!chosen) {
+        set_error(error, download.packs.empty() ? "No Mesen HD pack found in this download" :
             "Download contains multiple HD packs; select the desired inner pack ZIP"); return false;
     }
-    ImportedHdPack metadata;
-    if (!mesen_metadata(candidates[0], metadata, error) ||
-        !verify_mesen_artwork(runtime, descriptor, metadata, error)) return false;
     const fs::path ready = scratch / "ready";
-    fs::create_directories(ready / "pack", ec);
-    if (ec) { set_error(error, "Cannot prepare imported Mesen assets"); return false; }
-    std::vector<fs::path> files;
-    if (!mesen_files(candidates[0], files, error)) return false;
-    for (const auto& file : files) {
-        const auto relative = file.lexically_relative(candidates[0]);
-        const fs::path destination = ready / "pack" / relative;
-        fs::create_directories(destination.parent_path(), ec);
-        if (!ec) fs::copy_file(file, destination, ec);
-        if (ec) { set_error(error, "Cannot copy imported Mesen assets: " + ec.message()); return false; }
+    uint64_t bytes = 0;
+    for (const auto& file : chosen->tree->files) {
+        if (file.name.compare(0, chosen->folder.size(), chosen->folder) != 0 || !mesen_asset(file.name)) continue;
+        bytes += file.size;
+        if (bytes > kMaxArchiveBytes) { set_error(error, "Mesen pack exceeds the size limit"); return false; }
+        if (!mesen_copy(*chosen->tree, file, ready / "pack" / fs::path(file.name.substr(chosen->folder.size())), error)) return false;
     }
+    ImportedHdPack metadata;
+    if (!mesen_metadata(ready / "pack", metadata, error) ||
+        !verify_mesen_artwork(runtime, descriptor, metadata, error)) return false;
     fs::create_directory(ready / "notices", ec);
+    if (ec) { set_error(error, "Cannot preserve Mesen creator notices: " + ec.message()); return false; }
     size_t notice_index = 0;
-    for (const auto& notice : notices) {
-        fs::copy_file(notice, ready / "notices" / (std::to_string(notice_index++) + "-" + notice.filename().string()), ec);
-        if (ec) { set_error(error, "Cannot preserve Mesen creator notices: " + ec.message()); return false; }
+    for (const auto& from : download.trees) for (const auto& file : from->files) {
+        if (!mesen_notice(file.name) || file.size > 1024 * 1024) continue;
+        if (!mesen_copy(*from, file, ready / "notices" / (std::to_string(notice_index++) + "-" + file_name(file.name)), error)) return false;
     }
     const fs::path destination = imports / digest;
     fs::rename(ready, destination, ec);
@@ -2249,7 +2438,7 @@ ResourceVerdict verify_hd_source(Runtime& runtime, const Package& package,
         ready = cached != selection.imported_resources.end() && cached_mesen(runtime, cached->second, imported, &error);
         if (!ready) ready = import_mesen_pack(runtime, descriptor, fs::u8path(selected->second), imported, &error);
         if (ready) ready = verify_mesen_artwork(runtime, descriptor, imported, &error);
-        if (ready && descriptor.require_patch && imported.patch.empty()) {
+        if (ready && descriptor.require_patch && imported.patches.empty()) {
             error = "The selected Mesen pack is missing its required IPS patch";
             ready = false;
         }
@@ -3314,6 +3503,7 @@ bool mod_runtime_commit_plan(const fs::path& rom_path, std::string* error, bool 
         runtime.committed_hd_directory.clear();
         runtime.committed_hd_payload.clear();
         runtime.committed_hd_original_payload.clear();
+        runtime.committed_hd_image.clear();
     }
     runtime.commit_succeeded = false;
     runtime.left_out.clear();

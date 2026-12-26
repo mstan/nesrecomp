@@ -149,9 +149,34 @@ ignored; the rule keeps its other conditions. A missing image is reported and
 leaves native pixels available. `cyc_hdpack_rules` pins these rules with
 literal expected pictures.
 
+In packs added through Mods:
+- `<fallback>` and `automaticFallbackTiles`: a tile without rules of its own
+  uses those of another. Its own rules come first, even if none applies.
+- `<addition>`: a tile drawn beside each appearance of another. The additions
+  join the sprites of the frame before it is composed, and an added tile may
+  start further ones. Per pixel the PPU's own sprites keep their places.
+- `disableSpriteLimit`: sprites past the eighth of a line are recorded for the
+  picture only. The PPU's evaluation, overflow flag and timing stay as they are.
+- `<bgm>` / `<sfx>` at the machine's output clock, in stereo when the pack has
+  stereo tracks (`--wav-out` stays mono). A pack that brings its
+  own cartridge drives them through Mesen's registers (`$4100-$4106`, or
+  `$3002-$3062` with `alternateRegisterRange`; status at `$4018/$4019`). Other
+  titles call `hdpack_audio_write` from their own hooks.
+- `<patch>`: see [MOD_PACKAGES.md](../docs/MOD_PACKAGES.md#mesen-hd-pack-features).
+
 **NOT supported yet:**
-- `<bgm>` / `<sfx>` HD-pack audio; `<patch>` ROM patches; `<options>` other
-  than `disableOriginalTiles`; HDR brightness > 1.0.
+- `<options>` other than the above and `disableOriginalTiles`;
+  brightness > 1.0.
+
+### Memory and start-up
+
+PNGs are decoded in parallel before the rules are read (serially where the
+toolchain has no threads). A picture is kept as 128x128 pages; equal pages are
+stored once and an empty page takes no space, so sparse full-map layers cost
+what they show. Tiles cut from the sheets are stored once each, and the sheets
+are freed when the rules are read. Background rules are filed under their
+rarest condition: a frame evaluates each such condition once, and only the
+alternatives under those that hold.
 
 A title that shows an artwork pack over its original cartridge can map original
 background tiles to the tiles the pack's own game patch puts in their place

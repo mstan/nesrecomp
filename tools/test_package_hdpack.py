@@ -80,7 +80,8 @@ class ImportTests(unittest.TestCase):
     def test_ips_invalid_records_leave_no_archive(self):
         for index, patch in enumerate((b'PATCH'+bytes([0,0,0,0,1,0xA9])+b'EOF',
                                        b'PATCH'+bytes([0,0,16,0,0,0,3])+b'EOF',
-                                       b'PATCHEOF'+bytes([0,0,1]))):
+                                       b'PATCHEOF'+bytes([0,0,1]),
+                                       b'PATCHEOF'+bytes([255,0,0]))):
             files = dict(self.files, **{'fix.ips':patch})
             files['hires.txt'] += f'<patch>fix.ips,{hashlib.sha1(self.image).hexdigest()}\n'.encode()
             source=self.root/f'invalid-{index}.zip';source.write_bytes(zip_bytes(files))
@@ -95,6 +96,11 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(staged[16:19], bytes([0xA9]) * 3)
         self.assertEqual(staged[19:], self.image[19:])
         self.assertEqual(importer.overlay_image(self.image, patch + len(self.image).to_bytes(3, 'big')), staged)
+        # Another size: extended with zeros up to the record, or cut after EOF.
+        end = len(self.image)
+        grow = b'PATCH' + (end + 2).to_bytes(3, 'big') + bytes([0, 1, 0x5A])
+        self.assertEqual(importer.overlay_image(self.image, grow + b'EOF'), self.image + bytes([0, 0, 0x5A]))
+        self.assertEqual(importer.overlay_image(self.image, grow + b'EOF' + (end - 4).to_bytes(3, 'big')), self.image[:-4])
         files = dict(self.files, **{'fix.ips': patch})
         files['hires.txt'] += b'<patch>fix.ips,' + b'0' * 40 + b'\n'
         source = self.root / 'wrong-original.zip'

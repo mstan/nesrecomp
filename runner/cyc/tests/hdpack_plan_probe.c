@@ -140,6 +140,10 @@ unsigned char *stbi_load(const char *p,int *w,int *h,int *c,int n) {
 void stbi_image_free(void *p) { free(p); }
 const char *stbi_failure_reason(void) { return "no file I/O in this fixture"; }
 
+static uint32_t premul(uint32_t v) {
+    uint32_t a=v>>24,f=a==255?256:a+1;
+    return a<<24|(((v>>16&255)*f)>>8)<<16|(((v>>8&255)*f)>>8)<<8|((v&255)*f)>>8;
+}
 static uint8_t patterns[3][16];
 static HdCond *condition(HdCondType type, int cached) {
     HdCond *c=calloc(1,sizeof(*c));assert(c);
@@ -151,11 +155,12 @@ static void tile(int key,int palette,int variant,int def,HdCond *a,HdCond *b,int
     HdTile *t=calloc(1,sizeof(*t));assert(t);
     t->key.is_chr_ram=s_is_chr_ram;t->key.tile_index=key+4;t->key.palette=palette;
     memcpy(t->key.tile16,patterns[key],16);
+    uint32_t *data;
     t->w=t->h=8*s_scale;t->brightness=variant%3==0?350:variant%3==1?100:255;
-    t->data=malloc((size_t)t->w*t->h*4);assert(t->data);
+    data=malloc((size_t)t->w*t->h*4);assert(data);
     for(int y=0;y<t->h;y++)for(int x=0;x<t->w;x++) {
         unsigned alpha=(x+y+variant)%5==0?0:(x^y^variant)&1?128:255;
-        t->data[y*t->w+x]=premul((alpha<<24)|((unsigned)(variant*31+x*7)&255)<<16|
+        data[y*t->w+x]=premul((alpha<<24)|((unsigned)(variant*31+x*7)&255)<<16|
             ((unsigned)(variant*17+y*11)&255)<<8|((unsigned)(variant*41+x+y)&255));
         if(alpha!=255)t->has_transparent=1;
     }
@@ -166,11 +171,12 @@ static void tile(int key,int palette,int variant,int def,HdCond *a,HdCond *b,int
         assert(t->conds&&t->neg);t->conds[0]=a;t->neg[0]=neg;
         if(b)t->conds[1]=b;
     }
+    t->job_image=(uint32_t)art_add(data,t->w,t->h,t->brightness);t->data=s_arts[t->job_image].data;
     register_tile(t,def);
 }
 
 static void setup(int ram,int version,int scale) {
-    s_active=1;s_is_chr_ram=ram;s_version=version;s_scale=scale;s_native_w=17;
+    hdpack_loaded=1;s_is_chr_ram=ram;s_version=version;s_scale=scale;s_native_w=17;
     s_pixels=calloc(17*240,sizeof(*s_pixels));assert(s_pixels);
     s_sprites=calloc(17*240*HD_PIXEL_SPRITES,sizeof(*s_sprites));assert(s_sprites);
     HdCond *mem=condition(CT_MEM_CHECK_CONST,1);mem->operandA=0x20;mem->operandB=3;
@@ -201,24 +207,27 @@ static void setup(int ram,int version,int scale) {
     tile(0,0x12345678,10,1,mem,NULL,1);
     static const int priorities[]={0,19,20,29,30,39,5};
     s_bg_count=7;s_bgs=calloc(7,sizeof(*s_bgs));
-    s_bg_sorted=calloc(7,sizeof(*s_bg_sorted));s_actbg=calloc(7,sizeof(*s_actbg));
-    s_bgimg_count=4;s_bgimgs=calloc(4,sizeof(*s_bgimgs));
-    assert(s_bgs&&s_bg_sorted&&s_actbg&&s_bgimgs);
+    s_bgimg_count=3;s_bgimgs=calloc(3,sizeof(*s_bgimgs));
+    assert(s_bgs&&s_bgimgs);
     for(int i=0;i<3;i++) {
-        HdBgImg *im=calloc(1,sizeof(*im));assert(im);s_bgimgs[i?i+1:0]=im;
+        HdBgImg *im=calloc(1,sizeof(*im));assert(im);s_bgimgs[i]=im;
         im->w=(17+9)*scale;im->h=(32+i*109)*scale;
-        im->px=malloc((size_t)im->w*im->h*4);assert(im->px);
+        uint8_t *rgba=malloc((size_t)im->w*im->h*4),*at=rgba;assert(rgba);
         for(int y=0;y<im->h;y++)for(int x=0;x<im->w;x++) {
             unsigned a=(x+y+i)%7==0?0:((x^y)&1)?64:255;
-            im->px[y*im->w+x]=premul((a<<24)|((unsigned)(x*9+i*51)&255)<<16|
-                ((unsigned)(y*7+i*31)&255)<<8|((unsigned)(x+y*3)&255));
+            /* The last one repeats, so that some of its pages are shared. */
+            *at++=(uint8_t)(i==2?x%128:x*9+i*51);*at++=(uint8_t)(i==2?y%128:y*7+i*31);*at++=(uint8_t)(x%128+y%128*3);
+            *at++=(uint8_t)a;
+        }
+        im->image=hdpack_image_from_rgba(rgba,(uint32_t)im->w,(uint32_t)im->h);assert(im->image);free(rgba);
+        for(int y=0;y<im->h;y++)for(int x=0;x<im->w;x++) {
+            HdJobImage view={0};view.pages=&im->image->pages;view.width=(uint32_t)im->w;view.height=(uint32_t)im->h;
+            uint32_t run;const uint32_t *p=hdpack_image_run(&view,(uint32_t)x,(uint32_t)y,&run);
+            assert(run && (p?*p:0)==hdpack_page_pixel(&im->image->pages,(uint32_t)x,(uint32_t)y));
         }
     }
-    /* Failed source loads remain cached, but referencing backgrounds are
-     * absent. This shared asset failure must not disable the valid jobs. */
-    s_bgimgs[1]=calloc(1,sizeof(*s_bgimgs[1]));assert(s_bgimgs[1]);
     for(int i=0;i<7;i++) {
-        HdBg *b=&s_bgs[i];s_bg_sorted[i]=b;b->img=s_bgimgs[i%3?(i%3)+1:0];
+        HdBg *b=&s_bgs[i];b->img=s_bgimgs[i%3];
         b->priority=priorities[i];b->brightness=i%3==0?350:i%3==1?100:255;
         b->blend=i%3;b->left=i-3;b->top=i==5?0:i*7-15;
         b->hscroll=(i-2)*0.5f;b->vscroll=(i-3)*0.25f;
@@ -228,7 +237,7 @@ static void setup(int ram,int version,int scale) {
             assert(b->conds&&b->neg);b->conds[0]=mem;
         }
     }
-    qsort(s_bg_sorted,7,sizeof *s_bg_sorted,bg_priority_cmp);
+    finalize_backgrounds();
     s_use_render_plan=1;build_key_groups();
 }
 
@@ -314,9 +323,10 @@ int main(void) {
             if(q==0 || (ram==0 && ver==1 && si==2 && q==2)) {
                 const HdJobFrame *jobs=hdpack_prepare_jobs(native,17);assert(jobs);
                 assert(sizeof(HdJobPixel)==8*sizeof(uint32_t));
-                assert(s_bgimgs[1]->job_image==HD_JOB_NO_IMAGE);
-                assert(jobs->image_count==(uint32_t)s_all_count+3);
-                assert(s_bgimgs[3]->job_image==(uint32_t)s_all_count+2);
+                /* The two patterns' tiles share their pictures. */
+                assert(s_art_count*2<=s_all_count+1);
+                assert(jobs->image_count==(uint32_t)s_art_count+3);
+                assert(s_bgimgs[2]->job_image==(uint32_t)s_art_count+2);
                 if(q==0 && retained && count!=0) {
                     assert(jobs->pack_generation!=retained->pack_generation);
                     check_retained_jobs(retained,retained_pixels);

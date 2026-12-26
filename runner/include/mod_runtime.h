@@ -266,6 +266,10 @@ typedef struct NESModHdPack {
     const uint8_t *patched_payload;
     const uint8_t *original_payload;
     uint32_t payload_size;
+    /* Instead of a payload, when the pack's patch gives the cartridge another
+     * size or header: the complete patched iNES image, for this session only. */
+    const uint8_t *patched_image;
+    uint32_t image_size;
 } NESModHdPack;
 const NESModHdPack *nes_mod_hd_pack(void);
 /* A running cartridge keeps its pack/patch until the next launch. */

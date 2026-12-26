@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
         std::string error;
         check(NESRecomp::mod_runtime_initialize(argv[3], argv[4], crc, &error), error.c_str());
         const auto* provider = NESRecomp::mod_runtime_launcher_provider();
-        if (mode != "resume" && mode != "resume-patch") {
+        if (mode.rfind("resume", 0) != 0) {
             if (mode != "preloaded") {
                 const bool installed = provider->install_archive(provider->ctx, argv[2]);
                 check(installed, provider->last_error(provider->ctx));
@@ -75,6 +75,14 @@ int main(int argc, char** argv) {
         if (mode == "patch" || mode == "resume-patch")
             check(pack->patched_payload && pack->patched_payload[0] == 0xa9,
                   "synthetic memory overlay was not staged");
+        if (mode == "cartridge" || mode == "resume-cartridge") {
+            // The synthetic patch adds one CHR bank filled with $5A.
+            check(pack->patched_image && pack->image_size == original.size()+8192 && !pack->patched_payload,
+                  "resized cartridge was not staged");
+            check(!std::memcmp(pack->patched_image+16, original.data()+16, original.size()-16) &&
+                  pack->patched_image[5] == 1 && pack->patched_image[original.size()] == 0x5a &&
+                  pack->patched_image[pack->image_size-1] == 0x5a, "resized cartridge has the wrong bytes");
+        } else check(mode == "preloaded" || !pack->patched_image, "unexpected cartridge replacement");
         check(mode != "bad-base", "unsupported original revision accepted");
         const auto cache = fs::path(pack->directory).parent_path();
         check(fs::is_directory(cache/"notices"), "creator notices not retained");
@@ -87,7 +95,8 @@ int main(int argc, char** argv) {
     } catch (const std::exception& error) {
         const std::string mode = argv[1];
         const std::string message = error.what();
-        if (mode == "bad-base" && message.find("does not support this original ROM revision") != std::string::npos) {
+        if (mode == "bad-base" && (message.find("does not support this original ROM revision") != std::string::npos ||
+                                   message.find("requires a different original ROM revision") != std::string::npos)) {
             std::cout << "PASS: incompatible original ROM refused: " << error.what() << '\n'; return 0;
         }
         std::cerr << "FAIL: " << error.what() << '\n'; return 1;

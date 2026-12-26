@@ -75,6 +75,9 @@ static void fp_compose_sprites(void)
                 ((!i)?32:0)|((unsigned)slot<<6));
         }
     }
+#ifdef NESRECOMP_CYCLE_HDPACK
+    cyc_hdpack_sprites_past_limit(line);
+#endif
     ppu.frame_sprite_line=(uint16_t)line;
     ++ppu_native_sprite_spans;ppu_native_sprite_dots+=256;
 }

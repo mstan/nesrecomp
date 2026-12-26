@@ -78,7 +78,7 @@ int main(int argc,char **argv) {
         check(nes_mod_feature_requires_restart("test.hd","art"),"running pack was editable");
         const auto *provider=NESRecomp::mod_runtime_launcher_provider();
         check(!provider->feature_enable(provider->ctx,"test.hd","art",0),"live pack toggle succeeded");
-        check(!provider->commit_netplay(provider->ctx,(root/"stock.nes").string().c_str()),"running HD pack accepted vanilla online plan");
+        check(provider->commit_netplay(provider->ctx,(root/"stock.nes").string().c_str()),"online plan refused the running HD pack");
         check(nes_mod_hd_pack()==pack,"rejected toggle changed committed assets");
         check(NESRecomp::mod_runtime_commit(root/"stock.nes",&error),error.c_str());
         manifest("pack",true);check(init(),"overlay catalog");

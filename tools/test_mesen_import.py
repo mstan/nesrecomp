@@ -36,7 +36,7 @@ def main():
     if hasattr(subprocess,'STARTUPINFO'):
         si=subprocess.STARTUPINFO();si.dwFlags|=subprocess.STARTF_USESHOWWINDOW;si.wShowWindow=0
     results=[]
-    def recipe(name,game,image,patched='',require_patch=False):
+    def recipe(name,game,image,patched='',require_patch=False,rules=''):
         text=f'''format_version=1
 id="test.mesen"
 version="2.0.0"
@@ -56,7 +56,7 @@ source="mesen"
 resource_id="source-pack"
 label="Original Mesen HD download"
 require_patch={str(require_patch).lower()}
-'''+(f'patched_rom_crc32="{patched}"\n' if patched else '')
+'''+(f'patched_rom_crc32="{patched}"\n' if patched else '')+(f'rules_sha1="{rules}"\n' if rules else '')
         path=out/(name+'-support.nesmod');path.write_bytes(zip_bytes({'manifest.toml':text.encode()}))
         with zipfile.ZipFile(path) as archive: assert archive.namelist()==['manifest.toml']
         return path
@@ -98,6 +98,37 @@ require_patch={str(require_patch).lower()}
     old_recipe=recipe('old','arbitrary-game',image,require_patch=True)
     run('required-patch-missing',direct,'missing-patch',support=old_recipe)
     run('required-patch-present',legacy,'patch',support=old_recipe)
+    # A patch may make a larger cartridge; a pack may carry one patch a revision.
+    record=lambda at,size,fill:at.to_bytes(3,'big')+b'\0\0'+size.to_bytes(2,'big')+bytes([fill])
+    grow=b'PATCH'+record(5,1,1)+record(len(image),8192,0x5a)+b'EOF'
+    larger={**files,'hires.txt':files['hires.txt']+b'<patch>other.ips,'+b'0'*40+b'\n<patch>grow.ips,'+original_hash.encode()+b'\n',
+            'other.ips':patch,'grow.ips':grow}
+    path=out/'larger-cartridge.zip';path.write_bytes(zip_bytes(larger))
+    _,catalog=run('larger-cartridge',path,'cartridge')
+    run('larger-cartridge-resume',path,'resume-cartridge',catalog=catalog)
+    path=out/'other-revision.zip'
+    path.write_bytes(zip_bytes({**larger,'hires.txt':files['hires.txt']+b'<patch>other.ips,'+b'0'*40+b'\n'}))
+    run('patch-for-another-revision',path,'bad-base')
+    # Several packs in one download, stored as they are: the recipe names its own.
+    # Rules without pictures replace those of a pack elsewhere, and are no pack.
+    def stored(entries):
+        stream=io.BytesIO()
+        with zipfile.ZipFile(stream,'w',zipfile.ZIP_STORED) as archive:
+            for name,data in entries.items(): archive.writestr(name,data)
+        return stream.getvalue()
+    pictured={**files,'hires.txt':files['hires.txt']+b'<img>art.png\n','source.psd':b'editor file'}
+    alternate={**pictured,'hires.txt':pictured['hires.txt']+b'# alternate\n'}
+    several={'Open/pack.zip':zip_bytes(pictured),'Alternates/other.zip':zip_bytes(alternate),
+             'Rules/hires.txt':pictured['hires.txt']+b'# rules only\n'}
+    path=out/'several.zip';path.write_bytes(stored(several))
+    run('several-unnamed',path,'reject')
+    named=recipe('named','arbitrary-game',image,rules=hashlib.sha1(pictured['hires.txt']).hexdigest())
+    _,catalog=run('several-named',path,support=named)
+    imported=next((catalog/'imports').glob('*/pack'))
+    assert (imported/'hires.txt').read_bytes()==pictured['hires.txt']
+    assert sorted(p.name for p in imported.iterdir())==['art.png','hires.txt'],'only what the game loads is copied'
+    path=out/'rules-only-beside.zip';path.write_bytes(stored({k:several[k] for k in ('Open/pack.zip','Rules/hires.txt')}))
+    run('rules-only-beside',path)
     for index,name in enumerate(('../escaped','/absolute','C:/escape','dir/../escape','NUL.png','HIRES.TXT')):
         path=out/f'unsafe{index}.zip';path.write_bytes(zip_bytes({**files,name:b'bad'}))
         run(f'unsafe-{index}',path,'reject')

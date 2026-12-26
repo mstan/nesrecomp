@@ -159,7 +159,8 @@ const void *cyc_session_mods_provider(void)
 #endif
 }
 
-bool cyc_session_mods_start(const char *image_path, bool online, char *err, size_t err_len)
+bool cyc_session_mods_start(const char *image_path, bool online, bool (*committed)(char *err, size_t err_len),
+                            char *err, size_t err_len)
 {
     cyc_diagnostics_sync();
     cyc_diagnostics_note("starting selected mod plugins");
@@ -178,11 +179,13 @@ bool cyc_session_mods_start(const char *image_path, bool online, char *err, size
         snprintf(err, err_len, "mods: %s", nes_mod_runtime_last_error_c());
         return false;
     }
+    if (committed && !committed(err, err_len)) return false;
     nes_mod_runtime_activate_plugins_c();
     cyc_replay_mods_applied();
     ++cyc_session_mods_revision;
     return true;
 #else
+    (void)committed;
     (void)image_path;
     (void)online;
     (void)err;
@@ -309,11 +312,18 @@ bool cyc_session_audio_consumers(void) {
 #endif
     return false;
 }
-void cyc_session_audio_mix(int16_t *samples,size_t count,unsigned rate) {
+unsigned cyc_session_audio_channels(void) {
+#ifdef NESRECOMP_CYCLE_HDPACK
+    if(hdpack_audio_stereo())return 2;
+#endif
+    return 1;
+}
+void cyc_session_audio_mix(int16_t *samples,size_t count,unsigned channels,unsigned rate) {
     const CycHostExtras *x=cyc_session_extras();
     if(x&&x->audio_mix)x->audio_mix(x->ctx,samples,count);
+    if(channels==2)for(size_t i=count;i--;)samples[i*2]=samples[i*2+1]=samples[i];
 #ifdef NESRECOMP_CYCLE_HDPACK
-    hdpack_audio_mix(samples,count,rate);
+    hdpack_audio_mix(samples,count,channels,rate);
 #else
     (void)rate;
 #endif

@@ -9,6 +9,9 @@
  *
  * See hw_internal.h for the timing model.
  */
+#ifdef NESRECOMP_CYCLE_HDPACK
+#include "hdpack_audio.h"
+#endif
 #include "hw_internal.h"
 #include "cpu6502.h"
 
@@ -793,6 +796,12 @@ uint8_t hw_bus_read(uint16_t addr)
             hw.data_driven = 1;
         }
     }
+#ifdef NESRECOMP_CYCLE_HDPACK
+    if (hdpack_audio_connected && !hw_isolated) {
+        const unsigned reg = hdpack_audio_register(addr, 0);
+        if (reg) { hw.data_bus = hdpack_audio_read(reg); hw.data_driven = 1; }
+    }
+#endif
 
     /* The 2A03 decodes its readable registers from the CPU's address bus and
      * the low bits of the accessed address, so a DMA reading while the CPU
@@ -857,6 +866,12 @@ void hw_bus_write(uint16_t addr, uint8_t value)
 #endif
     }
     /* $4018-$401F: the 2A03's test registers, not connected on a console. */
+#ifdef NESRECOMP_CYCLE_HDPACK
+    if (hdpack_audio_connected && !hw_isolated) {
+        const unsigned reg = hdpack_audio_register(addr, 1);
+        if (reg) hdpack_audio_write(reg, value);
+    }
+#endif
     hw.data_bus = value;
     hw.internal_bus = value;
 }
